@@ -54,3 +54,11 @@ artifacts/
 __pycache__/
 *.py[cod]
 build_wc_check/
+
+
+# Local Aider history & temporary context
+.aider*
+repo-context.xml
+
+# Third-party dependency sources
+third_party/
