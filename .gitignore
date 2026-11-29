@@ -53,3 +53,4 @@ artifacts/
 *.deb
 __pycache__/
 *.py[cod]
+build_wc_check/

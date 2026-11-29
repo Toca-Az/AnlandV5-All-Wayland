@@ -1,0 +1,272 @@
+#ifndef WAYLAND_CORE_CORE_STATE_HPP
+#define WAYLAND_CORE_CORE_STATE_HPP
+
+#include "wayland_core.h"
+#include "../util/raii_ipc.hpp"
+
+#include <array>
+#include <atomic>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <mutex>
+#include <thread>
+#include <type_traits>
+#include <vector>
+#include <wayland-server.h>
+
+namespace wc {
+
+struct FormatModifier {
+    uint32_t format{0};
+    uint64_t modifier{0};
+};
+
+struct DmabufPlane {
+    UniqueFd fd{};
+    uint32_t offset{0};
+    uint32_t stride{0};
+};
+
+struct DmabufDesc {
+    uint64_t uid{0};
+    uint32_t width{0};
+    uint32_t height{0};
+    uint32_t format{0};
+    uint64_t modifier{0};
+    uint32_t num_planes{0};
+    std::array<DmabufPlane, 4> planes{};
+    wl_resource* buffer_res{nullptr};
+};
+
+struct PendingCommit {
+    uint64_t buffer_uid{0};
+    wl_resource* buffer_res{nullptr};
+    const DmabufDesc* dmabuf{nullptr};
+    int32_t damage_x{0};
+    int32_t damage_y{0};
+    int32_t damage_w{0};
+    int32_t damage_h{0};
+    bool full_damage{true};
+    bool is_first_mapped_frame{false};
+    wl_resource* release_res{nullptr};
+    UniqueFd acquire_fence{};
+    wl_list frame_callbacks{};
+
+    PendingCommit() noexcept {
+        wl_list_init(&frame_callbacks);
+    }
+
+    PendingCommit(const PendingCommit&) = delete;
+    PendingCommit& operator=(const PendingCommit&) = delete;
+
+    PendingCommit(PendingCommit&& other) noexcept
+        : buffer_uid(other.buffer_uid),
+          buffer_res(other.buffer_res),
+          dmabuf(other.dmabuf),
+          damage_x(other.damage_x),
+          damage_y(other.damage_y),
+          damage_w(other.damage_w),
+          damage_h(other.damage_h),
+          full_damage(other.full_damage),
+          is_first_mapped_frame(other.is_first_mapped_frame),
+          release_res(other.release_res),
+          acquire_fence(std::move(other.acquire_fence)) {
+        wl_list_init(&frame_callbacks);
+        wl_list_insert_list(&frame_callbacks, &other.frame_callbacks);
+        wl_list_init(&other.frame_callbacks);
+        other.buffer_uid = 0;
+        other.buffer_res = nullptr;
+        other.dmabuf = nullptr;
+        other.release_res = nullptr;
+        other.is_first_mapped_frame = false;
+    }
+
+    PendingCommit& operator=(PendingCommit&& other) noexcept {
+        if (this != &other) {
+            buffer_uid = other.buffer_uid;
+            buffer_res = other.buffer_res;
+            dmabuf = other.dmabuf;
+            damage_x = other.damage_x;
+            damage_y = other.damage_y;
+            damage_w = other.damage_w;
+            damage_h = other.damage_h;
+            full_damage = other.full_damage;
+            is_first_mapped_frame = other.is_first_mapped_frame;
+            release_res = other.release_res;
+            acquire_fence = std::move(other.acquire_fence);
+
+            wl_list_init(&frame_callbacks);
+            wl_list_insert_list(&frame_callbacks, &other.frame_callbacks);
+            wl_list_init(&other.frame_callbacks);
+
+            other.buffer_uid = 0;
+            other.buffer_res = nullptr;
+            other.dmabuf = nullptr;
+            other.release_res = nullptr;
+            other.is_first_mapped_frame = false;
+        }
+        return *this;
+    }
+
+    ~PendingCommit() noexcept = default;
+};
+
+struct WindowSync {
+    std::mutex mtx;
+    std::condition_variable cv;
+    bool done{false};
+    wc_status_t status{WC_OK};
+};
+
+enum class CoreCommandType : uint8_t {
+    kSetNativeWindow = 1,
+    kResizeOutput = 2,
+    kAdoptClientFd = 3,
+    kResetInput = 4,
+    kStop = 5
+};
+
+/* 必须保持 TriviallyCopyable 以存入无锁 SpscRing */
+struct CoreCommand {
+    CoreCommandType type{CoreCommandType::kStop};
+    uint32_t width{0};
+    uint32_t height{0};
+    uint32_t refresh_mhz{0};
+    int client_fd{-1};
+    ANativeWindow* window{nullptr};
+    WindowSync* sync{nullptr};
+};
+static_assert(std::is_trivially_copyable_v<CoreCommand>,
+              "CoreCommand must be trivially copyable for SpscRing");
+
+class EglRenderer {
+public:
+    EglRenderer() noexcept = default;
+    ~EglRenderer() noexcept;
+
+    EglRenderer(const EglRenderer&) = delete;
+    EglRenderer& operator=(const EglRenderer&) = delete;
+
+    [[nodiscard]] bool init_display() noexcept;
+    [[nodiscard]] std::vector<FormatModifier> query_dmabuf_formats() const noexcept;
+    [[nodiscard]] wc_status_t set_window(ANativeWindow* window,
+                                         uint32_t width,
+                                         uint32_t height) noexcept;
+    [[nodiscard]] bool render_frame(const DmabufDesc& buf,
+                                    int32_t damage_x,
+                                    int32_t damage_y,
+                                    int32_t damage_w,
+                                    int32_t damage_h,
+                                    bool full_damage,
+                                    UniqueFd& out_release_fence) noexcept;
+    void purge_buffer_uid(uint64_t uid) noexcept;
+    void purge_all_images() noexcept;
+
+private:
+    struct Impl;
+    Impl* impl_{nullptr};
+};
+
+class DmabufManager {
+public:
+    DmabufManager() noexcept = default;
+    ~DmabufManager() noexcept;
+
+    DmabufManager(const DmabufManager&) = delete;
+    DmabufManager& operator=(const DmabufManager&) = delete;
+
+    [[nodiscard]] bool init(wl_display* display,
+                            EglRenderer* renderer,
+                            std::vector<FormatModifier> formats) noexcept;
+    [[nodiscard]] const DmabufDesc* lookup_buffer(wl_resource* buffer_res) const noexcept;
+    void on_client_disconnected() noexcept;
+
+private:
+    struct Impl;
+    Impl* impl_{nullptr};
+};
+
+class ExplicitSyncManager {
+public:
+    ExplicitSyncManager() noexcept = default;
+    ~ExplicitSyncManager() noexcept;
+
+    ExplicitSyncManager(const ExplicitSyncManager&) = delete;
+    ExplicitSyncManager& operator=(const ExplicitSyncManager&) = delete;
+
+    [[nodiscard]] bool init(wl_display* display,
+                            wl_event_loop* loop,
+                            wc_core* core) noexcept;
+    void set_pending_acquire_fence(wl_resource* surface_res, UniqueFd fence) noexcept;
+    [[nodiscard]] UniqueFd take_pending_acquire_fence(wl_resource* surface_res) noexcept;
+    void set_pending_release_resource(wl_resource* surface_res,
+                                      wl_resource* release_res) noexcept;
+    [[nodiscard]] wl_resource* take_pending_release_resource(wl_resource* surface_res) noexcept;
+    void submit_frame(PendingCommit&& commit) noexcept;
+    void watch_release_fence(wl_resource* buffer_res, UniqueFd release_fd) noexcept;
+    void on_client_disconnected() noexcept;
+
+private:
+    struct Impl;
+    Impl* impl_{nullptr};
+};
+
+class XdgShellManager {
+public:
+    XdgShellManager() noexcept = default;
+    ~XdgShellManager() noexcept;
+
+    XdgShellManager(const XdgShellManager&) = delete;
+    XdgShellManager& operator=(const XdgShellManager&) = delete;
+
+    [[nodiscard]] bool init(wl_display* display,
+                            wl_global* output_global,
+                            DmabufManager* dmabuf,
+                            ExplicitSyncManager* sync_mgr,
+                            wc_core* core,
+                            uint32_t width,
+                            uint32_t height) noexcept;
+    void request_resize(uint32_t width, uint32_t height) noexcept;
+    void notify_frame_presented(uint32_t time_msec) noexcept;
+    void on_client_disconnected() noexcept;
+
+private:
+    struct Impl;
+    Impl* impl_{nullptr};
+};
+
+}  // namespace wc
+
+struct wc_core {
+    wc_config_t config{};
+    wl_display* display{nullptr};
+    wl_event_loop* loop{nullptr};
+    wl_global* output_global{nullptr};
+    wl_resource* output_resource{nullptr};
+
+    wl_client* active_client{nullptr};
+    wl_listener client_destroy_listener{};
+    uint64_t next_session_id{1};
+    uint64_t active_session_id{0};
+
+    uint32_t output_width{0};
+    uint32_t output_height{0};
+    uint32_t output_refresh_mhz{0};
+
+    wc::WakeupEventFd wakeup{};
+    wl_event_source* wakeup_source{nullptr};
+    wc::SpscRing<wc_input_event_t, 1024> input_ring{};
+    wc::SpscRing<wc::CoreCommand, 64> cmd_ring{};
+
+    std::thread loop_thread{};
+    std::atomic<bool> running{false};
+    std::atomic<bool> stop_requested{false};
+
+    wc::EglRenderer renderer{};
+    wc::DmabufManager dmabuf_mgr{};
+    wc::ExplicitSyncManager sync_mgr{};
+    wc::XdgShellManager xdg_mgr{};
+};
+
+#endif  // WAYLAND_CORE_CORE_STATE_HPP
