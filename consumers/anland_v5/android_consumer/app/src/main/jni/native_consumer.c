@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #include "anw_hidden.h"
+#include "wayland_core.h"
 #include "anland_hdr.h"
 #include "camera_service.h"
 #include "display_consumer.h"
@@ -74,6 +75,7 @@ struct consumer_state {
     bool input_hdr_enabled; /* connected stream mode, guarded by input_lock */
     ANativeWindow *window;
     display_ctx *ctx;
+    wc_core_t *wc_core;
     pthread_t render_thread;
     volatile bool running;
 
@@ -189,9 +191,20 @@ static int reject_hdr_display(struct consumer_state *s, int error)
     return CONNECT_DISPLAY_REJECTED;
 }
 
+static void wc_forward_input_event(struct consumer_state *s, const struct InputEvent *event)
+{
+    if (!s || !s->wc_core || !event)
+        return;
+    wc_input_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = (wc_input_type_t)event->type;
+    (void)wc_post_input(s->wc_core, &ev);
+}
+
 static int send_input_event(struct consumer_state *s, const struct InputEvent *event)
 {
     pthread_mutex_lock(&s->input_lock);
+    wc_forward_input_event(s, event);
     int rc = s->ctx ? push_input_event(s->ctx, event) : 0;
     pthread_mutex_unlock(&s->input_lock);
     return rc;
@@ -201,6 +214,12 @@ static int send_input_payload(struct consumer_state *s, const struct InputEvent 
                               void *payload, size_t size)
 {
     pthread_mutex_lock(&s->input_lock);
+    if (s->wc_core && payload && size > 0) {
+        if (event && event->type == INPUT_TYPE_ACTION)
+            (void)wc_post_clipboard_utf8(s->wc_core, (const char *)payload, size);
+        else
+            (void)wc_post_text_utf8(s->wc_core, (const char *)payload, size);
+    }
     int rc = s->ctx ? push_input_event_with_length(s->ctx, event, payload, size) : 0;
     pthread_mutex_unlock(&s->input_lock);
     return rc;
@@ -1374,6 +1393,12 @@ Java_com_anland_consumer_Native_nativeDestroy(JNIEnv *env, jclass clazz, jlong h
         topapp_restore_tree(s);
     }
     cleanup_dmabufs(s);
+    if (s->wc_core) {
+        wc_set_native_window(s->wc_core, NULL, 0, 0, 0);
+        wc_stop(s->wc_core);
+        wc_destroy(s->wc_core);
+        s->wc_core = NULL;
+    }
     if (s->window) {
         ANativeWindow_release(s->window);
         s->window = NULL;
@@ -1563,6 +1588,12 @@ Java_com_anland_consumer_Native_nativeStart(
     s->motion_has_last = false;
     cleanup_dmabufs(s);
 
+    if (s->wc_core) {
+        wc_set_native_window(s->wc_core, NULL, 0, 0, 0);
+        wc_stop(s->wc_core);
+        wc_destroy(s->wc_core);
+        s->wc_core = NULL;
+    }
     if (s->window) {
         ANativeWindow_release(s->window);
         s->window = NULL;
@@ -1659,6 +1690,12 @@ Java_com_anland_consumer_Native_nativeStop(
 
     cleanup_dmabufs(s);
 
+    if (s->wc_core) {
+        wc_set_native_window(s->wc_core, NULL, 0, 0, 0);
+        wc_stop(s->wc_core);
+        wc_destroy(s->wc_core);
+        s->wc_core = NULL;
+    }
     if (s->window) {
         ANativeWindow_release(s->window);
         s->window = NULL;
