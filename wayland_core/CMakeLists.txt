@@ -42,6 +42,14 @@ set(WC_C_FLAGS
 # ------------------------------------------------------------------------------
 # 依赖查找：libwayland-server（兼容 Android NDK 交叉编译与 Linux 宿主机）
 # ------------------------------------------------------------------------------
+if(NOT TARGET Wayland::Server)
+if(WAYLAND_ROOT AND EXISTS "${WAYLAND_ROOT}/include/wayland-server.h" AND EXISTS "${WAYLAND_ROOT}/lib/libwayland-server.a")
+    set(WAYLAND_SERVER_INCLUDE_DIR "${WAYLAND_ROOT}/include")
+    set(WAYLAND_SERVER_LIBRARY "${WAYLAND_ROOT}/lib/libwayland-server.a")
+    if(EXISTS "${WAYLAND_ROOT}/lib/libffi.a")
+        set(WAYLAND_FFI_LIBRARY "${WAYLAND_ROOT}/lib/libffi.a")
+    endif()
+endif()
 set(_wl_search_hints "")
 if(WAYLAND_ROOT)
     list(APPEND _wl_search_hints "${WAYLAND_ROOT}")
@@ -51,12 +59,24 @@ find_path(WAYLAND_SERVER_INCLUDE_DIR
     NAMES wayland-server.h
     HINTS ${_wl_search_hints}
     PATH_SUFFIXES include
+    NO_CMAKE_FIND_ROOT_PATH
+    NO_DEFAULT_PATH
 )
 
 find_library(WAYLAND_SERVER_LIBRARY
-    NAMES wayland-server
+    NAMES wayland-server libwayland-server.a
     HINTS ${_wl_search_hints}
     PATH_SUFFIXES lib lib64 lib/aarch64-linux-gnu
+    NO_CMAKE_FIND_ROOT_PATH
+    NO_DEFAULT_PATH
+)
+
+find_library(WAYLAND_FFI_LIBRARY
+    NAMES ffi libffi.a
+    HINTS ${_wl_search_hints}
+    PATH_SUFFIXES lib lib64 lib/aarch64-linux-gnu
+    NO_CMAKE_FIND_ROOT_PATH
+    NO_DEFAULT_PATH
 )
 
 if(NOT WAYLAND_SERVER_INCLUDE_DIR OR NOT WAYLAND_SERVER_LIBRARY)
@@ -90,6 +110,12 @@ set_target_properties(Wayland::Server PROPERTIES
     IMPORTED_LOCATION "${WAYLAND_SERVER_LIBRARY}"
     INTERFACE_INCLUDE_DIRECTORIES "${WAYLAND_SERVER_INCLUDE_DIR}"
 )
+if(WAYLAND_FFI_LIBRARY)
+    set_property(TARGET Wayland::Server APPEND PROPERTY
+        INTERFACE_LINK_LIBRARIES "${WAYLAND_FFI_LIBRARY}" m
+    )
+endif()
+endif()
 
 # ------------------------------------------------------------------------------
 # 平台图形与系统依赖：Android NDK vs Linux 宿主机验证
@@ -361,6 +387,7 @@ if(WC_ALL_IMPL_EXIST AND WC_ALL_PROTOCOLS_READY)
         "${WC_GENERATED_PROTO_DIR}"
         "${WAYLAND_SERVER_INCLUDE_DIR}"
     )
+    target_link_libraries(wayland_core_protocols PRIVATE Wayland::Server)
     target_compile_options(wayland_core_protocols PRIVATE -Wall -Wextra -Werror -fPIC -fvisibility=hidden)
 
     add_library(wayland_core SHARED

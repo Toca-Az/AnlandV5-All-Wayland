@@ -30,6 +30,8 @@ if(ANDROID)
 
     add_library(display_consumer SHARED libdisplay_consumer/display_consumer.c)
     target_link_libraries(display_consumer socket_utils)
+
+    add_subdirectory(wayland_core)
 else()
     add_library(display_daemon_lib STATIC libdisplay_daemon/display_daemon.c)
     target_link_libraries(display_daemon_lib socket_utils pthread)
