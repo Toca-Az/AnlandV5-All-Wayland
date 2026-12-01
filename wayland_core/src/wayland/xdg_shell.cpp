@@ -1,0 +1,584 @@
+#include "../core/core_state.hpp"
+#include "xdg-shell-server-protocol.h"
+
+#include <cstring>
+#include <new>
+#include <utility>
+
+namespace wc {
+
+struct FrameCallbackNode {
+    wl_resource* resource{nullptr};
+    wl_list link{};
+};
+
+struct XdgShellManager::Impl {
+    wl_display* display{nullptr};
+    wl_global* compositor_global{nullptr};
+    wl_global* wm_base_global{nullptr};
+    DmabufManager* dmabuf{nullptr};
+    ExplicitSyncManager* sync_mgr{nullptr};
+    wc_core* core{nullptr};
+
+    uint32_t width{1920};
+    uint32_t height{1080};
+    uint32_t next_serial{1};
+    uint32_t last_acked_serial{0};
+    bool initial_configure_sent{false};
+    bool first_frame_sent{false};
+
+    wl_resource* surface_res{nullptr};
+    wl_resource* xdg_surface_res{nullptr};
+    wl_resource* toplevel_res{nullptr};
+
+    wl_resource* pending_buffer{nullptr};
+    bool has_pending_buffer{false};
+    int32_t damage_x{0};
+    int32_t damage_y{0};
+    int32_t damage_w{0};
+    int32_t damage_h{0};
+    bool full_damage{true};
+
+    wl_list pending_callbacks{};
+    wl_list active_callbacks{};
+
+    Impl() noexcept {
+        wl_list_init(&pending_callbacks);
+        wl_list_init(&active_callbacks);
+    }
+
+    void clear_callback_list(wl_list* list) noexcept {
+        FrameCallbackNode* node = nullptr;
+        FrameCallbackNode* tmp = nullptr;
+        wl_list_for_each_safe(node, tmp, list, link) {
+            wl_list_remove(&node->link);
+            if (node->resource != nullptr) {
+                wl_resource_set_user_data(node->resource, nullptr);
+            }
+            delete node;
+        }
+    }
+
+    void send_configure() noexcept {
+        if (xdg_surface_res == nullptr || toplevel_res == nullptr) {
+            return;
+        }
+        wl_array states;
+        wl_array_init(&states);
+        auto* s1 = static_cast<uint32_t*>(wl_array_add(&states, sizeof(uint32_t)));
+        auto* s2 = static_cast<uint32_t*>(wl_array_add(&states, sizeof(uint32_t)));
+        if (s1 != nullptr && s2 != nullptr) {
+            *s1 = XDG_TOPLEVEL_STATE_FULLSCREEN;
+            *s2 = XDG_TOPLEVEL_STATE_ACTIVATED;
+        }
+        xdg_toplevel_send_configure(
+            toplevel_res,
+            static_cast<int32_t>(width),
+            static_cast<int32_t>(height),
+            &states);
+        wl_array_release(&states);
+
+        uint32_t serial = next_serial++;
+        xdg_surface_send_configure(xdg_surface_res, serial);
+        initial_configure_sent = true;
+    }
+
+    static void on_surface_resource_destroy(wl_resource* resource) noexcept {
+        auto* impl = static_cast<Impl*>(wl_resource_get_user_data(resource));
+        if (impl != nullptr && impl->surface_res == resource) {
+            impl->surface_res = nullptr;
+            impl->pending_buffer = nullptr;
+            impl->has_pending_buffer = false;
+        }
+    }
+
+    static void surface_attach(wl_client* /*client*/,
+                               wl_resource* resource,
+                               wl_resource* buffer,
+                               int32_t /*x*/,
+                               int32_t /*y*/) noexcept {
+        auto* impl = static_cast<Impl*>(wl_resource_get_user_data(resource));
+        if (impl == nullptr) {
+            return;
+        }
+        impl->pending_buffer = buffer;
+        impl->has_pending_buffer = true;
+    }
+
+    static void surface_damage(wl_client* /*client*/,
+                               wl_resource* resource,
+                               int32_t x,
+                               int32_t y,
+                               int32_t width,
+                               int32_t height) noexcept {
+        auto* impl = static_cast<Impl*>(wl_resource_get_user_data(resource));
+        if (impl == nullptr) {
+            return;
+        }
+        impl->damage_x = x;
+        impl->damage_y = y;
+        impl->damage_w = width;
+        impl->damage_h = height;
+        impl->full_damage = false;
+    }
+
+    static void surface_frame(wl_client* client,
+                              wl_resource* resource,
+                              uint32_t callback) noexcept;
+
+    static void surface_commit(wl_client* /*client*/, wl_resource* resource) noexcept {
+        auto* impl = static_cast<Impl*>(wl_resource_get_user_data(resource));
+        if (impl == nullptr) {
+            return;
+        }
+
+        if (impl->xdg_surface_res != nullptr && !impl->initial_configure_sent &&
+            !impl->has_pending_buffer) {
+            impl->send_configure();
+            return;
+        }
+
+        wl_list_insert_list(impl->active_callbacks.prev, &impl->pending_callbacks);
+        wl_list_init(&impl->pending_callbacks);
+
+        if (!impl->has_pending_buffer || impl->pending_buffer == nullptr) {
+            return;
+        }
+
+        wl_resource* buf_res = impl->pending_buffer;
+        impl->pending_buffer = nullptr;
+        impl->has_pending_buffer = false;
+
+        const DmabufDesc* desc = impl->dmabuf->lookup_buffer(buf_res);
+        if (desc == nullptr) {
+            wl_buffer_send_release(buf_res);
+            return;
+        }
+
+        PendingCommit commit{};
+        commit.buffer_uid = desc->uid;
+        commit.buffer_res = buf_res;
+        commit.dmabuf = desc;
+        commit.damage_x = impl->damage_x;
+        commit.damage_y = impl->damage_y;
+        commit.damage_w = impl->damage_w;
+        commit.damage_h = impl->damage_h;
+        commit.full_damage = impl->full_damage;
+        impl->full_damage = true;
+
+        if (impl->sync_mgr != nullptr) {
+            commit.acquire_fence = impl->sync_mgr->take_pending_acquire_fence(resource);
+            commit.release_res = impl->sync_mgr->take_pending_release_resource(resource);
+        }
+
+        if (!impl->first_frame_sent) {
+            impl->first_frame_sent = true;
+            commit.is_first_mapped_frame = true;
+            if (impl->core != nullptr &&
+                impl->core->config.callbacks.on_first_frame != nullptr) {
+                impl->core->config.callbacks.on_first_frame(
+                    impl->core->config.userdata, desc->width, desc->height);
+            }
+        }
+
+        if (impl->sync_mgr != nullptr) {
+            impl->sync_mgr->submit_frame(std::move(commit));
+        }
+    }
+
+    static void compositor_create_surface(wl_client* client,
+                                          wl_resource* resource,
+                                          uint32_t id) noexcept;
+
+    static void on_toplevel_destroy(wl_resource* resource) noexcept {
+        auto* impl = static_cast<Impl*>(wl_resource_get_user_data(resource));
+        if (impl != nullptr && impl->toplevel_res == resource) {
+            impl->toplevel_res = nullptr;
+        }
+    }
+
+    static void on_xdg_surface_destroy(wl_resource* resource) noexcept {
+        auto* impl = static_cast<Impl*>(wl_resource_get_user_data(resource));
+        if (impl != nullptr && impl->xdg_surface_res == resource) {
+            impl->xdg_surface_res = nullptr;
+        }
+    }
+
+    static void xdg_surface_get_toplevel(wl_client* client,
+                                         wl_resource* resource,
+                                         uint32_t id) noexcept;
+
+    static void xdg_surface_ack_configure(wl_client* /*client*/,
+                                          wl_resource* resource,
+                                          uint32_t serial) noexcept {
+        auto* impl = static_cast<Impl*>(wl_resource_get_user_data(resource));
+        if (impl != nullptr) {
+            impl->last_acked_serial = serial;
+        }
+    }
+
+    static void wm_base_get_xdg_surface(wl_client* client,
+                                        wl_resource* resource,
+                                        uint32_t id,
+                                        wl_resource* surface) noexcept;
+
+    static void surface_damage_buffer(wl_client* client, wl_resource* resource,
+                                      int32_t x, int32_t y, int32_t w, int32_t h) noexcept {
+        surface_damage(client, resource, x, y, w, h);
+    }
+
+    static void bind_compositor(wl_client* client, void* data,
+                                uint32_t version, uint32_t id) noexcept {
+        uint32_t bound = version < 4 ? version : 4;
+        wl_resource* res = wl_resource_create(client, &wl_compositor_interface,
+                                              static_cast<int>(bound), id);
+        if (res == nullptr) {
+            wl_client_post_no_memory(client);
+            return;
+        }
+        wl_resource_set_implementation(res, &kCompositorInterface, data, nullptr);
+    }
+
+    static void bind_wm_base(wl_client* client, void* data,
+                             uint32_t version, uint32_t id) noexcept {
+        uint32_t bound = version < 2 ? version : 2;
+        wl_resource* res = wl_resource_create(client, &xdg_wm_base_interface,
+                                              static_cast<int>(bound), id);
+        if (res == nullptr) {
+            wl_client_post_no_memory(client);
+            return;
+        }
+        wl_resource_set_implementation(res, &kWmBaseInterface, data, nullptr);
+    }
+
+    static const struct wl_surface_interface kSurfaceInterface;
+    static const struct wl_compositor_interface kCompositorInterface;
+    static const struct xdg_surface_interface kXdgSurfaceInterface;
+    static const struct xdg_wm_base_interface kWmBaseInterface;
+};
+
+namespace {
+
+void on_frame_callback_destroy(wl_resource* resource) noexcept {
+    auto* node = static_cast<FrameCallbackNode*>(wl_resource_get_user_data(resource));
+    if (node != nullptr) {
+        wl_list_remove(&node->link);
+        delete node;
+    }
+}
+
+void region_destroy(wl_client* /*client*/, wl_resource* resource) noexcept {
+    wl_resource_destroy(resource);
+}
+void region_add(wl_client* /*client*/, wl_resource* /*resource*/,
+                int32_t /*x*/, int32_t /*y*/, int32_t /*w*/, int32_t /*h*/) noexcept {}
+void region_subtract(wl_client* /*client*/, wl_resource* /*resource*/,
+                     int32_t /*x*/, int32_t /*y*/, int32_t /*w*/, int32_t /*h*/) noexcept {}
+
+const struct wl_region_interface kRegionInterface = {
+    region_destroy,
+    region_add,
+    region_subtract,
+};
+
+void surface_destroy(wl_client* /*client*/, wl_resource* resource) noexcept {
+    wl_resource_destroy(resource);
+}
+void surface_set_opaque_region(wl_client* /*client*/, wl_resource* /*resource*/,
+                               wl_resource* /*region*/) noexcept {}
+void surface_set_input_region(wl_client* /*client*/, wl_resource* /*resource*/,
+                              wl_resource* /*region*/) noexcept {}
+void surface_set_buffer_transform(wl_client* /*client*/, wl_resource* /*resource*/,
+                                  int32_t /*transform*/) noexcept {}
+void surface_set_buffer_scale(wl_client* /*client*/, wl_resource* /*resource*/,
+                              int32_t /*scale*/) noexcept {}
+void surface_offset(wl_client* /*client*/, wl_resource* /*resource*/,
+                    int32_t /*x*/, int32_t /*y*/) noexcept {}
+
+void compositor_create_region(wl_client* client,
+                              wl_resource* resource,
+                              uint32_t id) noexcept {
+    uint32_t ver = wl_resource_get_version(resource);
+    wl_resource* reg = wl_resource_create(client, &wl_region_interface,
+                                          static_cast<int>(ver), id);
+    if (reg == nullptr) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(reg, &kRegionInterface, nullptr, nullptr);
+}
+
+void toplevel_destroy(wl_client* /*client*/, wl_resource* resource) noexcept {
+    wl_resource_destroy(resource);
+}
+void toplevel_noop_res(wl_client* /*client*/, wl_resource* /*resource*/,
+                       wl_resource* /*other*/) noexcept {}
+void toplevel_noop_str(wl_client* /*client*/, wl_resource* /*resource*/,
+                       const char* /*str*/) noexcept {}
+void toplevel_show_window_menu(wl_client* /*client*/, wl_resource* /*resource*/,
+                               wl_resource* /*seat*/, uint32_t /*serial*/,
+                               int32_t /*x*/, int32_t /*y*/) noexcept {}
+void toplevel_move(wl_client* /*client*/, wl_resource* /*resource*/,
+                   wl_resource* /*seat*/, uint32_t /*serial*/) noexcept {}
+void toplevel_resize(wl_client* /*client*/, wl_resource* /*resource*/,
+                     wl_resource* /*seat*/, uint32_t /*serial*/,
+                     uint32_t /*edges*/) noexcept {}
+void toplevel_set_size(wl_client* /*client*/, wl_resource* /*resource*/,
+                       int32_t /*w*/, int32_t /*h*/) noexcept {}
+void toplevel_noop(wl_client* /*client*/, wl_resource* /*resource*/) noexcept {}
+
+const struct xdg_toplevel_interface kToplevelInterface = {
+    toplevel_destroy,
+    toplevel_noop_res,
+    toplevel_noop_str,
+    toplevel_noop_str,
+    toplevel_show_window_menu,
+    toplevel_move,
+    toplevel_resize,
+    toplevel_set_size,
+    toplevel_set_size,
+    toplevel_noop,
+    toplevel_noop,
+    toplevel_noop_res,
+    toplevel_noop,
+    toplevel_noop,
+};
+
+void xdg_surface_destroy(wl_client* /*client*/, wl_resource* resource) noexcept {
+    wl_resource_destroy(resource);
+}
+void xdg_surface_get_popup(wl_client* client, wl_resource* /*resource*/,
+                           uint32_t /*id*/, wl_resource* /*parent*/,
+                           wl_resource* /*positioner*/) noexcept {
+    wl_client_post_no_memory(client);
+}
+void xdg_surface_set_window_geometry(wl_client* /*client*/, wl_resource* /*resource*/,
+                                     int32_t /*x*/, int32_t /*y*/,
+                                     int32_t /*w*/, int32_t /*h*/) noexcept {}
+
+void wm_base_destroy(wl_client* /*client*/, wl_resource* resource) noexcept {
+    wl_resource_destroy(resource);
+}
+void wm_base_create_positioner(wl_client* client, wl_resource* /*resource*/,
+                               uint32_t /*id*/) noexcept {
+    wl_client_post_no_memory(client);
+}
+void wm_base_pong(wl_client* /*client*/, wl_resource* /*resource*/,
+                  uint32_t /*serial*/) noexcept {}
+
+}  // namespace
+
+const struct wl_surface_interface XdgShellManager::Impl::kSurfaceInterface = {
+    surface_destroy,
+    Impl::surface_attach,
+    Impl::surface_damage,
+    Impl::surface_frame,
+    surface_set_opaque_region,
+    surface_set_input_region,
+    Impl::surface_commit,
+    surface_set_buffer_transform,
+    surface_set_buffer_scale,
+    Impl::surface_damage_buffer,
+    surface_offset,
+};
+
+const struct wl_compositor_interface XdgShellManager::Impl::kCompositorInterface = {
+    Impl::compositor_create_surface,
+    compositor_create_region,
+};
+
+const struct xdg_surface_interface XdgShellManager::Impl::kXdgSurfaceInterface = {
+    xdg_surface_destroy,
+    Impl::xdg_surface_get_toplevel,
+    xdg_surface_get_popup,
+    xdg_surface_set_window_geometry,
+    Impl::xdg_surface_ack_configure,
+};
+
+const struct xdg_wm_base_interface XdgShellManager::Impl::kWmBaseInterface = {
+    wm_base_destroy,
+    wm_base_create_positioner,
+    Impl::wm_base_get_xdg_surface,
+    wm_base_pong,
+};
+
+void XdgShellManager::Impl::surface_frame(wl_client* client,
+                                          wl_resource* resource,
+                                          uint32_t callback) noexcept {
+    auto* impl = static_cast<Impl*>(wl_resource_get_user_data(resource));
+    if (impl == nullptr) {
+        return;
+    }
+    wl_resource* cb_res = wl_resource_create(client, &wl_callback_interface, 1, callback);
+    if (cb_res == nullptr) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    auto* node = new (std::nothrow) FrameCallbackNode();
+    if (node == nullptr) {
+        wl_resource_destroy(cb_res);
+        wl_client_post_no_memory(client);
+        return;
+    }
+    node->resource = cb_res;
+    wl_list_insert(impl->pending_callbacks.prev, &node->link);
+    wl_resource_set_implementation(cb_res, nullptr, node, on_frame_callback_destroy);
+}
+
+void XdgShellManager::Impl::compositor_create_surface(wl_client* client,
+                                                      wl_resource* resource,
+                                                      uint32_t id) noexcept {
+    auto* impl = static_cast<Impl*>(wl_resource_get_user_data(resource));
+    if (impl == nullptr) {
+        return;
+    }
+    uint32_t ver = wl_resource_get_version(resource);
+    wl_resource* surf = wl_resource_create(client, &wl_surface_interface,
+                                           static_cast<int>(ver), id);
+    if (surf == nullptr) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(surf, &kSurfaceInterface, impl,
+                                   Impl::on_surface_resource_destroy);
+    impl->surface_res = surf;
+}
+
+void XdgShellManager::Impl::xdg_surface_get_toplevel(wl_client* client,
+                                                     wl_resource* resource,
+                                                     uint32_t id) noexcept {
+    auto* impl = static_cast<Impl*>(wl_resource_get_user_data(resource));
+    if (impl == nullptr) {
+        return;
+    }
+    uint32_t ver = wl_resource_get_version(resource);
+    wl_resource* top = wl_resource_create(client, &xdg_toplevel_interface,
+                                          static_cast<int>(ver), id);
+    if (top == nullptr) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(top, &kToplevelInterface, impl,
+                                   Impl::on_toplevel_destroy);
+    impl->toplevel_res = top;
+}
+
+void XdgShellManager::Impl::wm_base_get_xdg_surface(wl_client* client,
+                                                    wl_resource* resource,
+                                                    uint32_t id,
+                                                    wl_resource* /*surface*/) noexcept {
+    auto* impl = static_cast<Impl*>(wl_resource_get_user_data(resource));
+    if (impl == nullptr) {
+        return;
+    }
+    uint32_t ver = wl_resource_get_version(resource);
+    wl_resource* xdg_surf = wl_resource_create(client, &xdg_surface_interface,
+                                               static_cast<int>(ver), id);
+    if (xdg_surf == nullptr) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(xdg_surf, &kXdgSurfaceInterface, impl,
+                                   Impl::on_xdg_surface_destroy);
+    impl->xdg_surface_res = xdg_surf;
+    impl->initial_configure_sent = false;
+}
+
+XdgShellManager::~XdgShellManager() noexcept {
+    if (impl_ != nullptr) {
+        impl_->clear_callback_list(&impl_->pending_callbacks);
+        impl_->clear_callback_list(&impl_->active_callbacks);
+        if (impl_->wm_base_global != nullptr) {
+            wl_global_destroy(impl_->wm_base_global);
+        }
+        if (impl_->compositor_global != nullptr) {
+            wl_global_destroy(impl_->compositor_global);
+        }
+        delete impl_;
+        impl_ = nullptr;
+    }
+}
+
+bool XdgShellManager::init(wl_display* display,
+                           wl_global* /*output_global*/,
+                           DmabufManager* dmabuf,
+                           ExplicitSyncManager* sync_mgr,
+                           wc_core* core,
+                           uint32_t width,
+                           uint32_t height) noexcept {
+    if (display == nullptr || dmabuf == nullptr || sync_mgr == nullptr) {
+        return false;
+    }
+    auto* impl = new (std::nothrow) Impl();
+    if (impl == nullptr) {
+        return false;
+    }
+    impl->display = display;
+    impl->dmabuf = dmabuf;
+    impl->sync_mgr = sync_mgr;
+    impl->core = core;
+    impl->width = width;
+    impl->height = height;
+
+    impl->compositor_global = wl_global_create(
+        display, &wl_compositor_interface, 4, impl, Impl::bind_compositor);
+    impl->wm_base_global = wl_global_create(
+        display, &xdg_wm_base_interface, 2, impl, Impl::bind_wm_base);
+    if (impl->compositor_global == nullptr || impl->wm_base_global == nullptr) {
+        if (impl->wm_base_global != nullptr) {
+            wl_global_destroy(impl->wm_base_global);
+        }
+        if (impl->compositor_global != nullptr) {
+            wl_global_destroy(impl->compositor_global);
+        }
+        delete impl;
+        return false;
+    }
+    impl_ = impl;
+    return true;
+}
+
+void XdgShellManager::request_resize(uint32_t width, uint32_t height) noexcept {
+    if (impl_ == nullptr) {
+        return;
+    }
+    impl_->width = width;
+    impl_->height = height;
+    impl_->send_configure();
+}
+
+void XdgShellManager::notify_frame_presented(uint32_t time_msec) noexcept {
+    if (impl_ == nullptr) {
+        return;
+    }
+    FrameCallbackNode* node = nullptr;
+    FrameCallbackNode* tmp = nullptr;
+    wl_list_for_each_safe(node, tmp, &impl_->active_callbacks, link) {
+        wl_list_remove(&node->link);
+        wl_resource* res = node->resource;
+        node->resource = nullptr;
+        if (res != nullptr) {
+            wl_resource_set_user_data(res, nullptr);
+            wl_callback_send_done(res, time_msec);
+            wl_resource_destroy(res);
+        }
+        delete node;
+    }
+}
+
+void XdgShellManager::on_client_disconnected() noexcept {
+    if (impl_ == nullptr) {
+        return;
+    }
+    impl_->clear_callback_list(&impl_->pending_callbacks);
+    impl_->clear_callback_list(&impl_->active_callbacks);
+    impl_->surface_res = nullptr;
+    impl_->xdg_surface_res = nullptr;
+    impl_->toplevel_res = nullptr;
+    impl_->pending_buffer = nullptr;
+    impl_->has_pending_buffer = false;
+    impl_->initial_configure_sent = false;
+    impl_->first_frame_sent = false;
+}
+
+}  // namespace wc
