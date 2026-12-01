@@ -9,6 +9,14 @@ set(LIBDISPLAY_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../../..)
 # TRACY_ENABLE is defined. TRACY_ON_DEMAND keeps the runtime cost near zero
 # until a profiler actually connects (adb forward tcp:8086 tcp:8086).
 option(ANLAND_TRACY "Build with Tracy profiling support" ON)
+if(EXISTS "${LIBDISPLAY_DIR}/../../build_daemon_android/wayland_core/libwayland_core.so")
+    add_library(wayland_core_prebuilt SHARED IMPORTED)
+    set_target_properties(wayland_core_prebuilt PROPERTIES
+        IMPORTED_LOCATION "${LIBDISPLAY_DIR}/../../build_daemon_android/wayland_core/libwayland_core.so"
+    )
+    target_link_libraries(anland_consumer wayland_core_prebuilt)
+endif()
+
 if(ANLAND_TRACY)
     include(FetchContent)
     FetchContent_Declare(tracy
@@ -38,6 +46,7 @@ target_include_directories(anland_consumer PRIVATE
     ${LIBDISPLAY_DIR}/libdisplay_consumer
     ${LIBDISPLAY_DIR}/common
     ${LIBDISPLAY_DIR}/../../libdisplay_producer
+    ${LIBDISPLAY_DIR}/../../wayland_core/include
 )
 
 target_compile_options(anland_consumer PRIVATE -O3 -flto)
@@ -52,6 +61,14 @@ target_link_libraries(anland_consumer
     camera2ndk
     mediandk
 )
+
+if(EXISTS "${LIBDISPLAY_DIR}/../../build_daemon_android/wayland_core/libwayland_core.so")
+    add_library(wayland_core_prebuilt SHARED IMPORTED)
+    set_target_properties(wayland_core_prebuilt PROPERTIES
+        IMPORTED_LOCATION "${LIBDISPLAY_DIR}/../../build_daemon_android/wayland_core/libwayland_core.so"
+    )
+    target_link_libraries(anland_consumer wayland_core_prebuilt)
+endif()
 
 if(ANLAND_TRACY)
     target_link_libraries(anland_consumer tracy_client)
