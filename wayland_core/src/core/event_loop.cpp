@@ -7,6 +7,9 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 
 namespace {
 
@@ -86,6 +89,150 @@ void bind_output(wl_client* client,
                                    on_output_resource_destroy);
     core->output_resource = resource;
     send_output_state(core, resource);
+}
+
+void seat_resource_release(wl_client* /*client*/, wl_resource* resource) noexcept {
+    wl_resource_destroy(resource);
+}
+
+const struct wl_pointer_interface kPointerInterface = {
+    nullptr,                // set_cursor
+    seat_resource_release,  // release
+};
+
+const struct wl_keyboard_interface kKeyboardInterface = {
+    seat_resource_release,  // release
+};
+
+const struct wl_touch_interface kTouchInterface = {
+    seat_resource_release,  // release
+};
+
+void seat_get_pointer(wl_client* client, wl_resource* resource, uint32_t id) noexcept {
+    wl_resource* ptr = wl_resource_create(client, &wl_pointer_interface,
+                                          wl_resource_get_version(resource), id);
+    if (ptr == nullptr) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(ptr, &kPointerInterface, nullptr, nullptr);
+}
+
+void seat_get_keyboard(wl_client* client, wl_resource* resource, uint32_t id) noexcept {
+    int ver = wl_resource_get_version(resource);
+    wl_resource* kbd = wl_resource_create(client, &wl_keyboard_interface, ver, id);
+    if (kbd == nullptr) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(kbd, &kKeyboardInterface, nullptr, nullptr);
+    if (ver >= WL_KEYBOARD_REPEAT_INFO_SINCE_VERSION) {
+        wl_keyboard_send_repeat_info(kbd, 25, 600);
+    }
+}
+
+void seat_get_touch(wl_client* client, wl_resource* resource, uint32_t id) noexcept {
+    wl_resource* touch = wl_resource_create(client, &wl_touch_interface,
+                                            wl_resource_get_version(resource), id);
+    if (touch == nullptr) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(touch, &kTouchInterface, nullptr, nullptr);
+}
+
+const struct wl_seat_interface kSeatInterface = {
+    seat_get_pointer,
+    seat_get_keyboard,
+    seat_get_touch,
+    seat_resource_release,
+};
+
+void bind_seat(wl_client* client,
+               void* data,
+               uint32_t version,
+               uint32_t id) noexcept {
+    uint32_t bound_version = version < 5 ? version : 5;
+    wl_resource* resource = wl_resource_create(client, &wl_seat_interface,
+                                               static_cast<int>(bound_version), id);
+    if (resource == nullptr) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(resource, &kSeatInterface, data, nullptr);
+    wl_seat_send_capabilities(
+        resource, WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD |
+                      WL_SEAT_CAPABILITY_TOUCH);
+    if (bound_version >= WL_SEAT_NAME_SINCE_VERSION) {
+        wl_seat_send_name(resource, "seat0");
+    }
+}
+
+void subsurface_destroy(wl_client* /*client*/, wl_resource* resource) noexcept {
+    wl_resource_destroy(resource);
+}
+
+void subsurface_set_position(wl_client* /*client*/,
+                             wl_resource* /*resource*/,
+                             int32_t /*x*/,
+                             int32_t /*y*/) noexcept {}
+
+void subsurface_place_above(wl_client* /*client*/,
+                            wl_resource* /*resource*/,
+                            wl_resource* /*sibling*/) noexcept {}
+
+void subsurface_place_below(wl_client* /*client*/,
+                            wl_resource* /*resource*/,
+                            wl_resource* /*sibling*/) noexcept {}
+
+void subsurface_set_sync(wl_client* /*client*/, wl_resource* /*resource*/) noexcept {}
+
+void subsurface_set_desync(wl_client* /*client*/, wl_resource* /*resource*/) noexcept {}
+
+const struct wl_subsurface_interface kSubsurfaceInterface = {
+    subsurface_destroy,
+    subsurface_set_position,
+    subsurface_place_above,
+    subsurface_place_below,
+    subsurface_set_sync,
+    subsurface_set_desync,
+};
+
+void subcompositor_destroy(wl_client* /*client*/, wl_resource* resource) noexcept {
+    wl_resource_destroy(resource);
+}
+
+void subcompositor_get_subsurface(wl_client* client,
+                                  wl_resource* resource,
+                                  uint32_t id,
+                                  wl_resource* /*surface*/,
+                                  wl_resource* /*parent*/) noexcept {
+    wl_resource* sub = wl_resource_create(client, &wl_subsurface_interface,
+                                          wl_resource_get_version(resource), id);
+    if (sub == nullptr) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(sub, &kSubsurfaceInterface, nullptr, nullptr);
+}
+
+const struct wl_subcompositor_interface kSubcompositorInterface = {
+    subcompositor_destroy,
+    subcompositor_get_subsurface,
+};
+
+void bind_subcompositor(wl_client* client,
+                        void* data,
+                        uint32_t version,
+                        uint32_t id) noexcept {
+    uint32_t bound_version = version < 1 ? version : 1;
+    wl_resource* resource = wl_resource_create(client, &wl_subcompositor_interface,
+                                               static_cast<int>(bound_version), id);
+    if (resource == nullptr) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(resource, &kSubcompositorInterface, data, nullptr);
 }
 
 void on_client_destroy(wl_listener* listener, void* /*data*/) noexcept {
@@ -239,6 +386,12 @@ WC_EXPORT wc_core_t* wc_create(const wc_config_t* cfg) {
     core->output_height = cfg->height_px > 0 ? cfg->height_px : 1080;
     core->output_refresh_mhz = cfg->refresh_mhz > 0 ? cfg->refresh_mhz : 60000;
 
+#ifdef __ANDROID__
+    wl_log_set_handler_server([](const char* fmt, va_list args) noexcept {
+        __android_log_vprint(ANDROID_LOG_WARN, "wayland_server", fmt, args);
+    });
+#endif
+
     core->display = wl_display_create();
     if (core->display == nullptr) {
         wc_destroy(core);
@@ -255,9 +408,26 @@ WC_EXPORT wc_core_t* wc_create(const wc_config_t* cfg) {
         return nullptr;
     }
 
+    if (wl_display_init_shm(core->display) < 0) {
+        wc_destroy(core);
+        return nullptr;
+    }
+
     core->output_global = wl_global_create(core->display, &wl_output_interface,
                                            4, core, bind_output);
     if (core->output_global == nullptr) {
+        wc_destroy(core);
+        return nullptr;
+    }
+    core->seat_global = wl_global_create(core->display, &wl_seat_interface,
+                                         5, core, bind_seat);
+    if (core->seat_global == nullptr) {
+        wc_destroy(core);
+        return nullptr;
+    }
+    core->subcompositor_global = wl_global_create(
+        core->display, &wl_subcompositor_interface, 1, core, bind_subcompositor);
+    if (core->subcompositor_global == nullptr) {
         wc_destroy(core);
         return nullptr;
     }
@@ -265,10 +435,13 @@ WC_EXPORT wc_core_t* wc_create(const wc_config_t* cfg) {
     (void)core->renderer.init_display();
     auto formats = core->renderer.query_dmabuf_formats();
 
-    if (!core->dmabuf_mgr.init(core->display, &core->renderer,
-                               std::move(formats))) {
-        wc_destroy(core);
-        return nullptr;
+    constexpr bool kEnableDmabufGlobal = false;
+    if (kEnableDmabufGlobal) {
+        if (!core->dmabuf_mgr.init(core->display, &core->renderer,
+                                   std::move(formats))) {
+            wc_destroy(core);
+            return nullptr;
+        }
     }
     if (!core->sync_mgr.init(core->display, core->loop, core)) {
         wc_destroy(core);
@@ -305,6 +478,14 @@ WC_EXPORT void wc_destroy(wc_core_t* core) {
     if (core->wakeup_source != nullptr) {
         wl_event_source_remove(core->wakeup_source);
         core->wakeup_source = nullptr;
+    }
+    if (core->subcompositor_global != nullptr) {
+        wl_global_destroy(core->subcompositor_global);
+        core->subcompositor_global = nullptr;
+    }
+    if (core->seat_global != nullptr) {
+        wl_global_destroy(core->seat_global);
+        core->seat_global = nullptr;
     }
     if (core->output_global != nullptr) {
         wl_global_destroy(core->output_global);

@@ -127,11 +127,13 @@ if(ANDROID)
     find_library(WC_LOG_LIB log REQUIRED)
     find_library(WC_EGL_LIB EGL REQUIRED)
     find_library(WC_GLESV3_LIB GLESv3 REQUIRED)
+    find_library(WC_VULKAN_LIB vulkan REQUIRED)
     set(WC_PLATFORM_LIBS
         ${WC_ANDROID_LIB}
         ${WC_LOG_LIB}
         ${WC_EGL_LIB}
         ${WC_GLESV3_LIB}
+        ${WC_VULKAN_LIB}
         Threads::Threads
     )
 else()
@@ -371,7 +373,7 @@ set(WC_REQUIRED_IMPL_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/wayland/xdg_shell.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/wayland/dmabuf.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/wayland/explicit_sync.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/egl_renderer.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/vk_renderer.cpp"
 )
 
 set(WC_ALL_IMPL_EXIST TRUE)

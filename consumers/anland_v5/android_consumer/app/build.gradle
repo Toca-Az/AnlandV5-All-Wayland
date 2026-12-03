@@ -45,7 +45,7 @@ android {
     }
 
     defaultConfig {
-        applicationId "com.anland.consumer"
+        applicationId "com.toca.anland.wayland"
         minSdk 30
         targetSdk 36
         versionCode gitCommitCount

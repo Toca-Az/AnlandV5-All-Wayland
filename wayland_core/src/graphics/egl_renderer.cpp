@@ -7,6 +7,7 @@
 
 #ifdef __ANDROID__
 #include <android/native_window.h>
+#include <android/log.h>
 #endif
 
 #include <algorithm>
@@ -201,15 +202,36 @@ struct EglRenderer::Impl {
         attrs[idx++] = static_cast<EGLint>(buf.planes[0].offset);
         attrs[idx++] = EGL_DMA_BUF_PLANE0_PITCH_EXT;
         attrs[idx++] = static_cast<EGLint>(buf.planes[0].stride);
-        attrs[idx++] = EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT;
-        attrs[idx++] = static_cast<EGLint>(buf.modifier & 0xFFFFFFFFu);
-        attrs[idx++] = EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT;
-        attrs[idx++] = static_cast<EGLint>(buf.modifier >> 32);
+        size_t no_mod_idx = idx;
+        if (buf.modifier != 0x00ffffffffffffffULL) {
+            attrs[idx++] = EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT;
+            attrs[idx++] = static_cast<EGLint>(buf.modifier & 0xFFFFFFFFu);
+            attrs[idx++] = EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT;
+            attrs[idx++] = static_cast<EGLint>(buf.modifier >> 32);
+        }
         attrs[idx++] = EGL_NONE;
 
         EGLImageKHR img = create_image(
             display, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attrs);
+        if (img == EGL_NO_IMAGE_KHR && idx != no_mod_idx + 1) {
+            attrs[no_mod_idx] = EGL_NONE;
+            img = create_image(
+                display, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attrs);
+        }
+        if (img == EGL_NO_IMAGE_KHR && buf.format == 0x34324241u) {
+            attrs[5] = static_cast<EGLint>(0x34325241u);
+            img = create_image(
+                display, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attrs);
+        }
         if (img == EGL_NO_IMAGE_KHR) {
+#ifdef __ANDROID__
+            __android_log_print(ANDROID_LOG_WARN, "wayland_core",
+                                "create_image failed: err=0x%x fmt=0x%x %ux%u stride=%u mod=0x%llx fd=%d",
+                                eglGetError(), buf.format, buf.width, buf.height,
+                                buf.planes[0].stride,
+                                static_cast<unsigned long long>(buf.modifier),
+                                buf.planes[0].fd.get());
+#endif
             return EGL_NO_IMAGE_KHR;
         }
 
@@ -327,15 +349,15 @@ std::vector<FormatModifier> EglRenderer::query_dmabuf_formats() const noexcept {
     std::vector<FormatModifier> out;
     if (impl_ == nullptr || impl_->display == EGL_NO_DISPLAY ||
         impl_->query_dmabuf_formats == nullptr) {
-        out.push_back(FormatModifier{0x34325241u, 0});  // ARGB8888 LINEAR
-        out.push_back(FormatModifier{0x34325258u, 0});  // XRGB8888 LINEAR
+        out.push_back(FormatModifier{0x34324241u, 0});  // ABGR8888 LINEAR
+        out.push_back(FormatModifier{0x34324258u, 0});  // XBGR8888 LINEAR
         return out;
     }
     EGLint count = 0;
     if (impl_->query_dmabuf_formats(impl_->display, 0, nullptr, &count) == EGL_FALSE ||
         count <= 0) {
-        out.push_back(FormatModifier{0x34325241u, 0});
-        out.push_back(FormatModifier{0x34325258u, 0});
+        out.push_back(FormatModifier{0x34324241u, 0});  // ABGR8888 LINEAR
+        out.push_back(FormatModifier{0x34324258u, 0});  // XBGR8888 LINEAR
         return out;
     }
     std::vector<EGLint> fmts(static_cast<size_t>(count));
@@ -394,10 +416,18 @@ bool EglRenderer::render_frame(const DmabufDesc& buf,
     out_release_fence.reset();
     if (impl_ == nullptr || impl_->display == EGL_NO_DISPLAY ||
         impl_->surface == EGL_NO_SURFACE) {
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_WARN, "wayland_core", "render: no display/surface (%p, %p)",
+                            impl_ ? impl_->display : nullptr, impl_ ? impl_->surface : nullptr);
+#endif
         return false;
     }
     EGLImageKHR img = impl_->get_or_import_image(buf);
     if (img == EGL_NO_IMAGE_KHR || impl_->image_target_texture == nullptr) {
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_WARN, "wayland_core", "render: import_image failed (img=%p, fn=%p)",
+                            img, reinterpret_cast<void*>(impl_->image_target_texture));
+#endif
         return false;
     }
 

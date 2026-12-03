@@ -1,23 +1,16 @@
 cmake_minimum_required(VERSION 3.18)
 project(anland_consumer C CXX)
 
-set(LIBDISPLAY_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../../..)
+set(LIBDISPLAY_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../..)
 
 # ---------- Tracy profiler (https://github.com/wolfpld/tracy) ----------
 # Client is fetched at configure time and linked in as a static C++ library;
 # zones in C code use the TracyC API (tracy/TracyC.h), which is a no-op unless
 # TRACY_ENABLE is defined. TRACY_ON_DEMAND keeps the runtime cost near zero
 # until a profiler actually connects (adb forward tcp:8086 tcp:8086).
-option(ANLAND_TRACY "Build with Tracy profiling support" ON)
-if(EXISTS "${LIBDISPLAY_DIR}/../../build_daemon_android/wayland_core/libwayland_core.so")
-    add_library(wayland_core_prebuilt SHARED IMPORTED)
-    set_target_properties(wayland_core_prebuilt PROPERTIES
-        IMPORTED_LOCATION "${LIBDISPLAY_DIR}/../../build_daemon_android/wayland_core/libwayland_core.so"
-    )
-    target_link_libraries(anland_consumer wayland_core_prebuilt)
-endif()
-
-if(ANLAND_TRACY)
+option(ANLAND_TRACY "Build with Tracy profiling support" OFF)
+find_program(_wc_git_exe git)
+if(ANLAND_TRACY AND _wc_git_exe)
     include(FetchContent)
     FetchContent_Declare(tracy
         GIT_REPOSITORY https://github.com/wolfpld/tracy.git
@@ -45,8 +38,8 @@ add_library(anland_consumer SHARED
 target_include_directories(anland_consumer PRIVATE
     ${LIBDISPLAY_DIR}/libdisplay_consumer
     ${LIBDISPLAY_DIR}/common
-    ${LIBDISPLAY_DIR}/../../libdisplay_producer
-    ${LIBDISPLAY_DIR}/../../wayland_core/include
+    ${LIBDISPLAY_DIR}/libdisplay_producer
+    ${LIBDISPLAY_DIR}/wayland_core/include
 )
 
 target_compile_options(anland_consumer PRIVATE -O3 -flto)
@@ -70,7 +63,15 @@ if(EXISTS "${LIBDISPLAY_DIR}/../../build_daemon_android/wayland_core/libwayland_
     target_link_libraries(anland_consumer wayland_core_prebuilt)
 endif()
 
-if(ANLAND_TRACY)
+if(NOT TARGET wayland_core_prebuilt AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../../build_daemon_android/wayland_core/libwayland_core.so")
+    add_library(wayland_core_prebuilt SHARED IMPORTED)
+    set_target_properties(wayland_core_prebuilt PROPERTIES
+        IMPORTED_LOCATION "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../../build_daemon_android/wayland_core/libwayland_core.so"
+    )
+    target_link_libraries(anland_consumer wayland_core_prebuilt)
+endif()
+
+if(ANLAND_TRACY AND _wc_git_exe)
     target_link_libraries(anland_consumer tracy_client)
 endif()
 
