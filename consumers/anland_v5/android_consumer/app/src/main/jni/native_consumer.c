@@ -1608,6 +1608,27 @@ Java_com_anland_consumer_Native_nativeStart(
         return;
     }
 
+    {
+        uint32_t w = (uint32_t)ANativeWindow_getWidth(s->window);
+        uint32_t h = (uint32_t)ANativeWindow_getHeight(s->window);
+        uint32_t hz = s->refresh_mhz ? s->refresh_mhz : 60000;
+        wc_config_t cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.initial_listen_fd = -1;
+        cfg.socket_path = "/data/data/com.toca.anland.wayland/cache/wayland-0";
+        cfg.width_px = w > 0 ? w : 1920;
+        cfg.height_px = h > 0 ? h : 1080;
+        cfg.refresh_mhz = hz;
+        cfg.userdata = s;
+        s->wc_core = wc_create(&cfg);
+        if (s->wc_core) {
+            wc_start(s->wc_core);
+            wc_set_native_window(s->wc_core, s->window, cfg.width_px, cfg.height_px, hz);
+        } else {
+            LOGE("wc_create failed");
+        }
+    }
+
     /* Save JVM (process-global) and this instance's clipboard callback target. */
     if (!g_jvm) {
         (*env)->GetJavaVM(env, &g_jvm);
@@ -1626,9 +1647,11 @@ Java_com_anland_consumer_Native_nativeStart(
     }
     s->activity_obj = activityTarget ? (*env)->NewGlobalRef(env, activityTarget) : NULL;
 
-    s->running = true;
-    s->need_reconnect = true;
-    pthread_create(&s->render_thread, NULL, render_thread_func, s);
+    if (!s->wc_core) {
+        s->running = true;
+        s->need_reconnect = true;
+        pthread_create(&s->render_thread, NULL, render_thread_func, s);
+    }
 
     /* Audio streams live independently of the connection; the render thread attaches
      * the fd via audio_set_ctx() once connected. */

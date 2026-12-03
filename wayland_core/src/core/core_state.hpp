@@ -160,6 +160,11 @@ public:
                                     int32_t damage_h,
                                     bool full_damage,
                                     UniqueFd& out_release_fence) noexcept;
+    [[nodiscard]] bool render_shm_frame(const uint8_t* data,
+                                        uint32_t width,
+                                        uint32_t height,
+                                        uint32_t stride,
+                                        uint32_t format) noexcept;
     void purge_buffer_uid(uint64_t uid) noexcept;
     void purge_all_images() noexcept;
 
@@ -243,6 +248,8 @@ struct wc_core {
     wl_display* display{nullptr};
     wl_event_loop* loop{nullptr};
     wl_global* output_global{nullptr};
+    wl_global* seat_global{nullptr};
+    wl_global* subcompositor_global{nullptr};
     wl_resource* output_resource{nullptr};
 
     wl_client* active_client{nullptr};

@@ -11,3 +11,10 @@ allow surfaceflinger droidspacesd fd use
 allow hal_graphics_composer_default droidspacesd fd use
 allow untrusted_app su unix_stream_socket { read write }
 allow untrusted_app_34 su unix_stream_socket { read write }
+allow untrusted_app_all droidspacesd fd use
+allow untrusted_app_all droidspacesd unix_stream_socket { read write getattr }
+allow untrusted_app_all tmpfs file { read write map getattr }
+allow untrusted_app_all droidspacesd_tmpfs file { read write map getattr }
+typeattribute droidspacesd mlstrustedsubject
+typeattribute droidspacesd_tmpfs mlstrustedobject
+typeattribute tmpfs mlstrustedobject

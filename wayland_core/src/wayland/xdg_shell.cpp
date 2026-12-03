@@ -151,7 +151,23 @@ struct XdgShellManager::Impl {
 
         const DmabufDesc* desc = impl->dmabuf->lookup_buffer(buf_res);
         if (desc == nullptr) {
+            wl_shm_buffer* shm_buf = wl_shm_buffer_get(buf_res);
+            if (shm_buf != nullptr && impl->core != nullptr) {
+                uint32_t w = static_cast<uint32_t>(wl_shm_buffer_get_width(shm_buf));
+                uint32_t h = static_cast<uint32_t>(wl_shm_buffer_get_height(shm_buf));
+                uint32_t stride = static_cast<uint32_t>(wl_shm_buffer_get_stride(shm_buf));
+                uint32_t fmt = wl_shm_buffer_get_format(shm_buf);
+                wl_shm_buffer_begin_access(shm_buf);
+                const auto* data = static_cast<const uint8_t*>(wl_shm_buffer_get_data(shm_buf));
+                if (data != nullptr) {
+                    (void)impl->core->renderer.render_shm_frame(data, w, h, stride, fmt);
+                }
+                wl_shm_buffer_end_access(shm_buf);
+            }
             wl_buffer_send_release(buf_res);
+            if (impl->core != nullptr) {
+                impl->core->xdg_mgr.notify_frame_presented(0);
+            }
             return;
         }
 

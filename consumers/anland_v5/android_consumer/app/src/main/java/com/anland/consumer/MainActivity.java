@@ -480,7 +480,9 @@ public class MainActivity extends Activity
             onDisplayError(1);
             return;
         }
-        if (!isSocketFile(resolveSocketPath())) {
+        // wayland_core creates/listens on the Wayland socket itself, so do not
+        // redirect to SettingsActivity when the socket file does not exist yet.
+        if (false && !isSocketFile(resolveSocketPath())) {
             android.widget.Toast.makeText(this, "Deamon Down",
                     android.widget.Toast.LENGTH_SHORT).show();
             finish();
@@ -788,7 +790,9 @@ public class MainActivity extends Activity
         // pipeline. If it is not: a parameter launch has nowhere to fall back to
         // (toast and quit); a plain launcher start bounces to Settings so the user
         // can fix the path.
-        if (!isSocketFile(resolveSocketPath())) {
+        // wayland_core creates/listens on the Wayland socket itself, so do not
+        // redirect to SettingsActivity when the socket file does not exist yet.
+        if (false && !isSocketFile(resolveSocketPath())) {
             if (mSocketOverride != null) {
                 android.widget.Toast.makeText(this, "Socket Not Found",
                         android.widget.Toast.LENGTH_SHORT).show();
