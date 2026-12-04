@@ -33,6 +33,8 @@ struct XdgShellManager::Impl {
 
     wl_resource* pending_buffer{nullptr};
     bool has_pending_buffer{false};
+    wl_listener pending_buffer_destroy_listener{};
+    bool pending_buffer_listener_active{false};
     int32_t damage_x{0};
     int32_t damage_y{0};
     int32_t damage_w{0};
@@ -83,9 +85,27 @@ struct XdgShellManager::Impl {
         initial_configure_sent = true;
     }
 
+    static void on_pending_buffer_destroy(wl_listener* listener, void* /*data*/) noexcept {
+        Impl* impl = wl_container_of(listener, impl, pending_buffer_destroy_listener);
+        if (impl != nullptr) {
+            wl_list_remove(&impl->pending_buffer_destroy_listener.link);
+            impl->pending_buffer_listener_active = false;
+            impl->pending_buffer = nullptr;
+            impl->has_pending_buffer = false;
+        }
+    }
+
+    void detach_pending_buffer_listener() noexcept {
+        if (pending_buffer_listener_active) {
+            wl_list_remove(&pending_buffer_destroy_listener.link);
+            pending_buffer_listener_active = false;
+        }
+    }
+
     static void on_surface_resource_destroy(wl_resource* resource) noexcept {
         auto* impl = static_cast<Impl*>(wl_resource_get_user_data(resource));
         if (impl != nullptr && impl->surface_res == resource) {
+            impl->detach_pending_buffer_listener();
             impl->surface_res = nullptr;
             impl->pending_buffer = nullptr;
             impl->has_pending_buffer = false;
@@ -101,8 +121,14 @@ struct XdgShellManager::Impl {
         if (impl == nullptr) {
             return;
         }
+        impl->detach_pending_buffer_listener();
         impl->pending_buffer = buffer;
         impl->has_pending_buffer = true;
+        if (buffer != nullptr) {
+            impl->pending_buffer_destroy_listener.notify = on_pending_buffer_destroy;
+            wl_resource_add_destroy_listener(buffer, &impl->pending_buffer_destroy_listener);
+            impl->pending_buffer_listener_active = true;
+        }
     }
 
     static void surface_damage(wl_client* /*client*/,
@@ -146,6 +172,7 @@ struct XdgShellManager::Impl {
         }
 
         wl_resource* buf_res = impl->pending_buffer;
+        impl->detach_pending_buffer_listener();
         impl->pending_buffer = nullptr;
         impl->has_pending_buffer = false;
 
