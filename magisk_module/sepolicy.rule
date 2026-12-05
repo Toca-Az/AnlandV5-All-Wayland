@@ -13,6 +13,7 @@ allow untrusted_app su unix_stream_socket { read write }
 allow untrusted_app_34 su unix_stream_socket { read write }
 allow untrusted_app_all droidspacesd fd use
 allow untrusted_app_all droidspacesd unix_stream_socket { read write getattr }
+allow droidspacesd untrusted_app_all unix_stream_socket { connectto read write getattr }
 allow untrusted_app_all tmpfs file { read write map getattr }
 allow untrusted_app_all droidspacesd_tmpfs file { read write map getattr }
 typeattribute droidspacesd mlstrustedsubject
