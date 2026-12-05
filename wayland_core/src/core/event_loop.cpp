@@ -91,83 +91,6 @@ void bind_output(wl_client* client,
     send_output_state(core, resource);
 }
 
-void seat_resource_release(wl_client* /*client*/, wl_resource* resource) noexcept {
-    wl_resource_destroy(resource);
-}
-
-const struct wl_pointer_interface kPointerInterface = {
-    nullptr,                // set_cursor
-    seat_resource_release,  // release
-};
-
-const struct wl_keyboard_interface kKeyboardInterface = {
-    seat_resource_release,  // release
-};
-
-const struct wl_touch_interface kTouchInterface = {
-    seat_resource_release,  // release
-};
-
-void seat_get_pointer(wl_client* client, wl_resource* resource, uint32_t id) noexcept {
-    wl_resource* ptr = wl_resource_create(client, &wl_pointer_interface,
-                                          wl_resource_get_version(resource), id);
-    if (ptr == nullptr) {
-        wl_client_post_no_memory(client);
-        return;
-    }
-    wl_resource_set_implementation(ptr, &kPointerInterface, nullptr, nullptr);
-}
-
-void seat_get_keyboard(wl_client* client, wl_resource* resource, uint32_t id) noexcept {
-    int ver = wl_resource_get_version(resource);
-    wl_resource* kbd = wl_resource_create(client, &wl_keyboard_interface, ver, id);
-    if (kbd == nullptr) {
-        wl_client_post_no_memory(client);
-        return;
-    }
-    wl_resource_set_implementation(kbd, &kKeyboardInterface, nullptr, nullptr);
-    if (ver >= WL_KEYBOARD_REPEAT_INFO_SINCE_VERSION) {
-        wl_keyboard_send_repeat_info(kbd, 25, 600);
-    }
-}
-
-void seat_get_touch(wl_client* client, wl_resource* resource, uint32_t id) noexcept {
-    wl_resource* touch = wl_resource_create(client, &wl_touch_interface,
-                                            wl_resource_get_version(resource), id);
-    if (touch == nullptr) {
-        wl_client_post_no_memory(client);
-        return;
-    }
-    wl_resource_set_implementation(touch, &kTouchInterface, nullptr, nullptr);
-}
-
-const struct wl_seat_interface kSeatInterface = {
-    seat_get_pointer,
-    seat_get_keyboard,
-    seat_get_touch,
-    seat_resource_release,
-};
-
-void bind_seat(wl_client* client,
-               void* data,
-               uint32_t version,
-               uint32_t id) noexcept {
-    uint32_t bound_version = version < 5 ? version : 5;
-    wl_resource* resource = wl_resource_create(client, &wl_seat_interface,
-                                               static_cast<int>(bound_version), id);
-    if (resource == nullptr) {
-        wl_client_post_no_memory(client);
-        return;
-    }
-    wl_resource_set_implementation(resource, &kSeatInterface, data, nullptr);
-    wl_seat_send_capabilities(
-        resource, WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD |
-                      WL_SEAT_CAPABILITY_TOUCH);
-    if (bound_version >= WL_SEAT_NAME_SINCE_VERSION) {
-        wl_seat_send_name(resource, "seat0");
-    }
-}
-
 void subsurface_destroy(wl_client* /*client*/, wl_resource* resource) noexcept {
     wl_resource_destroy(resource);
 }
@@ -243,8 +166,14 @@ void on_client_destroy(wl_listener* listener, void* /*data*/) noexcept {
     uint64_t session_id = core->active_session_id;
     core->active_client = nullptr;
     core->active_session_id = 0;
+    core->active_client_pid.store(-1, std::memory_order_release);
     core->output_resource = nullptr;
 
+    core->viewport_mgr.on_client_disconnected();
+    core->text_input_mgr.on_client_disconnected();
+    core->data_device_mgr.on_client_disconnected();
+    core->tablet_mgr.on_client_disconnected();
+    core->seat_mgr.on_client_disconnected();
     core->sync_mgr.on_client_disconnected();
     core->xdg_mgr.on_client_disconnected();
     core->dmabuf_mgr.on_client_disconnected();
@@ -260,21 +189,24 @@ void on_client_destroy(wl_listener* listener, void* /*data*/) noexcept {
     }
 }
 
-void handle_adopt_client_fd(wc_core* core, int client_fd) noexcept {
-    if (client_fd < 0) {
+void attach_active_client(wc_core* core, wl_client* client) noexcept {
+    if (core == nullptr || client == nullptr || core->active_client == client) {
         return;
     }
     if (core->active_client != nullptr) {
+        wl_list_remove(&core->client_destroy_listener.link);
         wl_client_destroy(core->active_client);
-    }
-    set_cloexec_nonblock(client_fd);
-    wl_client* client = wl_client_create(core->display, client_fd);
-    if (client == nullptr) {
-        ::close(client_fd);
-        return;
+        core->active_client = nullptr;
     }
     core->active_client = client;
     core->active_session_id = core->next_session_id++;
+
+    pid_t pid = -1;
+    uid_t uid = 0;
+    gid_t gid = 0;
+    wl_client_get_credentials(client, &pid, &uid, &gid);
+    core->active_client_pid.store(static_cast<int32_t>(pid), std::memory_order_release);
+
     wl_list_init(&core->client_destroy_listener.link);
     core->client_destroy_listener.notify = on_client_destroy;
     wl_client_add_destroy_listener(client, &core->client_destroy_listener);
@@ -283,6 +215,25 @@ void handle_adopt_client_fd(wc_core* core, int client_fd) noexcept {
         core->config.callbacks.on_client_connected(
             core->config.userdata, core->active_session_id);
     }
+}
+
+void on_client_created(wl_listener* listener, void* data) noexcept {
+    wc_core* core = wl_container_of(listener, core, client_created_listener);
+    auto* client = static_cast<wl_client*>(data);
+    attach_active_client(core, client);
+}
+
+void handle_adopt_client_fd(wc_core* core, int client_fd) noexcept {
+    if (client_fd < 0) {
+        return;
+    }
+    set_cloexec_nonblock(client_fd);
+    wl_client* client = wl_client_create(core->display, client_fd);
+    if (client == nullptr) {
+        ::close(client_fd);
+        return;
+    }
+    attach_active_client(core, client);
 }
 
 void process_commands(wc_core* core) noexcept {
@@ -315,6 +266,8 @@ void process_commands(wc_core* core) noexcept {
                 break;
             }
             case wc::CoreCommandType::kResetInput: {
+                core->seat_mgr.reset_input_state();
+                core->tablet_mgr.reset_input_state();
                 break;
             }
             case wc::CoreCommandType::kStop: {
@@ -328,7 +281,38 @@ void process_commands(wc_core* core) noexcept {
 void process_inputs(wc_core* core) noexcept {
     wc_input_event_t ev{};
     while (core->input_ring.pop(ev)) {
-        (void)ev;
+        if (ev.type == WC_INPUT_TABLET_FRAME) {
+            if (core->tablet_mgr.has_bound_seat()) {
+                core->tablet_mgr.handle_tablet_frame(ev);
+            }
+            /* Nested compositors (e.g. Niri/winit) may bind zwp_tablet_seat_v2
+             * without routing tablet events to the desktop pointer; always mirror
+             * hover/tip/buttons through wl_pointer so stylus works reliably. */
+            core->seat_mgr.handle_input(ev);
+        } else {
+            core->seat_mgr.handle_input(ev);
+            if (ev.type == WC_INPUT_FOCUS) {
+                core->text_input_mgr.set_window_focus(ev.value != 0);
+            }
+        }
+    }
+}
+
+void process_text_payloads(wc_core* core) noexcept {
+    std::vector<wc::PendingTextPayload> batch{};
+    {
+        std::lock_guard<std::mutex> lock(core->text_queue_mtx);
+        if (core->text_queue.empty()) {
+            return;
+        }
+        batch.swap(core->text_queue);
+    }
+    for (auto& item : batch) {
+        if (item.kind == wc::TextPayloadKind::kClipboard) {
+            core->data_device_mgr.set_host_clipboard(std::move(item.utf8));
+        } else if (item.kind == wc::TextPayloadKind::kTextInput) {
+            core->text_input_mgr.commit_utf8(item.utf8);
+        }
     }
 }
 
@@ -340,6 +324,7 @@ int on_wakeup_event(int /*fd*/, uint32_t /*mask*/, void* data) noexcept {
     (void)core->wakeup.drain();
     process_commands(core);
     process_inputs(core);
+    process_text_payloads(core);
     return 0;
 }
 
@@ -419,12 +404,30 @@ WC_EXPORT wc_core_t* wc_create(const wc_config_t* cfg) {
         wc_destroy(core);
         return nullptr;
     }
-    core->seat_global = wl_global_create(core->display, &wl_seat_interface,
-                                         5, core, bind_seat);
-    if (core->seat_global == nullptr) {
+    if (!core->seat_mgr.init(core->display, core)) {
         wc_destroy(core);
         return nullptr;
     }
+    if (!core->tablet_mgr.init(core->display, core)) {
+        wc_destroy(core);
+        return nullptr;
+    }
+    if (!core->data_device_mgr.init(core->display, core->loop, core)) {
+        wc_destroy(core);
+        return nullptr;
+    }
+    if (!core->text_input_mgr.init(core->display, core)) {
+        wc_destroy(core);
+        return nullptr;
+    }
+    if (!core->viewport_mgr.init(core->display, core)) {
+        wc_destroy(core);
+        return nullptr;
+    }
+    wl_list_init(&core->client_created_listener.link);
+    core->client_created_listener.notify = on_client_created;
+    wl_display_add_client_created_listener(core->display, &core->client_created_listener);
+    core->client_created_listener_active = true;
     core->subcompositor_global = wl_global_create(
         core->display, &wl_subcompositor_interface, 1, core, bind_subcompositor);
     if (core->subcompositor_global == nullptr) {
@@ -475,6 +478,10 @@ WC_EXPORT void wc_destroy(wc_core_t* core) {
         return;
     }
     wc_stop(core);
+    if (core->client_created_listener_active) {
+        wl_list_remove(&core->client_created_listener.link);
+        core->client_created_listener_active = false;
+    }
     if (core->wakeup_source != nullptr) {
         wl_event_source_remove(core->wakeup_source);
         core->wakeup_source = nullptr;
@@ -482,10 +489,6 @@ WC_EXPORT void wc_destroy(wc_core_t* core) {
     if (core->subcompositor_global != nullptr) {
         wl_global_destroy(core->subcompositor_global);
         core->subcompositor_global = nullptr;
-    }
-    if (core->seat_global != nullptr) {
-        wl_global_destroy(core->seat_global);
-        core->seat_global = nullptr;
     }
     if (core->output_global != nullptr) {
         wl_global_destroy(core->output_global);
@@ -610,6 +613,20 @@ WC_EXPORT wc_status_t wc_post_text_utf8(wc_core_t* core, const char* utf8, size_
     if (core == nullptr || (utf8 == nullptr && len > 0)) {
         return WC_ERR_INVALID_ARG;
     }
+    if (len == 0U) {
+        return WC_OK;
+    }
+    {
+        std::lock_guard<std::mutex> lock(core->text_queue_mtx);
+        if (core->text_queue.size() >= 64U) {
+            return WC_ERR_QUEUE_FULL;
+        }
+        wc::PendingTextPayload item{};
+        item.kind = wc::TextPayloadKind::kTextInput;
+        item.utf8.assign(utf8, len);
+        core->text_queue.push_back(std::move(item));
+    }
+    core->wakeup.notify();
     return WC_OK;
 }
 
@@ -619,6 +636,19 @@ WC_EXPORT wc_status_t wc_post_clipboard_utf8(wc_core_t* core,
     if (core == nullptr || (utf8 == nullptr && len > 0)) {
         return WC_ERR_INVALID_ARG;
     }
+    {
+        std::lock_guard<std::mutex> lock(core->text_queue_mtx);
+        if (core->text_queue.size() >= 64U) {
+            return WC_ERR_QUEUE_FULL;
+        }
+        wc::PendingTextPayload item{};
+        item.kind = wc::TextPayloadKind::kClipboard;
+        if (utf8 != nullptr && len > 0U) {
+            item.utf8.assign(utf8, len);
+        }
+        core->text_queue.push_back(std::move(item));
+    }
+    core->wakeup.notify();
     return WC_OK;
 }
 
@@ -629,6 +659,13 @@ WC_EXPORT wc_status_t wc_reset_input_state(wc_core_t* core) {
     wc::CoreCommand cmd{};
     cmd.type = wc::CoreCommandType::kResetInput;
     return push_command(core, cmd);
+}
+
+WC_EXPORT int32_t wc_get_client_pid(const wc_core_t* core) {
+    if (core == nullptr) {
+        return -1;
+    }
+    return core->active_client_pid.load(std::memory_order_acquire);
 }
 
 }  // extern "C"

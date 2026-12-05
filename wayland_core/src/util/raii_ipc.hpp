@@ -149,45 +149,40 @@ public:
             return false;
         }
         fd_.reset(efd);
-        armed_.store(false, std::memory_order_release);
         return true;
     }
 
     void close() noexcept {
         fd_.reset();
-        armed_.store(false, std::memory_order_release);
     }
 
     [[nodiscard]] int fd() const noexcept {
         return fd_.get();
     }
 
-    /* 合并唤醒：使用 seq_cst 保证先写入队列后置位 armed_，避免唤醒丢失 */
+    /* 直接原子递增内核 eventfd 计数器（EFD_NONBLOCK 自动合并），彻底杜绝 armed_ 与 read 竞态导致的唤醒永久丢失 */
     void notify() noexcept {
         if (!fd_.valid()) {
             return;
         }
-        if (!armed_.exchange(true, std::memory_order_seq_cst)) {
-            const uint64_t one = 1U;
-            for (;;) {
-                const ssize_t n = ::write(fd_.get(), &one, sizeof(one));
-                if (n == static_cast<ssize_t>(sizeof(one))) {
-                    break;
-                }
-                if (n < 0 && errno == EINTR) {
-                    continue;
-                }
+        const uint64_t one = 1U;
+        for (;;) {
+            const ssize_t n = ::write(fd_.get(), &one, sizeof(one));
+            if (n == static_cast<ssize_t>(sizeof(one))) {
                 break;
             }
+            if (n < 0 && errno == EINTR) {
+                continue;
+            }
+            break;
         }
     }
 
-    /* 必须在消费者排空 SpscRing 之前调用：先清除 armed_ 再排空内核计数器 */
+    /* 在排空队列之前调用：先清零 eventfd 计数器，再消费队列；任何之后到达的 notify 都会使 eventfd >= 1 并立即触发下一次 epoll 唤醒 */
     [[nodiscard]] bool drain() noexcept {
         if (!fd_.valid()) {
             return false;
         }
-        armed_.store(false, std::memory_order_seq_cst);
         bool drained_any = false;
         uint64_t val = 0;
         for (;;) {
@@ -206,7 +201,6 @@ public:
 
 private:
     UniqueFd fd_{};
-    std::atomic<bool> armed_{false};
 };
 
 }  // namespace wc

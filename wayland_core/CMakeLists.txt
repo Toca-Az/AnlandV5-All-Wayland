@@ -216,11 +216,23 @@ if(WAYLAND_CORE_ENABLE_PROTOCOLS)
     wc_resolve_protocol_xml(WC_XML_XDG_SHELL "xdg-shell.xml" "stable/xdg-shell/xdg-shell.xml")
     wc_resolve_protocol_xml(WC_XML_DMABUF "linux-dmabuf-unstable-v1.xml" "unstable/linux-dmabuf/linux-dmabuf-unstable-v1.xml")
     wc_resolve_protocol_xml(WC_XML_EXPLICIT_SYNC "linux-explicit-synchronization-unstable-v1.xml" "unstable/linux-explicit-synchronization/linux-explicit-synchronization-unstable-v1.xml")
+    wc_resolve_protocol_xml(WC_XML_RELATIVE_POINTER "relative-pointer-unstable-v1.xml" "unstable/relative-pointer/relative-pointer-unstable-v1.xml")
+    wc_resolve_protocol_xml(WC_XML_POINTER_CONSTRAINTS "pointer-constraints-unstable-v1.xml" "unstable/pointer-constraints/pointer-constraints-unstable-v1.xml")
+    wc_resolve_protocol_xml(WC_XML_TABLET_V2 "tablet-unstable-v2.xml" "unstable/tablet/tablet-unstable-v2.xml")
+    wc_resolve_protocol_xml(WC_XML_TEXT_INPUT_V3 "text-input-unstable-v3.xml" "unstable/text-input/text-input-unstable-v3.xml")
+    wc_resolve_protocol_xml(WC_XML_VIEWPORTER "viewporter.xml" "stable/viewporter/viewporter.xml")
+    wc_resolve_protocol_xml(WC_XML_FRACTIONAL_SCALE "fractional-scale-v1.xml" "staging/fractional-scale/fractional-scale-v1.xml")
 
     foreach(_xml_pair
         "WC_XML_XDG_SHELL:xdg-shell"
         "WC_XML_DMABUF:linux-dmabuf-unstable-v1"
         "WC_XML_EXPLICIT_SYNC:linux-explicit-synchronization-unstable-v1"
+        "WC_XML_RELATIVE_POINTER:relative-pointer-unstable-v1"
+        "WC_XML_POINTER_CONSTRAINTS:pointer-constraints-unstable-v1"
+        "WC_XML_TABLET_V2:tablet-unstable-v2"
+        "WC_XML_TEXT_INPUT_V3:text-input-unstable-v3"
+        "WC_XML_VIEWPORTER:viewporter"
+        "WC_XML_FRACTIONAL_SCALE:fractional-scale-v1"
     )
         string(REPLACE ":" ";" _parts "${_xml_pair}")
         list(GET _parts 0 _var_name)
@@ -373,6 +385,11 @@ set(WC_REQUIRED_IMPL_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/wayland/xdg_shell.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/wayland/dmabuf.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/wayland/explicit_sync.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/wayland/seat.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/wayland/tablet.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/wayland/data_device.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/wayland/text_input.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/wayland/viewport.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/vk_renderer.cpp"
 )
 

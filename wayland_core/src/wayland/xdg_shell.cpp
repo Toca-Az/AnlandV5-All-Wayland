@@ -106,6 +106,11 @@ struct XdgShellManager::Impl {
         auto* impl = static_cast<Impl*>(wl_resource_get_user_data(resource));
         if (impl != nullptr && impl->surface_res == resource) {
             impl->detach_pending_buffer_listener();
+            if (impl->core != nullptr) {
+                impl->core->seat_mgr.on_surface_destroyed(resource);
+                impl->core->tablet_mgr.on_surface_destroyed(resource);
+                impl->core->text_input_mgr.on_surface_destroyed(resource);
+            }
             impl->surface_res = nullptr;
             impl->pending_buffer = nullptr;
             impl->has_pending_buffer = false;
@@ -119,6 +124,13 @@ struct XdgShellManager::Impl {
                                int32_t /*y*/) noexcept {
         auto* impl = static_cast<Impl*>(wl_resource_get_user_data(resource));
         if (impl == nullptr) {
+            return;
+        }
+        if (resource != impl->surface_res) {
+            /* Ignore cursor/auxiliary surfaces so they never clobber the main toplevel. */
+            if (buffer != nullptr) {
+                wl_buffer_send_release(buffer);
+            }
             return;
         }
         impl->detach_pending_buffer_listener();
@@ -138,7 +150,7 @@ struct XdgShellManager::Impl {
                                int32_t width,
                                int32_t height) noexcept {
         auto* impl = static_cast<Impl*>(wl_resource_get_user_data(resource));
-        if (impl == nullptr) {
+        if (impl == nullptr || resource != impl->surface_res) {
             return;
         }
         impl->damage_x = x;
@@ -154,7 +166,7 @@ struct XdgShellManager::Impl {
 
     static void surface_commit(wl_client* /*client*/, wl_resource* resource) noexcept {
         auto* impl = static_cast<Impl*>(wl_resource_get_user_data(resource));
-        if (impl == nullptr) {
+        if (impl == nullptr || resource != impl->surface_res) {
             return;
         }
 
@@ -190,6 +202,16 @@ struct XdgShellManager::Impl {
                     (void)impl->core->renderer.render_shm_frame(data, w, h, stride, fmt);
                 }
                 wl_shm_buffer_end_access(shm_buf);
+                if (!impl->first_frame_sent) {
+                    impl->first_frame_sent = true;
+                    impl->core->seat_mgr.on_surface_mapped(resource);
+                    impl->core->tablet_mgr.on_surface_mapped(resource);
+                    impl->core->text_input_mgr.on_surface_mapped(resource);
+                    if (impl->core->config.callbacks.on_first_frame != nullptr) {
+                        impl->core->config.callbacks.on_first_frame(
+                            impl->core->config.userdata, w, h);
+                    }
+                }
             }
             wl_buffer_send_release(buf_res);
             if (impl->core != nullptr) {
@@ -217,10 +239,14 @@ struct XdgShellManager::Impl {
         if (!impl->first_frame_sent) {
             impl->first_frame_sent = true;
             commit.is_first_mapped_frame = true;
-            if (impl->core != nullptr &&
-                impl->core->config.callbacks.on_first_frame != nullptr) {
-                impl->core->config.callbacks.on_first_frame(
-                    impl->core->config.userdata, desc->width, desc->height);
+            if (impl->core != nullptr) {
+                impl->core->seat_mgr.on_surface_mapped(resource);
+                impl->core->tablet_mgr.on_surface_mapped(resource);
+                impl->core->text_input_mgr.on_surface_mapped(resource);
+                if (impl->core->config.callbacks.on_first_frame != nullptr) {
+                    impl->core->config.callbacks.on_first_frame(
+                        impl->core->config.userdata, desc->width, desc->height);
+                }
             }
         }
 
@@ -484,7 +510,6 @@ void XdgShellManager::Impl::compositor_create_surface(wl_client* client,
     }
     wl_resource_set_implementation(surf, &kSurfaceInterface, impl,
                                    Impl::on_surface_resource_destroy);
-    impl->surface_res = surf;
 }
 
 void XdgShellManager::Impl::xdg_surface_get_toplevel(wl_client* client,
@@ -504,12 +529,17 @@ void XdgShellManager::Impl::xdg_surface_get_toplevel(wl_client* client,
     wl_resource_set_implementation(top, &kToplevelInterface, impl,
                                    Impl::on_toplevel_destroy);
     impl->toplevel_res = top;
+    if (impl->core != nullptr && impl->surface_res != nullptr) {
+        impl->core->seat_mgr.on_surface_mapped(impl->surface_res);
+        impl->core->tablet_mgr.on_surface_mapped(impl->surface_res);
+        impl->core->text_input_mgr.on_surface_mapped(impl->surface_res);
+    }
 }
 
 void XdgShellManager::Impl::wm_base_get_xdg_surface(wl_client* client,
                                                     wl_resource* resource,
                                                     uint32_t id,
-                                                    wl_resource* /*surface*/) noexcept {
+                                                    wl_resource* surface) noexcept {
     auto* impl = static_cast<Impl*>(wl_resource_get_user_data(resource));
     if (impl == nullptr) {
         return;
@@ -523,8 +553,10 @@ void XdgShellManager::Impl::wm_base_get_xdg_surface(wl_client* client,
     }
     wl_resource_set_implementation(xdg_surf, &kXdgSurfaceInterface, impl,
                                    Impl::on_xdg_surface_destroy);
+    impl->surface_res = surface;
     impl->xdg_surface_res = xdg_surf;
     impl->initial_configure_sent = false;
+    impl->first_frame_sent = false;
 }
 
 XdgShellManager::~XdgShellManager() noexcept {
@@ -607,6 +639,10 @@ void XdgShellManager::notify_frame_presented(uint32_t time_msec) noexcept {
         }
         delete node;
     }
+}
+
+wl_resource* XdgShellManager::active_surface() const noexcept {
+    return impl_ != nullptr ? impl_->surface_res : nullptr;
 }
 
 void XdgShellManager::on_client_disconnected() noexcept {

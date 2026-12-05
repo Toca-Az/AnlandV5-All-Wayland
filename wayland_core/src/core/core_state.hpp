@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <type_traits>
 #include <vector>
@@ -234,11 +235,118 @@ public:
                             uint32_t height) noexcept;
     void request_resize(uint32_t width, uint32_t height) noexcept;
     void notify_frame_presented(uint32_t time_msec) noexcept;
+    [[nodiscard]] wl_resource* active_surface() const noexcept;
     void on_client_disconnected() noexcept;
 
 private:
     struct Impl;
     Impl* impl_{nullptr};
+};
+
+class SeatManager {
+public:
+    SeatManager() noexcept = default;
+    ~SeatManager() noexcept;
+
+    SeatManager(const SeatManager&) = delete;
+    SeatManager& operator=(const SeatManager&) = delete;
+
+    [[nodiscard]] bool init(wl_display* display, wc_core* core) noexcept;
+    void on_surface_mapped(wl_resource* surface_res) noexcept;
+    void on_surface_destroyed(wl_resource* surface_res) noexcept;
+    void handle_input(const wc_input_event_t& ev) noexcept;
+    void reset_input_state() noexcept;
+    void on_client_disconnected() noexcept;
+
+private:
+    struct Impl;
+    Impl* impl_{nullptr};
+};
+
+class TabletManager {
+public:
+    TabletManager() noexcept = default;
+    ~TabletManager() noexcept;
+
+    TabletManager(const TabletManager&) = delete;
+    TabletManager& operator=(const TabletManager&) = delete;
+
+    [[nodiscard]] bool init(wl_display* display, wc_core* core) noexcept;
+    void on_surface_mapped(wl_resource* surface_res) noexcept;
+    void on_surface_destroyed(wl_resource* surface_res) noexcept;
+    [[nodiscard]] bool has_bound_seat() const noexcept;
+    void handle_tablet_frame(const wc_input_event_t& ev) noexcept;
+    void reset_input_state() noexcept;
+    void on_client_disconnected() noexcept;
+
+private:
+    struct Impl;
+    Impl* impl_{nullptr};
+};
+
+class DataDeviceManager {
+public:
+    DataDeviceManager() noexcept = default;
+    ~DataDeviceManager() noexcept;
+
+    DataDeviceManager(const DataDeviceManager&) = delete;
+    DataDeviceManager& operator=(const DataDeviceManager&) = delete;
+
+    [[nodiscard]] bool init(wl_display* display,
+                            wl_event_loop* loop,
+                            wc_core* core) noexcept;
+    void set_host_clipboard(std::string utf8) noexcept;
+    void on_client_disconnected() noexcept;
+
+private:
+    struct Impl;
+    Impl* impl_{nullptr};
+};
+
+class TextInputManager {
+public:
+    TextInputManager() noexcept = default;
+    ~TextInputManager() noexcept;
+
+    TextInputManager(const TextInputManager&) = delete;
+    TextInputManager& operator=(const TextInputManager&) = delete;
+
+    [[nodiscard]] bool init(wl_display* display, wc_core* core) noexcept;
+    void on_surface_mapped(wl_resource* surface_res) noexcept;
+    void on_surface_destroyed(wl_resource* surface_res) noexcept;
+    void set_window_focus(bool focused) noexcept;
+    void commit_utf8(const std::string& utf8) noexcept;
+    void on_client_disconnected() noexcept;
+
+private:
+    struct Impl;
+    Impl* impl_{nullptr};
+};
+
+class ViewportManager {
+public:
+    ViewportManager() noexcept = default;
+    ~ViewportManager() noexcept;
+
+    ViewportManager(const ViewportManager&) = delete;
+    ViewportManager& operator=(const ViewportManager&) = delete;
+
+    [[nodiscard]] bool init(wl_display* display, wc_core* core) noexcept;
+    void on_client_disconnected() noexcept;
+
+private:
+    struct Impl;
+    Impl* impl_{nullptr};
+};
+
+enum class TextPayloadKind : uint8_t {
+    kTextInput = 1,
+    kClipboard = 2
+};
+
+struct PendingTextPayload {
+    TextPayloadKind kind{TextPayloadKind::kTextInput};
+    std::string utf8{};
 };
 
 }  // namespace wc
@@ -248,14 +356,16 @@ struct wc_core {
     wl_display* display{nullptr};
     wl_event_loop* loop{nullptr};
     wl_global* output_global{nullptr};
-    wl_global* seat_global{nullptr};
     wl_global* subcompositor_global{nullptr};
     wl_resource* output_resource{nullptr};
 
     wl_client* active_client{nullptr};
+    wl_listener client_created_listener{};
     wl_listener client_destroy_listener{};
+    bool client_created_listener_active{false};
     uint64_t next_session_id{1};
     uint64_t active_session_id{0};
+    std::atomic<int32_t> active_client_pid{-1};
 
     uint32_t output_width{0};
     uint32_t output_height{0};
@@ -265,6 +375,8 @@ struct wc_core {
     wl_event_source* wakeup_source{nullptr};
     wc::SpscRing<wc_input_event_t, 1024> input_ring{};
     wc::SpscRing<wc::CoreCommand, 64> cmd_ring{};
+    std::mutex text_queue_mtx{};
+    std::vector<wc::PendingTextPayload> text_queue{};
 
     std::thread loop_thread{};
     std::atomic<bool> running{false};
@@ -274,6 +386,11 @@ struct wc_core {
     wc::DmabufManager dmabuf_mgr{};
     wc::ExplicitSyncManager sync_mgr{};
     wc::XdgShellManager xdg_mgr{};
+    wc::SeatManager seat_mgr{};
+    wc::TabletManager tablet_mgr{};
+    wc::DataDeviceManager data_device_mgr{};
+    wc::TextInputManager text_input_mgr{};
+    wc::ViewportManager viewport_mgr{};
 };
 
 #endif  // WAYLAND_CORE_CORE_STATE_HPP
