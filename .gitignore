@@ -68,3 +68,7 @@ build_daemon_android/
 anland-daemon.zip
 magisk_module/display_daemon
 magisk_module/libwayland_core.so
+
+# Local agent instructions & handoff notes
+AGENTS.md
+HANDOFF.md
