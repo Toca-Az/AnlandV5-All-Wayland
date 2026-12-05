@@ -38,6 +38,11 @@ void audio_stop(audio_bridge *b);
  * get_audio_fd), or NULL to detach. Mirrors the event thread's use of s->ctx. */
 void audio_set_ctx(audio_bridge *b, display_ctx *ctx);
 
+/* Configure an independent AF_UNIX SOCK_SEQPACKET listener path (e.g.
+ * <cacheDir>/anland-audio.sock) for direct All-Wayland container audio without
+ * display_daemon. Must be called before audio_start(). */
+void audio_set_socket_path(audio_bridge *b, const char *path);
+
 /* Enable/disable microphone capture (the up path). Off by default; the Java layer
  * turns it on only once RECORD_AUDIO has been granted. */
 void audio_set_mic_enabled(audio_bridge *b, int enabled);

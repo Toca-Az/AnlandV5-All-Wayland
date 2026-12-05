@@ -191,13 +191,253 @@ static int reject_hdr_display(struct consumer_state *s, int error)
     return CONNECT_DISPLAY_REJECTED;
 }
 
+static uint32_t wc_now_msec(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+        return 0;
+    return (uint32_t)((uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL);
+}
+
+static bool wc_jni_attach(JNIEnv **out_env, bool *did_attach)
+{
+    *out_env = NULL;
+    *did_attach = false;
+    if (!g_jvm)
+        return false;
+    jint rc = (*g_jvm)->GetEnv(g_jvm, (void **)out_env, JNI_VERSION_1_6);
+    if (rc == JNI_OK)
+        return true;
+    if (rc == JNI_EDETACHED) {
+        if ((*g_jvm)->AttachCurrentThread(g_jvm, out_env, NULL) == 0) {
+            *did_attach = true;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void wc_jni_detach(bool did_attach)
+{
+    if (did_attach && g_jvm)
+        (*g_jvm)->DetachCurrentThread(g_jvm);
+}
+
+static void wc_cb_call_consumer_var(struct consumer_state *s, int var, int value)
+{
+    if (!s || !s->activity_obj)
+        return;
+    JNIEnv *env = NULL;
+    bool attached = false;
+    if (!wc_jni_attach(&env, &attached))
+        return;
+    jclass cls = (*env)->GetObjectClass(env, s->activity_obj);
+    if (cls) {
+        jmethodID mid = (*env)->GetMethodID(env, cls, "nativeSetConsumerVar", "(II)V");
+        if (mid)
+            (*env)->CallVoidMethod(env, s->activity_obj, mid, (jint)var, (jint)value);
+        (*env)->DeleteLocalRef(env, cls);
+    }
+    if ((*env)->ExceptionCheck(env))
+        (*env)->ExceptionClear(env);
+    wc_jni_detach(attached);
+}
+
+static void wc_cb_client_connected(void *userdata, uint64_t session_id)
+{
+    struct consumer_state *s = (struct consumer_state *)userdata;
+    int32_t client_pid = (s && s->wc_core) ? wc_get_client_pid(s->wc_core) : -1;
+    LOGI("wayland_core: client connected (session=%llu, pid=%d)",
+         (unsigned long long)session_id, client_pid);
+    if (!s || !s->clipboard_obj)
+        return;
+    JNIEnv *env = NULL;
+    bool attached = false;
+    if (!wc_jni_attach(&env, &attached))
+        return;
+    jclass cls = (*env)->GetObjectClass(env, s->clipboard_obj);
+    if (cls) {
+        jmethodID listenMid = (*env)->GetMethodID(env, cls, "nativeClipListening", "(Z)V");
+        if (listenMid)
+            (*env)->CallVoidMethod(env, s->clipboard_obj, listenMid, JNI_TRUE);
+        jmethodID syncMid = (*env)->GetMethodID(env, cls, "nativeClipboardSync", "()V");
+        if (syncMid)
+            (*env)->CallVoidMethod(env, s->clipboard_obj, syncMid);
+        (*env)->DeleteLocalRef(env, cls);
+    }
+    if ((*env)->ExceptionCheck(env))
+        (*env)->ExceptionClear(env);
+    wc_jni_detach(attached);
+}
+
+static void wc_cb_client_disconnected(void *userdata, uint64_t session_id,
+                                      wc_disconnect_reason_t reason)
+{
+    struct consumer_state *s = (struct consumer_state *)userdata;
+    LOGI("wayland_core: client disconnected (session=%llu, reason=%d)",
+         (unsigned long long)session_id, (int)reason);
+    if (!s)
+        return;
+    wc_cb_call_consumer_var(s, CONSUMER_VAR_CAPTURE_MOUSE, 0);
+    if (!s->clipboard_obj)
+        return;
+    JNIEnv *env = NULL;
+    bool attached = false;
+    if (!wc_jni_attach(&env, &attached))
+        return;
+    jclass cls = (*env)->GetObjectClass(env, s->clipboard_obj);
+    if (cls) {
+        jmethodID listenMid = (*env)->GetMethodID(env, cls, "nativeClipListening", "(Z)V");
+        if (listenMid)
+            (*env)->CallVoidMethod(env, s->clipboard_obj, listenMid, JNI_FALSE);
+        (*env)->DeleteLocalRef(env, cls);
+    }
+    if ((*env)->ExceptionCheck(env))
+        (*env)->ExceptionClear(env);
+    wc_jni_detach(attached);
+}
+
+static void wc_cb_first_frame(void *userdata, uint32_t width, uint32_t height)
+{
+    (void)userdata;
+    LOGI("wayland_core: first frame presented (%ux%u)", width, height);
+}
+
+static void wc_cb_pointer_constraint(void *userdata, bool active)
+{
+    struct consumer_state *s = (struct consumer_state *)userdata;
+    LOGI("wayland_core: pointer constraint %s", active ? "ACTIVE" : "RELEASED");
+    wc_cb_call_consumer_var(s, CONSUMER_VAR_CAPTURE_MOUSE, active ? 1 : 0);
+}
+
+static void wc_cb_text_input_state(void *userdata, bool active)
+{
+    (void)userdata;
+    LOGI("wayland_core: text_input_v3 %s", active ? "ENABLED" : "DISABLED");
+}
+
+static void wc_cb_clipboard_text(void *userdata, const char *utf8, size_t len)
+{
+    struct consumer_state *s = (struct consumer_state *)userdata;
+    if (!s || !s->clipboard_obj || !utf8)
+        return;
+    char *copy = malloc(len + 1);
+    if (!copy)
+        return;
+    memcpy(copy, utf8, len);
+    copy[len] = '\0';
+
+    JNIEnv *env = NULL;
+    bool attached = false;
+    if (wc_jni_attach(&env, &attached)) {
+        jclass cls = (*env)->GetObjectClass(env, s->clipboard_obj);
+        if (cls) {
+            jmethodID mid = (*env)->GetMethodID(env, cls, "nativeSetClipboardText",
+                                                "(Ljava/lang/String;)V");
+            if (mid) {
+                jstring jstr = (*env)->NewStringUTF(env, copy);
+                if (jstr) {
+                    (*env)->CallVoidMethod(env, s->clipboard_obj, mid, jstr);
+                    (*env)->DeleteLocalRef(env, jstr);
+                }
+            }
+            (*env)->DeleteLocalRef(env, cls);
+        }
+        if ((*env)->ExceptionCheck(env))
+            (*env)->ExceptionClear(env);
+        wc_jni_detach(attached);
+    }
+    free(copy);
+}
+
+static void wc_cb_fatal_error(void *userdata, wc_status_t err, const char *msg)
+{
+    struct consumer_state *s = (struct consumer_state *)userdata;
+    LOGE("wayland_core fatal error (%d): %s", (int)err, msg ? msg : "unknown");
+    if (!s || !s->activity_obj)
+        return;
+    JNIEnv *env = NULL;
+    bool attached = false;
+    if (wc_jni_attach(&env, &attached)) {
+        call_display_error(env, s->activity_obj, 2);
+        wc_jni_detach(attached);
+    }
+}
+
+static void wc_resolve_socket_path(struct consumer_state *s, char *out, size_t out_size)
+{
+    const char *fallback = "/data/data/com.toca.anland.wayland/cache/wayland-0";
+    pthread_mutex_lock(&s->cfg_lock);
+    if (s->cfg_socket_path[0] != '\0' && strstr(s->cfg_socket_path, "wayland") != NULL) {
+        snprintf(out, out_size, "%s", s->cfg_socket_path);
+        pthread_mutex_unlock(&s->cfg_lock);
+        return;
+    }
+    if (s->cfg_bridge_path[0] != '\0') {
+        const char *slash = strrchr(s->cfg_bridge_path, '/');
+        if (slash && slash > s->cfg_bridge_path) {
+            size_t dir_len = (size_t)(slash - s->cfg_bridge_path);
+            if (dir_len + sizeof("/wayland-0") < out_size) {
+                memcpy(out, s->cfg_bridge_path, dir_len);
+                memcpy(out + dir_len, "/wayland-0", sizeof("/wayland-0"));
+                pthread_mutex_unlock(&s->cfg_lock);
+                return;
+            }
+        }
+    }
+    pthread_mutex_unlock(&s->cfg_lock);
+    snprintf(out, out_size, "%s", fallback);
+}
+
 static void wc_forward_input_event(struct consumer_state *s, const struct InputEvent *event)
 {
     if (!s || !s->wc_core || !event)
         return;
     wc_input_event_t ev;
     memset(&ev, 0, sizeof(ev));
-    ev.type = (wc_input_type_t)event->type;
+    ev.time_msec = wc_now_msec();
+
+    switch (event->type) {
+    case INPUT_TYPE_KEY:
+        ev.type = WC_INPUT_KEY;
+        ev.code = event->key.keycode;
+        ev.value = (event->key.action == INPUT_ACTION_DOWN) ? 1 : 0;
+        break;
+    case INPUT_TYPE_POINTER_MOTION:
+        ev.type = WC_INPUT_POINTER_MOTION_ABS;
+        ev.x = event->pointer_motion.x;
+        ev.y = event->pointer_motion.y;
+        ev.dx_unaccel = event->pointer_motion.dx;
+        ev.dy_unaccel = event->pointer_motion.dy;
+        break;
+    case INPUT_TYPE_POINTER_BUTTON:
+        ev.type = WC_INPUT_POINTER_BUTTON;
+        ev.code = (int32_t)event->pointer_button.button;
+        ev.value = event->pointer_button.pressed ? 1 : 0;
+        break;
+    case INPUT_TYPE_POINTER_AXIS:
+        ev.type = WC_INPUT_POINTER_AXIS;
+        ev.code = (int32_t)event->pointer_axis.axis;
+        ev.axis_value = event->pointer_axis.value;
+        ev.discrete = event->pointer_axis.discrete;
+        break;
+    case INPUT_TYPE_TOUCH:
+        if (event->touch.action == INPUT_ACTION_DOWN)
+            ev.type = WC_INPUT_TOUCH_DOWN;
+        else if (event->touch.action == INPUT_ACTION_UP)
+            ev.type = WC_INPUT_TOUCH_UP;
+        else
+            ev.type = WC_INPUT_TOUCH_MOTION;
+        ev.code = event->touch.pointer_id;
+        ev.x = event->touch.x;
+        ev.y = event->touch.y;
+        break;
+    case INPUT_TYPE_TOUCH_FRAME:
+        ev.type = WC_INPUT_TOUCH_FRAME;
+        break;
+    default:
+        return;
+    }
     (void)wc_post_input(s->wc_core, &ev);
 }
 
@@ -214,10 +454,10 @@ static int send_input_payload(struct consumer_state *s, const struct InputEvent 
                               void *payload, size_t size)
 {
     pthread_mutex_lock(&s->input_lock);
-    if (s->wc_core && payload && size > 0) {
-        if (event && event->type == INPUT_TYPE_ACTION)
+    if (s->wc_core && payload && size > 0 && event) {
+        if (event->type == INPUT_TYPE_CLIPBOARD)
             (void)wc_post_clipboard_utf8(s->wc_core, (const char *)payload, size);
-        else
+        else if (event->type == INPUT_TYPE_TEXT_INPUT)
             (void)wc_post_text_utf8(s->wc_core, (const char *)payload, size);
     }
     int rc = s->ctx ? push_input_event_with_length(s->ctx, event, payload, size) : 0;
@@ -1439,8 +1679,20 @@ Java_com_anland_consumer_Native_nativeSetFocused(
 {
     (void)env; (void)clazz;
     struct consumer_state *s = STATE(handle);
-    if (s && focused)
+    if (!s)
+        return;
+    if (focused)
         camera_set_focus(s);
+    pthread_mutex_lock(&s->input_lock);
+    if (s->wc_core) {
+        wc_input_event_t ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = WC_INPUT_FOCUS;
+        ev.time_msec = wc_now_msec();
+        ev.value = (focused == JNI_TRUE) ? 1 : 0;
+        (void)wc_post_input(s->wc_core, &ev);
+    }
+    pthread_mutex_unlock(&s->input_lock);
 }
 
 JNIEXPORT void JNICALL
@@ -1545,6 +1797,12 @@ Java_com_anland_consumer_Native_nativeSetScreenSize(
     s->cfg_screen_width = width;
     s->cfg_screen_height = height;
     pthread_mutex_unlock(&s->cfg_lock);
+    pthread_mutex_lock(&s->lock);
+    if (s->wc_core && width > 0 && height > 0) {
+        uint32_t hz = s->refresh_mhz ? s->refresh_mhz : 60000;
+        (void)wc_resize_output(s->wc_core, (uint32_t)width, (uint32_t)height, hz);
+    }
+    pthread_mutex_unlock(&s->lock);
 }
 
 JNIEXPORT void JNICALL
@@ -1608,44 +1866,53 @@ Java_com_anland_consumer_Native_nativeStart(
         return;
     }
 
-    {
-        uint32_t w = (uint32_t)ANativeWindow_getWidth(s->window);
-        uint32_t h = (uint32_t)ANativeWindow_getHeight(s->window);
-        uint32_t hz = s->refresh_mhz ? s->refresh_mhz : 60000;
-        wc_config_t cfg;
-        memset(&cfg, 0, sizeof(cfg));
-        cfg.initial_listen_fd = -1;
-        cfg.socket_path = "/data/data/com.toca.anland.wayland/cache/wayland-0";
-        cfg.width_px = w > 0 ? w : 1920;
-        cfg.height_px = h > 0 ? h : 1080;
-        cfg.refresh_mhz = hz;
-        cfg.userdata = s;
-        s->wc_core = wc_create(&cfg);
-        if (s->wc_core) {
-            wc_start(s->wc_core);
-            wc_set_native_window(s->wc_core, s->window, cfg.width_px, cfg.height_px, hz);
-        } else {
-            LOGE("wc_create failed");
-        }
-    }
-
-    /* Save JVM (process-global) and this instance's clipboard callback target. */
+    /* Save JVM (process-global) and callback targets BEFORE starting wayland_core
+     * so early callbacks (client connect, first frame, pointer constraint) never
+     * race with NULL refs. */
     if (!g_jvm) {
         (*env)->GetJavaVM(env, &g_jvm);
     }
     if (s->clipboard_obj) {
         (*env)->DeleteGlobalRef(env, s->clipboard_obj);
     }
-    /* Static natives have no `thiz`; the Java layer passes the object whose
-     * nativeSetClipboardText / nativeClipListening / nativeClipboardSync the
-     * event thread calls back into (the Clipboard instance). */
-    s->clipboard_obj = (*env)->NewGlobalRef(env, clipboardTarget);
+    s->clipboard_obj = clipboardTarget ? (*env)->NewGlobalRef(env, clipboardTarget) : NULL;
 
-    /* Owning MainActivity for the fallback callback (see on_fallback). */
     if (s->activity_obj) {
         (*env)->DeleteGlobalRef(env, s->activity_obj);
     }
     s->activity_obj = activityTarget ? (*env)->NewGlobalRef(env, activityTarget) : NULL;
+
+    {
+        uint32_t w = (uint32_t)ANativeWindow_getWidth(s->window);
+        uint32_t h = (uint32_t)ANativeWindow_getHeight(s->window);
+        uint32_t hz = s->refresh_mhz ? s->refresh_mhz : 60000;
+        char sock_path[256];
+        wc_resolve_socket_path(s, sock_path, sizeof(sock_path));
+        wc_config_t cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.initial_listen_fd = -1;
+        cfg.socket_path = sock_path;
+        cfg.width_px = w > 0 ? w : 1920;
+        cfg.height_px = h > 0 ? h : 1080;
+        cfg.refresh_mhz = hz;
+        cfg.callbacks.on_client_connected = wc_cb_client_connected;
+        cfg.callbacks.on_client_disconnected = wc_cb_client_disconnected;
+        cfg.callbacks.on_first_frame = wc_cb_first_frame;
+        cfg.callbacks.on_pointer_constraint = wc_cb_pointer_constraint;
+        cfg.callbacks.on_text_input_state = wc_cb_text_input_state;
+        cfg.callbacks.on_clipboard_text = wc_cb_clipboard_text;
+        cfg.callbacks.on_fatal_error = wc_cb_fatal_error;
+        cfg.userdata = s;
+        LOGI("wayland_core: starting on %s (%ux%u @ %u mHz)",
+             sock_path, cfg.width_px, cfg.height_px, hz);
+        s->wc_core = wc_create(&cfg);
+        if (s->wc_core) {
+            wc_start(s->wc_core);
+            wc_set_native_window(s->wc_core, s->window, cfg.width_px, cfg.height_px, hz);
+        } else {
+            LOGE("wc_create failed for socket %s", sock_path);
+        }
+    }
 
     if (!s->wc_core) {
         s->running = true;
@@ -1653,8 +1920,24 @@ Java_com_anland_consumer_Native_nativeStart(
         pthread_create(&s->render_thread, NULL, render_thread_func, s);
     }
 
-    /* Audio streams live independently of the connection; the render thread attaches
-     * the fd via audio_set_ctx() once connected. */
+    /* Configure independent zero-polling audio socket alongside wayland-0 so
+     * the container's Legacy audio bridge connects directly without display_daemon. */
+    {
+        char audio_sock[256];
+        char wl_sock[256];
+        wc_resolve_socket_path(s, wl_sock, sizeof(wl_sock));
+        const char *slash = strrchr(wl_sock, '/');
+        if (slash && slash > wl_sock &&
+            (size_t)(slash - wl_sock) + sizeof("/anland-audio.sock") < sizeof(audio_sock)) {
+            size_t dir_len = (size_t)(slash - wl_sock);
+            memcpy(audio_sock, wl_sock, dir_len);
+            memcpy(audio_sock + dir_len, "/anland-audio.sock", sizeof("/anland-audio.sock"));
+        } else {
+            snprintf(audio_sock, sizeof(audio_sock),
+                     "/data/data/com.toca.anland.wayland/cache/anland-audio.sock");
+        }
+        audio_set_socket_path(s->audio, audio_sock);
+    }
     audio_start(s->audio);
 
     pthread_mutex_unlock(&s->lock);
@@ -1735,6 +2018,14 @@ Java_com_anland_consumer_Native_nativeSetRefreshRate(
     if (!s || hz <= 0.0f)
         return;
     s->refresh_mhz = (uint32_t)(hz * 1000.0f + 0.5f);
+    pthread_mutex_lock(&s->lock);
+    if (s->wc_core && s->window) {
+        uint32_t w = (uint32_t)ANativeWindow_getWidth(s->window);
+        uint32_t h = (uint32_t)ANativeWindow_getHeight(s->window);
+        if (w > 0 && h > 0)
+            (void)wc_resize_output(s->wc_core, w, h, s->refresh_mhz);
+    }
+    pthread_mutex_unlock(&s->lock);
     // Apply live if already connected; otherwise do_connect() seeds it.
     send_refresh_rate(s);
 }
@@ -1789,7 +2080,7 @@ Java_com_anland_consumer_Native_nativeSendMouseMotion(
         return;
 
     pthread_mutex_lock(&s->input_lock);
-    if (!s->ctx) {
+    if (!s->ctx && !s->wc_core) {
         pthread_mutex_unlock(&s->input_lock);
         return;
     }
@@ -1807,7 +2098,9 @@ Java_com_anland_consumer_Native_nativeSendMouseMotion(
         .type = INPUT_TYPE_POINTER_MOTION,
         .pointer_motion = { .x = x, .y = y, .dx = dx, .dy = dy },
     };
-    push_input_event(s->ctx, &ev);
+    wc_forward_input_event(s, &ev);
+    if (s->ctx)
+        push_input_event(s->ctx, &ev);
     pthread_mutex_unlock(&s->input_lock);
 }
 
@@ -1903,6 +2196,24 @@ Java_com_anland_consumer_Native_nativeSendTabletSample(
     };
 
     pthread_mutex_lock(&s->input_lock);
+    if (s->wc_core) {
+        wc_input_event_t wc_ev;
+        memset(&wc_ev, 0, sizeof(wc_ev));
+        wc_ev.type = WC_INPUT_TABLET_FRAME;
+        wc_ev.time_msec = (time_msec > 0) ? (uint32_t)time_msec : wc_now_msec();
+        wc_ev.x = x;
+        wc_ev.y = y;
+        wc_ev.tablet.tool_id = (uint32_t)tool_id;
+        wc_ev.tablet.tool_type = (uint32_t)tool_type;
+        wc_ev.tablet.capabilities = (uint32_t)capabilities;
+        wc_ev.tablet.flags = frame_flags;
+        wc_ev.tablet.buttons = frame_buttons;
+        wc_ev.tablet.pressure = pressure;
+        wc_ev.tablet.tilt_x = tilt_x;
+        wc_ev.tablet.tilt_y = tilt_y;
+        wc_ev.tablet.distance = distance;
+        (void)wc_post_input(s->wc_core, &wc_ev);
+    }
     if (s->ctx) {
         /* Repeat TOOL metadata so a new connection always sees it before axes. */
         if (push_input_event(s->ctx, &tool) == 0

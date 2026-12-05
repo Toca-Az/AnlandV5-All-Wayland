@@ -55,21 +55,28 @@ target_link_libraries(anland_consumer
     mediandk
 )
 
-if(EXISTS "${LIBDISPLAY_DIR}/../../build_daemon_android/wayland_core/libwayland_core.so")
-    add_library(wayland_core_prebuilt SHARED IMPORTED)
-    set_target_properties(wayland_core_prebuilt PROPERTIES
-        IMPORTED_LOCATION "${LIBDISPLAY_DIR}/../../build_daemon_android/wayland_core/libwayland_core.so"
-    )
-    target_link_libraries(anland_consumer wayland_core_prebuilt)
+set(WAYLAND_CORE_SO "")
+foreach(_wc_candidate
+    "${LIBDISPLAY_DIR}/build_daemon_android/wayland_core/libwayland_core.so"
+    "${LIBDISPLAY_DIR}/../../build_daemon_android/wayland_core/libwayland_core.so"
+)
+    if(EXISTS "${_wc_candidate}")
+        set(WAYLAND_CORE_SO "${_wc_candidate}")
+        break()
+    endif()
+endforeach()
+
+if(NOT WAYLAND_CORE_SO)
+    message(FATAL_ERROR
+        "Prebuilt libwayland_core.so not found at ${LIBDISPLAY_DIR}/build_daemon_android/wayland_core/libwayland_core.so. "
+        "Run ./build_daemon_android.sh first.")
 endif()
 
-if(NOT TARGET wayland_core_prebuilt AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../../build_daemon_android/wayland_core/libwayland_core.so")
-    add_library(wayland_core_prebuilt SHARED IMPORTED)
-    set_target_properties(wayland_core_prebuilt PROPERTIES
-        IMPORTED_LOCATION "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../../build_daemon_android/wayland_core/libwayland_core.so"
-    )
-    target_link_libraries(anland_consumer wayland_core_prebuilt)
-endif()
+add_library(wayland_core_prebuilt SHARED IMPORTED)
+set_target_properties(wayland_core_prebuilt PROPERTIES
+    IMPORTED_LOCATION "${WAYLAND_CORE_SO}"
+)
+target_link_libraries(anland_consumer wayland_core_prebuilt)
 
 if(ANLAND_TRACY AND _wc_git_exe)
     target_link_libraries(anland_consumer tracy_client)

@@ -9,10 +9,15 @@
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
-#include <poll.h>
+#include <sys/stat.h>
+#include <sys/timerfd.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -27,7 +32,6 @@
 #define WANT_CAP_CHANNELS  1
 #define MAX_DGRAM          (64 * 1024)
 #define MIC_MAX_FRAMES     1024   /* upper bound on frames per mic read */
-#define PLAY_POLL_MS       100
 #define PLAY_RING_MS       160
 #define PLAY_RING_MIN      (32 * 1024)
 #define PLAY_RING_MAX      (256 * 1024)
@@ -89,20 +93,83 @@ struct audio_bridge {
     int play_keepalive_phase;
     int play_wake_fade_frames;
 
+    /* Zero-polling event loop & independent AF_UNIX SEQPACKET listener */
+    char socket_path[256];
+    int listen_fd;
+    int client_fd;
+    int wake_efd;
+    int idle_tfd;
+    pthread_mutex_t cap_mtx;
+    pthread_cond_t cap_cv;
+
     uint8_t rx[MAX_DGRAM];
 };
 
-static int current_fd(struct audio_bridge *b)
+static void audio_wake(struct audio_bridge *b)
 {
-    display_ctx *ctx = b->ctx;
-    return ctx ? get_audio_fd(ctx) : -1;
+    if (!b)
+        return;
+    if (b->wake_efd >= 0) {
+        uint64_t one = 1;
+        ssize_t r = write(b->wake_efd, &one, sizeof(one));
+        (void)r;
+    }
+    pthread_mutex_lock(&b->cap_mtx);
+    pthread_cond_broadcast(&b->cap_cv);
+    pthread_mutex_unlock(&b->cap_mtx);
 }
 
-static uint64_t now_ms(void)
+static void audio_arm_idle_timer(struct audio_bridge *b, int delay_ms)
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+    if (!b || b->idle_tfd < 0)
+        return;
+    struct itimerspec its;
+    memset(&its, 0, sizeof(its));
+    if (delay_ms > 0) {
+        its.it_value.tv_sec = delay_ms / 1000;
+        its.it_value.tv_nsec = (long)(delay_ms % 1000) * 1000000L;
+    }
+    (void)timerfd_settime(b->idle_tfd, 0, &its, NULL);
+}
+
+static int audio_open_listener(const char *path)
+{
+    if (!path || path[0] == '\0')
+        return -1;
+    int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return -1;
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof(addr.sun_path)) {
+        close(fd);
+        return -1;
+    }
+    strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
+    unlink(path);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        LOGE("bind audio socket %s failed: %s", path, strerror(errno));
+        close(fd);
+        return -1;
+    }
+    chmod(path, 0666);
+    if (listen(fd, 4) < 0) {
+        LOGE("listen audio socket %s failed: %s", path, strerror(errno));
+        unlink(path);
+        close(fd);
+        return -1;
+    }
+    LOGI("independent audio socket listening on %s", path);
+    return fd;
+}
+
+static int current_fd(struct audio_bridge *b)
+{
+    if (b->client_fd >= 0)
+        return b->client_fd;
+    display_ctx *ctx = b->ctx;
+    return ctx ? get_audio_fd(ctx) : -1;
 }
 
 /* ---- playback ring helpers ---- */
@@ -318,6 +385,7 @@ static void play_error_cb(AAudioStream *stream, void *userdata, aaudio_result_t 
     struct audio_bridge *b = userdata;
     if (b) {
         b->play_error = true;
+        audio_wake(b);
         LOGE("output stream error: %s", AAudio_convertResultToText(error));
     }
 }
@@ -505,114 +573,209 @@ static void send_format(int fd, uint32_t role, uint32_t rate, uint32_t channels,
 static void *play_thread_func(void *arg)
 {
     struct audio_bridge *b = arg;
-    LOGI("playback thread started");
+    LOGI("playback thread started (epoll zero-polling)");
 
-    bool had_fd = false;   /* drives a one-shot format handshake per connection */
-    int last_fd = -1;
-    /* Last time real PCM was queued; the idle-stop logic below uses it to let the
-     * audio path sleep once the desktop has been silent for a while. */
-    uint64_t last_pcm_ms = now_ms();
+    int epfd = epoll_create1(EPOLL_CLOEXEC);
+    if (epfd < 0) {
+        LOGE("epoll_create1 failed: %s", strerror(errno));
+        return NULL;
+    }
+
+    struct epoll_event ev;
+    if (b->wake_efd >= 0) {
+        memset(&ev, 0, sizeof(ev));
+        ev.events = EPOLLIN;
+        ev.data.fd = b->wake_efd;
+        epoll_ctl(epfd, EPOLL_CTL_ADD, b->wake_efd, &ev);
+    }
+    if (b->idle_tfd >= 0) {
+        memset(&ev, 0, sizeof(ev));
+        ev.events = EPOLLIN;
+        ev.data.fd = b->idle_tfd;
+        epoll_ctl(epfd, EPOLL_CTL_ADD, b->idle_tfd, &ev);
+    }
+    if (b->listen_fd >= 0) {
+        memset(&ev, 0, sizeof(ev));
+        ev.events = EPOLLIN;
+        ev.data.fd = b->listen_fd;
+        epoll_ctl(epfd, EPOLL_CTL_ADD, b->listen_fd, &ev);
+    }
+
+    int watched_fd = -1;
+    bool had_fd = false;
 
     while (b->running) {
         if (b->play_error)
             open_play_stream(b, false);
 
-        /* Power: with the keepalive callback the output stream never naturally
-         * idles, so once the desktop has been silent for PLAY_IDLE_STOP_MS we stop
-         * it ourselves. The next PCM arrival restarts it in queue_playback_frames()
-         * via ensure_play_stream_started(). requestStop is a no-op unless the stream
-         * is actually running, so this is cheap even when already stopped.
-         * Skipped when the user enabled "audio keep-alive" (keep the stream hot). */
-        if (!b->keepalive_enabled && b->play
-                && now_ms() - last_pcm_ms > PLAY_IDLE_STOP_MS) {
-            aaudio_stream_state_t st = AAudioStream_getState(b->play);
-            if (st == AAUDIO_STREAM_STATE_STARTED || st == AAUDIO_STREAM_STATE_STARTING)
-                AAudioStream_requestStop(b->play);
-        }
-
         int fd = current_fd(b);
-        if (fd != last_fd) {
+        if (fd != watched_fd) {
+            if (watched_fd >= 0)
+                epoll_ctl(epfd, EPOLL_CTL_DEL, watched_fd, NULL);
             pthread_mutex_lock(&b->play_lock);
             play_ring_reset_locked(b);
             pthread_mutex_unlock(&b->play_lock);
             had_fd = false;
-            last_fd = fd;
+            watched_fd = fd;
             b->mic_active = false;
+            if (watched_fd >= 0) {
+                memset(&ev, 0, sizeof(ev));
+                ev.events = EPOLLIN;
+                ev.data.fd = watched_fd;
+                epoll_ctl(epfd, EPOLL_CTL_ADD, watched_fd, &ev);
+            }
+            pthread_mutex_lock(&b->cap_mtx);
+            pthread_cond_broadcast(&b->cap_cv);
+            pthread_mutex_unlock(&b->cap_mtx);
         }
 
-        if (fd < 0) {
-            usleep(20000);
-            continue;
-        }
-
-        /* Hand the producer the real device formats + latency presets for both
-         * directions: once when the socket comes up (just left fallback), and again
-         * whenever a preset/device change needs to re-size its PipeWire nodes live. */
-        if (!had_fd || b->resend_formats) {
+        if (watched_fd >= 0 && (!had_fd || b->resend_formats)) {
             ensure_play_stream_started(b);
             b->resend_formats = false;
-            send_format(fd, AUDIO_ROLE_PLAYBACK, b->play_rate, b->play_channels,
+            send_format(watched_fd, AUDIO_ROLE_PLAYBACK, b->play_rate, b->play_channels,
                         ms_to_frames(b->play_latency_ms, b->play_rate));
-            send_format(fd, AUDIO_ROLE_CAPTURE, b->cap_rate, b->cap_channels,
+            send_format(watched_fd, AUDIO_ROLE_CAPTURE, b->cap_rate, b->cap_channels,
                         ms_to_frames(b->cap_latency_ms, b->cap_rate));
             had_fd = true;
+            if (!b->keepalive_enabled)
+                audio_arm_idle_timer(b, PLAY_IDLE_STOP_MS);
         }
 
-        struct pollfd pfd = { .fd = fd, .events = POLLIN };
-        int poll_result = poll(&pfd, 1, PLAY_POLL_MS);
-        if (poll_result == 0)
-            continue;
-        if (poll_result < 0)
-            continue;
-        if (pfd.revents & (POLLHUP | POLLERR)) {
-            pthread_mutex_lock(&b->play_lock);
-            play_ring_reset_locked(b);
-            pthread_mutex_unlock(&b->play_lock);
-            had_fd = false;
-            last_fd = -1;
-            b->mic_active = false;
-            usleep(20000);
-            continue;
+        struct epoll_event events[8];
+        int nfds = epoll_wait(epfd, events, 8, -1);
+        if (nfds < 0) {
+            if (errno == EINTR)
+                continue;
+            LOGE("epoll_wait failed: %s", strerror(errno));
+            break;
         }
 
-        ssize_t n;
-        TracyCZoneN(zRecv, "audio recv PCM", 1);
-        n = recv(fd, b->rx, sizeof(b->rx), 0);
-        TracyCZoneEnd(zRecv);
-        if (n < (ssize_t)sizeof(struct audio_msg))
-            continue;
+        for (int i = 0; i < nfds; i++) {
+            int rfd = events[i].data.fd;
+            uint32_t rev = events[i].events;
 
-        struct audio_msg h;
-        memcpy(&h, b->rx, sizeof(h));
-        if (h.type == AUDIO_MSG_MIC_START) {
-            LOGI("mic remote active: START (wake up mic)");
-            b->mic_active = true;
-            continue;
+            if (rfd == b->wake_efd) {
+                uint64_t cnt = 0;
+                while (read(b->wake_efd, &cnt, sizeof(cnt)) > 0) {}
+                continue;
+            }
+
+            if (rfd == b->idle_tfd) {
+                uint64_t exp = 0;
+                while (read(b->idle_tfd, &exp, sizeof(exp)) > 0) {}
+                if (!b->keepalive_enabled && b->play) {
+                    aaudio_stream_state_t st = AAudioStream_getState(b->play);
+                    if (st == AAUDIO_STREAM_STATE_STARTED || st == AAUDIO_STREAM_STATE_STARTING)
+                        AAudioStream_requestStop(b->play);
+                }
+                continue;
+            }
+
+            if (rfd == b->listen_fd) {
+                int cfd = accept4(b->listen_fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+                if (cfd >= 0) {
+                    if (b->client_fd >= 0) {
+                        if (watched_fd == b->client_fd) {
+                            epoll_ctl(epfd, EPOLL_CTL_DEL, watched_fd, NULL);
+                            watched_fd = -1;
+                        }
+                        close(b->client_fd);
+                    }
+                    b->client_fd = cfd;
+                    LOGI("independent audio client connected (fd=%d)", cfd);
+                }
+                continue;
+            }
+
+            if (rfd == watched_fd) {
+                if (rev & (EPOLLHUP | EPOLLERR)) {
+                    epoll_ctl(epfd, EPOLL_CTL_DEL, watched_fd, NULL);
+                    if (watched_fd == b->client_fd) {
+                        close(b->client_fd);
+                        b->client_fd = -1;
+                        LOGI("independent audio client disconnected");
+                    }
+                    watched_fd = -1;
+                    had_fd = false;
+                    b->mic_active = false;
+                    pthread_mutex_lock(&b->play_lock);
+                    play_ring_reset_locked(b);
+                    pthread_mutex_unlock(&b->play_lock);
+                    pthread_mutex_lock(&b->cap_mtx);
+                    pthread_cond_broadcast(&b->cap_cv);
+                    pthread_mutex_unlock(&b->cap_mtx);
+                    continue;
+                }
+
+                for (;;) {
+                    TracyCZoneN(zRecv, "audio recv PCM", 1);
+                    ssize_t n = recv(watched_fd, b->rx, sizeof(b->rx), MSG_DONTWAIT);
+                    TracyCZoneEnd(zRecv);
+                    if (n < 0) {
+                        if (errno == EINTR)
+                            continue;
+                        break;
+                    }
+                    if (n == 0) {
+                        epoll_ctl(epfd, EPOLL_CTL_DEL, watched_fd, NULL);
+                        if (watched_fd == b->client_fd) {
+                            close(b->client_fd);
+                            b->client_fd = -1;
+                            LOGI("independent audio client EOF");
+                        }
+                        watched_fd = -1;
+                        had_fd = false;
+                        b->mic_active = false;
+                        pthread_mutex_lock(&b->cap_mtx);
+                        pthread_cond_broadcast(&b->cap_cv);
+                        pthread_mutex_unlock(&b->cap_mtx);
+                        break;
+                    }
+                    if (n < (ssize_t)sizeof(struct audio_msg))
+                        continue;
+
+                    struct audio_msg h;
+                    memcpy(&h, b->rx, sizeof(h));
+                    if (h.type == AUDIO_MSG_MIC_START) {
+                        LOGI("mic remote active: START (wake up mic)");
+                        b->mic_active = true;
+                        pthread_mutex_lock(&b->cap_mtx);
+                        pthread_cond_broadcast(&b->cap_cv);
+                        pthread_mutex_unlock(&b->cap_mtx);
+                        continue;
+                    }
+                    if (h.type == AUDIO_MSG_MIC_STOP) {
+                        LOGI("mic remote idle: STOP (sleep mic)");
+                        b->mic_active = false;
+                        pthread_mutex_lock(&b->cap_mtx);
+                        pthread_cond_broadcast(&b->cap_cv);
+                        pthread_mutex_unlock(&b->cap_mtx);
+                        continue;
+                    }
+                    if (h.type != AUDIO_MSG_PCM)
+                        continue;
+
+                    size_t avail = (size_t)n - sizeof(struct audio_msg);
+                    size_t bytes = h.size < avail ? h.size : avail;
+                    int play_channels = b->play_channels > 0 ? b->play_channels : WANT_PLAY_CHANNELS;
+                    size_t frame_bytes = sizeof(int16_t) * (size_t)play_channels;
+                    bytes -= bytes % frame_bytes;
+                    int32_t frames = (int32_t)(bytes / frame_bytes);
+                    if (frames <= 0)
+                        continue;
+
+                    TracyCZoneN(zQueue, "audio queue PCM", 1);
+                    queue_playback_frames(b, b->rx + sizeof(struct audio_msg), frames, play_channels);
+                    TracyCZoneEnd(zQueue);
+                    TracyCPlot("audio packet frames", (float)frames);
+                    if (!b->keepalive_enabled)
+                        audio_arm_idle_timer(b, PLAY_IDLE_STOP_MS);
+                }
+            }
         }
-        if (h.type == AUDIO_MSG_MIC_STOP) {
-            LOGI("mic remote idle: STOP (sleep mic)");
-            b->mic_active = false;
-            continue;
-        }
-        if (h.type != AUDIO_MSG_PCM)
-            continue;   /* the producer only sends PCM back; formats flow upstream */
-
-        size_t avail = (size_t)n - sizeof(struct audio_msg);
-        size_t bytes = h.size < avail ? h.size : avail;
-        int play_channels = b->play_channels > 0 ? b->play_channels : WANT_PLAY_CHANNELS;
-        size_t frame_bytes = sizeof(int16_t) * (size_t)play_channels;
-        bytes -= bytes % frame_bytes;
-        int32_t frames = (int32_t)(bytes / frame_bytes);
-        if (frames <= 0)
-            continue;
-
-        TracyCZoneN(zQueue, "audio queue PCM", 1);
-        queue_playback_frames(b, b->rx + sizeof(struct audio_msg), frames, play_channels);
-        TracyCZoneEnd(zQueue);
-        TracyCPlot("audio packet frames", (float)frames);
-        last_pcm_ms = now_ms();
     }
 
+    close(epfd);
     LOGI("playback thread stopped");
     return NULL;
 }
@@ -622,7 +785,7 @@ static void *play_thread_func(void *arg)
 static void *cap_thread_func(void *arg)
 {
     struct audio_bridge *b = arg;
-    LOGI("capture thread started");
+    LOGI("capture thread started (zero-polling condvar)");
 
     bool started = false;
     int cap_channels = b->cap_channels > 0 ? b->cap_channels : WANT_CAP_CHANNELS;
@@ -631,7 +794,6 @@ static void *cap_thread_func(void *arg)
         LOGE("allocate capture buffer failed");
         return NULL;
     }
-    /* ~10 ms per read at the device rate, capped to the buffer. */
     int32_t mic_frames = b->cap_rate / 100;
     if (mic_frames <= 0)
         mic_frames = 1;
@@ -639,23 +801,28 @@ static void *cap_thread_func(void *arg)
         mic_frames = MIC_MAX_FRAMES;
 
     while (b->running) {
-        int fd = current_fd(b);
-        if (!b->mic_enabled || !b->mic_active || fd < 0) {
+        pthread_mutex_lock(&b->cap_mtx);
+        while (b->running && (!b->mic_enabled || !b->mic_active || current_fd(b) < 0 || !b->rec)) {
             if (started && b->rec) {
                 AAudioStream_requestStop(b->rec);
                 started = false;
                 LOGI("mic capture sleeping (AAudioStream_requestStop, yellow dot off)");
             }
-            usleep(20000);
-            continue;
+            pthread_cond_wait(&b->cap_cv, &b->cap_mtx);
         }
-        if (!b->rec) {
-            usleep(20000);
+        pthread_mutex_unlock(&b->cap_mtx);
+
+        if (!b->running)
+            break;
+
+        int fd = current_fd(b);
+        if (fd < 0 || !b->rec)
             continue;
-        }
+
         if (!started) {
             if (AAudioStream_requestStart(b->rec) != AAUDIO_OK) {
-                usleep(50000);
+                LOGE("AAudioStream_requestStart failed; waiting for next mic event");
+                b->mic_active = false;
                 continue;
             }
             started = true;
@@ -676,7 +843,7 @@ static void *cap_thread_func(void *arg)
         };
         struct msghdr m = { .msg_iov = iov, .msg_iovlen = 2 };
         TracyCZoneN(zMicSend, "mic send", 1);
-        sendmsg(fd, &m, MSG_DONTWAIT | MSG_NOSIGNAL);   /* drop if the socket is full */
+        sendmsg(fd, &m, MSG_DONTWAIT | MSG_NOSIGNAL);
         TracyCZoneEnd(zMicSend);
         TracyCFrameMark;
     }
@@ -695,7 +862,13 @@ audio_bridge *audio_create(void)
     audio_bridge *b = calloc(1, sizeof(struct audio_bridge));
     if (!b)
         return NULL;
+    b->listen_fd = -1;
+    b->client_fd = -1;
+    b->wake_efd = -1;
+    b->idle_tfd = -1;
     pthread_mutex_init(&b->play_lock, NULL);
+    pthread_mutex_init(&b->cap_mtx, NULL);
+    pthread_cond_init(&b->cap_cv, NULL);
     return b;
 }
 
@@ -704,15 +877,32 @@ void audio_destroy(audio_bridge *b)
     if (!b)
         return;
     audio_stop(b);
+    pthread_cond_destroy(&b->cap_cv);
+    pthread_mutex_destroy(&b->cap_mtx);
     pthread_mutex_destroy(&b->play_lock);
     free(b->play_ring);
     free(b);
+}
+
+void audio_set_socket_path(audio_bridge *b, const char *path)
+{
+    if (!b)
+        return;
+    if (path && path[0] != '\0')
+        snprintf(b->socket_path, sizeof(b->socket_path), "%s", path);
+    else
+        b->socket_path[0] = '\0';
 }
 
 void audio_start(audio_bridge *b)
 {
     if (!b || b->running)
         return;
+
+    b->wake_efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    b->idle_tfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+    if (b->socket_path[0] != '\0')
+        b->listen_fd = audio_open_listener(b->socket_path);
 
     /* Keep the output stream running and silence-fed. Short Linux UI sounds then
      * arrive into a hot Android mixer instead of waking a cold one-shot stream. */
@@ -737,7 +927,8 @@ void audio_start(audio_bridge *b)
     b->running = true;
     pthread_create(&b->play_thread, NULL, play_thread_func, b);
     pthread_create(&b->cap_thread, NULL, cap_thread_func, b);
-    LOGI("audio bridge started (play=%p rec=%p)", (void *)b->play, (void *)b->rec);
+    LOGI("audio bridge started (play=%p rec=%p listen=%d)",
+         (void *)b->play, (void *)b->rec, b->listen_fd);
 }
 
 void audio_stop(audio_bridge *b)
@@ -745,8 +936,28 @@ void audio_stop(audio_bridge *b)
     if (!b || !b->running)
         return;
     b->running = false;
+    audio_wake(b);
     pthread_join(b->play_thread, NULL);
     pthread_join(b->cap_thread, NULL);
+
+    if (b->client_fd >= 0) {
+        close(b->client_fd);
+        b->client_fd = -1;
+    }
+    if (b->listen_fd >= 0) {
+        close(b->listen_fd);
+        b->listen_fd = -1;
+        if (b->socket_path[0] != '\0')
+            unlink(b->socket_path);
+    }
+    if (b->idle_tfd >= 0) {
+        close(b->idle_tfd);
+        b->idle_tfd = -1;
+    }
+    if (b->wake_efd >= 0) {
+        close(b->wake_efd);
+        b->wake_efd = -1;
+    }
 
     close_play_stream(b, true);
     if (b->rec) {
@@ -766,8 +977,10 @@ void audio_stop(audio_bridge *b)
 
 void audio_set_ctx(audio_bridge *b, display_ctx *ctx)
 {
-    if (b)
+    if (b) {
         b->ctx = ctx;
+        audio_wake(b);
+    }
 }
 
 void audio_set_mic_enabled(audio_bridge *b, int enabled)
@@ -777,6 +990,7 @@ void audio_set_mic_enabled(audio_bridge *b, int enabled)
     b->mic_enabled = enabled != 0;
     if (!b->mic_enabled)
         b->mic_active = false;
+    audio_wake(b);
     LOGI("mic %s", b->mic_enabled ? "enabled" : "disabled");
 }
 
@@ -786,7 +1000,8 @@ void audio_set_latency(audio_bridge *b, int speaker_ms, int mic_ms)
         return;
     b->play_latency_ms = speaker_ms;
     b->cap_latency_ms = mic_ms;
-    b->resend_formats = true;   /* picked up by the playback thread on the live fd */
+    b->resend_formats = true;
+    audio_wake(b);
     LOGI("latency preset: speaker=%dms mic=%dms", speaker_ms, mic_ms);
 }
 
@@ -795,5 +1010,8 @@ void audio_set_keepalive(audio_bridge *b, int enabled)
     if (!b)
         return;
     b->keepalive_enabled = enabled != 0;
+    if (b->keepalive_enabled)
+        audio_arm_idle_timer(b, 0);
+    audio_wake(b);
     LOGI("audio keep-alive %s", b->keepalive_enabled ? "enabled" : "disabled");
 }

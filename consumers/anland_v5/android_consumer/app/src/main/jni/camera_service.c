@@ -15,6 +15,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <time.h>
@@ -102,9 +103,19 @@ static struct camera_hw {
     size_t clients_cap;
 
     pthread_t      io_thread;
+    int            wake_efd;
     volatile bool  running;
     volatile bool  ready;
 } g_cam;
+
+static void cam_wake_io(void)
+{
+    if (g_cam.wake_efd >= 0) {
+        uint64_t one = 1;
+        ssize_t r = write(g_cam.wake_efd, &one, sizeof(one));
+        (void)r;
+    }
+}
 
 static void cam_stop_recording(int cam);
 
@@ -125,7 +136,7 @@ static const char *const cam_framemark[MAX_CAMERAS] = {
 static void registry_add_locked(struct camera_client *c)
 {
     for (size_t i = 0; i < g_cam.clients_cap; i++) {
-        if (!g_cam.clients[i]) { g_cam.clients[i] = c; return; }
+        if (!g_cam.clients[i]) { g_cam.clients[i] = c; cam_wake_io(); return; }
     }
     size_t old = g_cam.clients_cap;
     size_t ncap = old ? old * 2 : 4;
@@ -135,12 +146,13 @@ static void registry_add_locked(struct camera_client *c)
     n[old] = c;
     g_cam.clients = n;
     g_cam.clients_cap = ncap;
+    cam_wake_io();
 }
 
 static void registry_remove_locked(struct camera_client *c)
 {
     for (size_t i = 0; i < g_cam.clients_cap; i++)
-        if (g_cam.clients[i] == c) { g_cam.clients[i] = NULL; return; }
+        if (g_cam.clients[i] == c) { g_cam.clients[i] = NULL; cam_wake_io(); return; }
 }
 
 static struct camera_client *registry_find_locked(void *owner)
@@ -678,19 +690,28 @@ static void stream_handle_msg(struct camera_client *c, int cam, const struct cam
 static void *io_thread_func(void *arg)
 {
     (void)arg;
-    LOGI("io thread started");
+    LOGI("io thread started (zero-polling eventfd)");
 
     const int ncam = g_cam.num_cameras;
     while (g_cam.running) {
         int n = 0;
         struct camera_client **snap = snapshot_clients(&n);
-        if (n == 0) { release_snapshot(snap, n); usleep(50000); continue; }
 
-        int nfds = n * (1 + ncam);
+        int nfds = 1 + n * (1 + ncam);
         struct pollfd *pfds = malloc((size_t)nfds * sizeof(*pfds));
-        if (!pfds) { release_snapshot(snap, n); usleep(50000); continue; }
+        if (!pfds) {
+            release_snapshot(snap, n);
+            struct pollfd wpfd = { .fd = g_cam.wake_efd, .events = POLLIN };
+            if (wpfd.fd >= 0 && poll(&wpfd, 1, -1) > 0) {
+                uint64_t cnt = 0;
+                while (read(g_cam.wake_efd, &cnt, sizeof(cnt)) > 0) {}
+            }
+            continue;
+        }
+        pfds[0].fd = g_cam.wake_efd;
+        pfds[0].events = POLLIN;
         for (int i = 0; i < n; i++) {
-            int base = i * (1 + ncam);
+            int base = 1 + i * (1 + ncam);
             pfds[base].fd = snap[i]->ctrl_local;
             pfds[base].events = POLLIN;
             for (int cam = 0; cam < ncam; cam++) {
@@ -699,12 +720,16 @@ static void *io_thread_func(void *arg)
             }
         }
 
-        int r = poll(pfds, nfds, 500);
+        int r = poll(pfds, (nfds_t)nfds, -1);
         if (r > 0) {
+            if (pfds[0].revents & POLLIN) {
+                uint64_t cnt = 0;
+                while (read(g_cam.wake_efd, &cnt, sizeof(cnt)) > 0) {}
+            }
             TracyCZoneN(zDispatch, "cam io dispatch", 1);
             for (int i = 0; i < n; i++) {
                 struct camera_client *c = snap[i];
-                int base = i * (1 + ncam);
+                int base = 1 + i * (1 + ncam);
                 if (pfds[base].revents & POLLIN) {
                     struct camera_ctrl_msg hdr;
                     if (recv(c->ctrl_local, &hdr, sizeof(hdr), MSG_WAITALL) == (ssize_t)sizeof(hdr)) {
@@ -968,6 +993,7 @@ int camera_service_init(void)
         return 0;                    /* idempotent */
 
     memset(&g_cam, 0, sizeof(g_cam));
+    g_cam.wake_efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     pthread_mutex_init(&g_cam.clients_lock, NULL);
     pthread_cond_init(&g_cam.clients_cond, NULL);
     for (int i = 0; i < MAX_CAMERAS; i++) {
@@ -1006,7 +1032,12 @@ void camera_service_destroy(void)
 
     g_cam.ready = false;
     g_cam.running = false;
+    cam_wake_io();
     pthread_join(g_cam.io_thread, NULL);
+    if (g_cam.wake_efd >= 0) {
+        close(g_cam.wake_efd);
+        g_cam.wake_efd = -1;
+    }
 
     for (int i = 0; i < g_cam.num_cameras; i++)
         cam_stop_recording(i);
