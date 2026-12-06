@@ -54,6 +54,11 @@ else()
     )
     target_link_libraries(anland_wayland_bridge PRIVATE PkgConfig::PIPEWIRE pthread)
 
+    add_library(anland_dmabuf_preload SHARED
+        producers/wayland_bridge/anland_dmabuf_preload.c
+    )
+    target_link_libraries(anland_dmabuf_preload PRIVATE dl)
+
     add_library(display_consumer SHARED libdisplay_consumer/display_consumer.c)
     target_link_libraries(display_consumer socket_utils pthread)
 
