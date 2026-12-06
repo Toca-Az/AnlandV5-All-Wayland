@@ -76,6 +76,7 @@ struct consumer_state {
     ANativeWindow *window;
     display_ctx *ctx;
     wc_core_t *wc_core;
+    char active_wc_socket[256];
     pthread_t render_thread;
     volatile bool running;
 
@@ -1761,6 +1762,7 @@ Java_com_anland_consumer_Native_nativeDestroy(JNIEnv *env, jclass clazz, jlong h
         wc_stop(s->wc_core);
         wc_destroy(s->wc_core);
         s->wc_core = NULL;
+        s->active_wc_socket[0] = '\0';
     }
     if (s->window) {
         ANativeWindow_release(s->window);
@@ -1926,8 +1928,11 @@ Java_com_anland_consumer_Native_nativeSetScreenSize(
     s->cfg_screen_width = width;
     s->cfg_screen_height = height;
     pthread_mutex_unlock(&s->cfg_lock);
+    pthread_mutex_lock(&s->cfg_lock);
+    int cw = s->cfg_custom_width;
+    pthread_mutex_unlock(&s->cfg_lock);
     pthread_mutex_lock(&s->lock);
-    if (s->wc_core && width > 0 && height > 0) {
+    if (s->wc_core && width > 0 && height > 0 && cw <= 0) {
         uint32_t hz = s->refresh_mhz ? s->refresh_mhz : 60000;
         (void)wc_resize_output(s->wc_core, (uint32_t)width, (uint32_t)height, hz);
     }
@@ -1945,11 +1950,21 @@ Java_com_anland_consumer_Native_nativeStart(
 
     pthread_mutex_lock(&s->cfg_lock);
     bool hdr_enabled = s->cfg_hdr_enabled;
+    bool hdr10_supported = s->cfg_hdr10_supported;
+    int custom_w = s->cfg_custom_width;
+    int custom_h = s->cfg_custom_height;
+    int screen_w = s->cfg_screen_width;
+    int screen_h = s->cfg_screen_height;
     s->topapp_run_enable = s->cfg_topapp_enable;
     memcpy(s->topapp_run_path, s->cfg_topapp_path, sizeof(s->topapp_run_path));
     s->topapp_run_mode = s->cfg_topapp_mode == 2 ? 2 : 1;
     memcpy(s->topapp_run_stops, s->cfg_topapp_stops, sizeof(s->topapp_run_stops));
     pthread_mutex_unlock(&s->cfg_lock);
+
+    if (hdr_enabled && !hdr10_supported) {
+        call_display_error(env, activityTarget, 1);
+        return;
+    }
 
     if (!api_loaded) {
         if (anw_api_load(&api) < 0) {
@@ -1979,12 +1994,56 @@ Java_com_anland_consumer_Native_nativeStart(
     s->motion_has_last = false;
     cleanup_dmabufs(s);
 
+    char target_sock[256];
+    wc_resolve_socket_path(s, target_sock, sizeof(target_sock));
+
+    /* In-place surface / split-screen / freeform resize for active wayland_core:
+     * keep the Wayland display socket and connected compositor/apps alive instead
+     * of tearing down wayland-0 / wayland-anland-1. */
+    if (s->wc_core != NULL &&
+        strcmp(s->active_wc_socket, target_sock) == 0 &&
+        s->active_hdr_enabled == hdr_enabled) {
+        ANativeWindow *new_win = ANativeWindow_fromSurface(env, surface);
+        if (!new_win) {
+            LOGE("ANativeWindow_fromSurface failed on live resize");
+            pthread_mutex_unlock(&s->lock);
+            return;
+        }
+        wc_set_native_window(s->wc_core, NULL, 0, 0, 0);
+        if (s->window) {
+            ANativeWindow_release(s->window);
+        }
+        s->window = new_win;
+
+        uint32_t w = (custom_w > 0 && custom_h > 0) ? (uint32_t)custom_w
+                   : (screen_w > 0 && screen_h > 0) ? (uint32_t)screen_w
+                   : (uint32_t)ANativeWindow_getWidth(s->window);
+        uint32_t h = (custom_w > 0 && custom_h > 0) ? (uint32_t)custom_h
+                   : (screen_w > 0 && screen_h > 0) ? (uint32_t)screen_h
+                   : (uint32_t)ANativeWindow_getHeight(s->window);
+        if (w == 0) w = 1920;
+        if (h == 0) h = 1080;
+        uint32_t hz = s->refresh_mhz ? s->refresh_mhz : 60000;
+
+        uint32_t win_fmt = hdr_enabled ? AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM
+                                       : AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
+        (void)ANativeWindow_setBuffersGeometry(s->window, (int32_t)w, (int32_t)h, (int32_t)win_fmt);
+        (void)ANativeWindow_setBuffersDataSpace(
+            s->window, hdr_enabled ? ADATASPACE_BT2020_PQ : ADATASPACE_SRGB);
+
+        wc_set_native_window(s->wc_core, s->window, w, h, hz);
+        wc_resize_output(s->wc_core, w, h, hz);
+        pthread_mutex_unlock(&s->lock);
+        return;
+    }
+
     if (s->wc_core) {
         wc_topapp_worker_stop(s);
         wc_set_native_window(s->wc_core, NULL, 0, 0, 0);
         wc_stop(s->wc_core);
         wc_destroy(s->wc_core);
         s->wc_core = NULL;
+        s->active_wc_socket[0] = '\0';
     }
     if (s->window) {
         ANativeWindow_release(s->window);
@@ -2017,15 +2076,17 @@ Java_com_anland_consumer_Native_nativeStart(
     s->activity_obj = activityTarget ? (*env)->NewGlobalRef(env, activityTarget) : NULL;
 
     {
-        uint32_t w = (uint32_t)ANativeWindow_getWidth(s->window);
-        uint32_t h = (uint32_t)ANativeWindow_getHeight(s->window);
+        uint32_t w = (custom_w > 0 && custom_h > 0) ? (uint32_t)custom_w
+                   : (screen_w > 0 && screen_h > 0) ? (uint32_t)screen_w
+                   : (uint32_t)ANativeWindow_getWidth(s->window);
+        uint32_t h = (custom_w > 0 && custom_h > 0) ? (uint32_t)custom_h
+                   : (screen_w > 0 && screen_h > 0) ? (uint32_t)screen_h
+                   : (uint32_t)ANativeWindow_getHeight(s->window);
         uint32_t hz = s->refresh_mhz ? s->refresh_mhz : 60000;
-        char sock_path[256];
-        wc_resolve_socket_path(s, sock_path, sizeof(sock_path));
         wc_config_t cfg;
         memset(&cfg, 0, sizeof(cfg));
         cfg.initial_listen_fd = -1;
-        cfg.socket_path = sock_path;
+        cfg.socket_path = target_sock;
         cfg.width_px = w > 0 ? w : 1920;
         cfg.height_px = h > 0 ? h : 1080;
         cfg.refresh_mhz = hz;
@@ -2037,16 +2098,32 @@ Java_com_anland_consumer_Native_nativeStart(
         cfg.callbacks.on_clipboard_text = wc_cb_clipboard_text;
         cfg.callbacks.on_fatal_error = wc_cb_fatal_error;
         cfg.userdata = s;
-        LOGI("wayland_core: starting on %s (%ux%u @ %u mHz)",
-             sock_path, cfg.width_px, cfg.height_px, hz);
+
+        uint32_t win_fmt = hdr_enabled ? AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM
+                                       : AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
+        int geom_rc = ANativeWindow_setBuffersGeometry(
+            s->window, (int32_t)cfg.width_px, (int32_t)cfg.height_px, (int32_t)win_fmt);
+        int ds_rc = ANativeWindow_setBuffersDataSpace(
+            s->window, hdr_enabled ? ADATASPACE_BT2020_PQ : ADATASPACE_SRGB);
+        if (hdr_enabled && (geom_rc != 0 || ds_rc != 0)) {
+            LOGE("wayland_core HDR surface configuration failed: geom=%d ds=%d", geom_rc, ds_rc);
+            call_display_error(env, activityTarget, 2);
+            pthread_mutex_unlock(&s->lock);
+            return;
+        }
+        s->active_hdr_enabled = hdr_enabled;
+
+        LOGI("wayland_core: starting on %s (%ux%u @ %u mHz, HDR=%d)",
+             target_sock, cfg.width_px, cfg.height_px, hz, hdr_enabled ? 1 : 0);
         wc_topapp_worker_start(s);
         s->wc_core = wc_create(&cfg);
         if (s->wc_core) {
+            snprintf(s->active_wc_socket, sizeof(s->active_wc_socket), "%s", target_sock);
             wc_start(s->wc_core);
             wc_set_native_window(s->wc_core, s->window, cfg.width_px, cfg.height_px, hz);
         } else {
             wc_topapp_worker_stop(s);
-            LOGE("wc_create failed for socket %s", sock_path);
+            LOGE("wc_create failed for socket %s", target_sock);
         }
     }
 
@@ -2161,6 +2238,7 @@ Java_com_anland_consumer_Native_nativeStop(
         wc_stop(s->wc_core);
         wc_destroy(s->wc_core);
         s->wc_core = NULL;
+        s->active_wc_socket[0] = '\0';
     }
     if (s->window) {
         ANativeWindow_release(s->window);

@@ -370,6 +370,7 @@ public class MainActivity extends Activity
             lifecycleHandler.postDelayed(delayedFocusStop, FOCUS_STOP_DELAY_MS);
         }
         if (!hasFocus) {
+            if (mNative != null) mNative.setFocused(false);
             cancelOverlayTouches();
             tabletInput.cancelAll(SystemClock.uptimeMillis());
             releaseAllMouseButtons();
@@ -548,7 +549,6 @@ public class MainActivity extends Activity
         applyCameraState();
         tabletInput.cancelAll(SystemClock.uptimeMillis());
         releaseScreenTouches();
-        mNative.stop();
         resetTabletIdentitySession();
         connectedW = 0;
         connectedH = 0;

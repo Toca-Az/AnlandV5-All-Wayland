@@ -1658,7 +1658,7 @@ public class SettingsActivity extends Activity {
 
         EditText secSocket = new EditText(this);
         secSocket.setSingleLine(true);
-        secSocket.setHint(DEFAULT_SOCKET_PATH);
+        secSocket.setHint(new java.io.File(getCacheDir(), "wayland-anland-1").getAbsolutePath());
         root.addView(secSocket);
 
         Button secOpen = new Button(this);
