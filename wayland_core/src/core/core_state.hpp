@@ -36,6 +36,7 @@ struct DmabufDesc {
     uint32_t format{0};
     uint64_t modifier{0};
     uint32_t num_planes{0};
+    bool y_invert{false};
     std::array<DmabufPlane, 4> planes{};
     wl_resource* buffer_res{nullptr};
 };
@@ -150,10 +151,16 @@ public:
     EglRenderer& operator=(const EglRenderer&) = delete;
 
     [[nodiscard]] bool init_display() noexcept;
+    [[nodiscard]] bool is_ready() const noexcept;
+    [[nodiscard]] bool can_export_dmabuf() const noexcept;
+    [[nodiscard]] bool export_shared_dmabuf(uint64_t min_bytes,
+                                            UniqueFd& out_fd,
+                                            uint64_t& out_actual_bytes) noexcept;
     [[nodiscard]] std::vector<FormatModifier> query_dmabuf_formats() const noexcept;
     [[nodiscard]] wc_status_t set_window(ANativeWindow* window,
                                          uint32_t width,
                                          uint32_t height) noexcept;
+    void notify_output_resize(uint32_t width, uint32_t height) noexcept;
     [[nodiscard]] bool render_frame(const DmabufDesc& buf,
                                     int32_t damage_x,
                                     int32_t damage_y,
@@ -349,10 +356,24 @@ struct PendingTextPayload {
     std::string utf8{};
 };
 
+struct DisplayDestroyGuard {
+    wl_display* display{nullptr};
+    DisplayDestroyGuard() noexcept = default;
+    DisplayDestroyGuard(const DisplayDestroyGuard&) = delete;
+    DisplayDestroyGuard& operator=(const DisplayDestroyGuard&) = delete;
+    ~DisplayDestroyGuard() noexcept {
+        if (display != nullptr) {
+            wl_display_destroy(display);
+            display = nullptr;
+        }
+    }
+};
+
 }  // namespace wc
 
 struct wc_core {
     wc_config_t config{};
+    wc::DisplayDestroyGuard display_guard{};
     wl_display* display{nullptr};
     wl_event_loop* loop{nullptr};
     wl_global* output_global{nullptr};
@@ -370,6 +391,11 @@ struct wc_core {
     uint32_t output_width{0};
     uint32_t output_height{0};
     uint32_t output_refresh_mhz{0};
+
+    std::string socket_path{};
+    std::string alloc_socket_path{};
+    wc::UniqueFd alloc_listen_fd{};
+    wl_event_source* alloc_listen_source{nullptr};
 
     wc::WakeupEventFd wakeup{};
     wl_event_source* wakeup_source{nullptr};

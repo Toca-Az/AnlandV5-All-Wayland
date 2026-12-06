@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <new>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 #ifdef __ANDROID__
@@ -258,6 +259,7 @@ void process_commands(wc_core* core) noexcept {
                 if (core->output_resource != nullptr) {
                     send_output_state(core, core->output_resource);
                 }
+                core->renderer.notify_output_resize(cmd.width, cmd.height);
                 core->xdg_mgr.request_resize(cmd.width, cmd.height);
                 break;
             }
@@ -328,6 +330,140 @@ int on_wakeup_event(int /*fd*/, uint32_t /*mask*/, void* data) noexcept {
     return 0;
 }
 
+struct AllocClientSession {
+    wc_core* core{nullptr};
+    wc::UniqueFd fd{};
+    wl_event_source* source{nullptr};
+};
+
+void handle_alloc_client_request(wc_core* core, int cfd) noexcept {
+    uint64_t req_bytes = 0;
+    ssize_t n = ::recv(cfd, &req_bytes, sizeof(req_bytes), MSG_DONTWAIT);
+    if (n != static_cast<ssize_t>(sizeof(req_bytes)) || req_bytes == 0u) {
+        return;
+    }
+    wc::UniqueFd exp_fd{};
+    uint64_t actual_bytes = 0;
+    if (!core->renderer.export_shared_dmabuf(req_bytes, exp_fd, actual_bytes) ||
+        !exp_fd.valid()) {
+        uint64_t zero = 0;
+        (void)::send(cfd, &zero, sizeof(zero), MSG_DONTWAIT | MSG_NOSIGNAL);
+        return;
+    }
+
+    struct iovec iov{};
+    iov.iov_base = &actual_bytes;
+    iov.iov_len = sizeof(actual_bytes);
+    union {
+        char buf[CMSG_SPACE(sizeof(int))];
+        struct cmsghdr align;
+    } cmsg_buf{};
+    struct msghdr msg{};
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = cmsg_buf.buf;
+    msg.msg_controllen = sizeof(cmsg_buf.buf);
+
+    struct cmsghdr* cmsg = CMSG_FIRSTHDR(&msg);
+    cmsg->cmsg_level = SOL_SOCKET;
+    cmsg->cmsg_type = SCM_RIGHTS;
+    cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+    int raw_fd = exp_fd.get();
+    std::memcpy(CMSG_DATA(cmsg), &raw_fd, sizeof(int));
+
+    (void)::sendmsg(cfd, &msg, MSG_DONTWAIT | MSG_NOSIGNAL);
+}
+
+int on_alloc_client_readable(int /*fd*/, uint32_t /*mask*/, void* data) noexcept {
+    auto* sess = static_cast<AllocClientSession*>(data);
+    if (sess == nullptr) {
+        return 0;
+    }
+    if (sess->source != nullptr) {
+        wl_event_source_remove(sess->source);
+        sess->source = nullptr;
+    }
+    if (sess->core != nullptr && sess->fd.valid()) {
+        handle_alloc_client_request(sess->core, sess->fd.get());
+    }
+    delete sess;
+    return 0;
+}
+
+int on_alloc_listen_event(int listen_fd, uint32_t /*mask*/, void* data) noexcept {
+    auto* core = static_cast<wc_core*>(data);
+    if (core == nullptr || listen_fd < 0) {
+        return 0;
+    }
+    for (;;) {
+        int cfd = ::accept(listen_fd, nullptr, nullptr);
+        if (cfd < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        set_cloexec_nonblock(cfd);
+        wc::UniqueFd owned_cfd(cfd);
+
+        uint64_t peek_val = 0;
+        ssize_t pn = ::recv(owned_cfd.get(), &peek_val, sizeof(peek_val),
+                            MSG_PEEK | MSG_DONTWAIT);
+        if (pn == static_cast<ssize_t>(sizeof(peek_val))) {
+            handle_alloc_client_request(core, owned_cfd.get());
+            continue;
+        }
+        if (pn < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && core->loop != nullptr) {
+            auto* sess = new (std::nothrow) AllocClientSession();
+            if (sess != nullptr) {
+                sess->core = core;
+                sess->fd = std::move(owned_cfd);
+                sess->source = wl_event_loop_add_fd(
+                    core->loop, sess->fd.get(),
+                    WL_EVENT_READABLE | WL_EVENT_HANGUP | WL_EVENT_ERROR,
+                    on_alloc_client_readable, sess);
+                if (sess->source == nullptr) {
+                    delete sess;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+void setup_alloc_socket(wc_core* core) noexcept {
+    if (core == nullptr || core->socket_path.empty() || !core->renderer.can_export_dmabuf()) {
+        return;
+    }
+    std::string path = core->socket_path + ".alloc";
+    if (path.size() >= sizeof(sockaddr_un::sun_path)) {
+        return;
+    }
+    (void)::unlink(path.c_str());
+
+    int sfd = ::socket(AF_UNIX, SOCK_SEQPACKET, 0);
+    if (sfd < 0) {
+        return;
+    }
+    set_cloexec_nonblock(sfd);
+    wc::UniqueFd listen_fd(sfd);
+
+    struct sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::memcpy(addr.sun_path, path.c_str(), path.size() + 1u);
+    if (::bind(listen_fd.get(), reinterpret_cast<const struct sockaddr*>(&addr),
+               sizeof(addr)) < 0) {
+        return;
+    }
+    (void)::chmod(path.c_str(), 0666);
+    if (::listen(listen_fd.get(), 8) < 0) {
+        (void)::unlink(path.c_str());
+        return;
+    }
+    core->alloc_socket_path = std::move(path);
+    core->alloc_listen_fd = std::move(listen_fd);
+}
+
 void event_loop_thread_main(wc_core* core) noexcept {
     while (!core->stop_requested.load(std::memory_order_acquire)) {
         wl_display_flush_clients(core->display);
@@ -378,6 +514,7 @@ WC_EXPORT wc_core_t* wc_create(const wc_config_t* cfg) {
 #endif
 
     core->display = wl_display_create();
+    core->display_guard.display = core->display;
     if (core->display == nullptr) {
         wc_destroy(core);
         return nullptr;
@@ -438,8 +575,7 @@ WC_EXPORT wc_core_t* wc_create(const wc_config_t* cfg) {
     (void)core->renderer.init_display();
     auto formats = core->renderer.query_dmabuf_formats();
 
-    constexpr bool kEnableDmabufGlobal = false;
-    if (kEnableDmabufGlobal) {
+    if (core->renderer.is_ready() && !formats.empty()) {
         if (!core->dmabuf_mgr.init(core->display, &core->renderer,
                                    std::move(formats))) {
             wc_destroy(core);
@@ -464,10 +600,12 @@ WC_EXPORT wc_core_t* wc_create(const wc_config_t* cfg) {
             return nullptr;
         }
     } else if (cfg->socket_path != nullptr && cfg->socket_path[0] != '\0') {
+        core->socket_path.assign(cfg->socket_path);
         if (wl_display_add_socket(core->display, cfg->socket_path) < 0) {
             wc_destroy(core);
             return nullptr;
         }
+        setup_alloc_socket(core);
     }
 
     return core;
@@ -482,9 +620,25 @@ WC_EXPORT void wc_destroy(wc_core_t* core) {
         wl_list_remove(&core->client_created_listener.link);
         core->client_created_listener_active = false;
     }
+    if (core->active_client != nullptr) {
+        wl_list_remove(&core->client_destroy_listener.link);
+        core->active_client = nullptr;
+    }
+    if (core->alloc_listen_source != nullptr) {
+        wl_event_source_remove(core->alloc_listen_source);
+        core->alloc_listen_source = nullptr;
+    }
+    core->alloc_listen_fd.reset();
+    if (!core->alloc_socket_path.empty()) {
+        (void)::unlink(core->alloc_socket_path.c_str());
+        core->alloc_socket_path.clear();
+    }
     if (core->wakeup_source != nullptr) {
         wl_event_source_remove(core->wakeup_source);
         core->wakeup_source = nullptr;
+    }
+    if (core->display != nullptr) {
+        wl_display_destroy_clients(core->display);
     }
     if (core->subcompositor_global != nullptr) {
         wl_global_destroy(core->subcompositor_global);
@@ -494,11 +648,7 @@ WC_EXPORT void wc_destroy(wc_core_t* core) {
         wl_global_destroy(core->output_global);
         core->output_global = nullptr;
     }
-    if (core->display != nullptr) {
-        wl_display_destroy(core->display);
-        core->display = nullptr;
-        core->loop = nullptr;
-    }
+    core->loop = nullptr;
     delete core;
 }
 
@@ -517,6 +667,12 @@ WC_EXPORT wc_status_t wc_start(wc_core_t* core) {
         if (core->wakeup_source == nullptr) {
             return WC_ERR_IO;
         }
+    }
+
+    if (core->alloc_listen_source == nullptr && core->alloc_listen_fd.valid()) {
+        core->alloc_listen_source = wl_event_loop_add_fd(
+            core->loop, core->alloc_listen_fd.get(), WL_EVENT_READABLE,
+            on_alloc_listen_event, core);
     }
 
     core->stop_requested.store(false, std::memory_order_release);

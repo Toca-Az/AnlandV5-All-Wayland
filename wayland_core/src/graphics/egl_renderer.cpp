@@ -345,6 +345,29 @@ bool EglRenderer::init_display() noexcept {
     return true;
 }
 
+bool EglRenderer::is_ready() const noexcept {
+    return impl_ != nullptr && impl_->display != EGL_NO_DISPLAY;
+}
+
+bool EglRenderer::can_export_dmabuf() const noexcept {
+    return false;
+}
+
+bool EglRenderer::export_shared_dmabuf(uint64_t /*min_bytes*/,
+                                       UniqueFd& out_fd,
+                                       uint64_t& out_actual_bytes) noexcept {
+    out_fd.reset();
+    out_actual_bytes = 0;
+    return false;
+}
+
+void EglRenderer::notify_output_resize(uint32_t width, uint32_t height) noexcept {
+    if (impl_ != nullptr) {
+        impl_->surface_width = width;
+        impl_->surface_height = height;
+    }
+}
+
 std::vector<FormatModifier> EglRenderer::query_dmabuf_formats() const noexcept {
     std::vector<FormatModifier> out;
     if (impl_ == nullptr || impl_->display == EGL_NO_DISPLAY ||
@@ -458,6 +481,14 @@ bool EglRenderer::render_frame(const DmabufDesc& buf,
     }
 
     return eglSwapBuffers(impl_->display, impl_->surface) == EGL_TRUE;
+}
+
+bool EglRenderer::render_shm_frame(const uint8_t* /*data*/,
+                                   uint32_t /*width*/,
+                                   uint32_t /*height*/,
+                                   uint32_t /*stride*/,
+                                   uint32_t /*format*/) noexcept {
+    return false;
 }
 
 void EglRenderer::purge_buffer_uid(uint64_t uid) noexcept {

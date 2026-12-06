@@ -187,7 +187,7 @@ void DmabufManager::Impl::create_buffer_common(wl_client* client,
                                                int32_t width,
                                                int32_t height,
                                                uint32_t format,
-                                               uint32_t /*flags*/,
+                                               uint32_t flags,
                                                bool immediate) noexcept {
     auto* params = static_cast<BufferParams*>(wl_resource_get_user_data(params_res));
     if (params == nullptr || params->mgr == nullptr) {
@@ -198,6 +198,28 @@ void DmabufManager::Impl::create_buffer_common(wl_client* client,
             wl_resource_post_error(params_res,
                                    ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_DIMENSIONS,
                                    "invalid dmabuf dimensions or planes");
+        } else {
+            zwp_linux_buffer_params_v1_send_failed(params_res);
+        }
+        return;
+    }
+
+    constexpr uint64_t kDrmFormatModInvalid = 0x00ffffffffffffffULL;
+    bool format_supported = false;
+    if (format != 0u) {
+        for (const auto& fm : params->mgr->formats) {
+            if (fm.format == format &&
+                (fm.modifier == params->modifier || params->modifier == kDrmFormatModInvalid)) {
+                format_supported = true;
+                break;
+            }
+        }
+    }
+    if (!format_supported) {
+        if (immediate) {
+            wl_resource_post_error(params_res,
+                                   ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_FORMAT,
+                                   "Format 0x%x is not supported", format);
         } else {
             zwp_linux_buffer_params_v1_send_failed(params_res);
         }
@@ -219,6 +241,7 @@ void DmabufManager::Impl::create_buffer_common(wl_client* client,
     desc->format = format;
     desc->modifier = params->modifier;
     desc->num_planes = params->num_planes;
+    desc->y_invert = (flags & ZWP_LINUX_BUFFER_PARAMS_V1_FLAGS_Y_INVERT) != 0U;
     for (uint32_t i = 0; i < 4; ++i) {
         desc->planes[i] = std::move(params->planes[i]);
     }
@@ -279,7 +302,8 @@ void DmabufManager::Impl::bind_dmabuf(wl_client* client,
     wl_resource_set_implementation(res, &kDmabufInterface, mgr, nullptr);
 
     if (mgr != nullptr) {
-        for (const auto& fm : mgr->formats) {
+        for (size_t i = 0; i < mgr->formats.size(); ++i) {
+            const auto& fm = mgr->formats[i];
             if (bound >= ZWP_LINUX_DMABUF_V1_MODIFIER_SINCE_VERSION) {
                 zwp_linux_dmabuf_v1_send_modifier(
                     res,
@@ -287,7 +311,16 @@ void DmabufManager::Impl::bind_dmabuf(wl_client* client,
                     static_cast<uint32_t>(fm.modifier >> 32),
                     static_cast<uint32_t>(fm.modifier & 0xFFFFFFFFu));
             } else {
-                zwp_linux_dmabuf_v1_send_format(res, fm.format);
+                bool dup = false;
+                for (size_t j = 0; j < i; ++j) {
+                    if (mgr->formats[j].format == fm.format) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) {
+                    zwp_linux_dmabuf_v1_send_format(res, fm.format);
+                }
             }
         }
     }
