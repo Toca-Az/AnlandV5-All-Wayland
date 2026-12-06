@@ -2,10 +2,17 @@
 
 #ifdef __ANDROID__
 #define VK_USE_PLATFORM_ANDROID_KHR
+#include <android/hardware_buffer.h>
 #include <android/native_window.h>
 #include <android/log.h>
+#define WC_ENABLE_VULKAN 1
+#elif defined(WC_HAVE_HOST_VULKAN) && __has_include(<vulkan/vulkan.h>)
+#define WC_ENABLE_VULKAN 1
+#else
+#define WC_ENABLE_VULKAN 0
 #endif
 
+#if WC_ENABLE_VULKAN
 #include <vulkan/vulkan.h>
 
 #include <algorithm>
@@ -22,7 +29,12 @@ namespace wc {
 
 namespace {
 
+constexpr bool kEnableVkFileLog = false;
+
 void vk_log(const char* fmt, ...) noexcept {
+    if (!kEnableVkFileLog) {
+        return;
+    }
     FILE* f = std::fopen("/data/data/com.toca.anland.wayland/cache/vk_debug.log", "a");
     if (f == nullptr) {
         f = std::fopen("/data/local/tmp/awl/vk_debug.log", "a");
@@ -57,6 +69,9 @@ VkFormat drm_to_vk_format(uint32_t drm_fmt) noexcept {
         case 0x34325241u:  // DRM_FORMAT_ARGB8888
         case 0x34325258u:  // DRM_FORMAT_XRGB8888
             return VK_FORMAT_B8G8R8A8_UNORM;
+        case 0x30334241u:  // DRM_FORMAT_ABGR2101010
+        case 0x30334258u:  // DRM_FORMAT_XBGR2101010
+            return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
         default:
             return VK_FORMAT_R8G8B8A8_UNORM;
     }
@@ -100,6 +115,12 @@ struct EglRenderer::Impl {
     VkDeviceMemory staging_mem{VK_NULL_HANDLE};
     VkDeviceSize staging_size{0};
 
+    bool has_swapchain_colorspace{false};
+    bool has_ext_mem_fd{false};
+    bool has_dmabuf_ext{false};
+    uint32_t vk_frames{0};
+    uint32_t shm_frames{0};
+
     std::array<VkImageCacheEntry, kImageCacheCapacity> cache{};
     uint64_t use_counter{0};
 
@@ -125,18 +146,23 @@ struct EglRenderer::Impl {
                 return &entry;
             }
         }
-        if (buf.num_planes == 0 || !buf.planes[0].fd.valid() || device == VK_NULL_HANDLE) {
+        if (buf.num_planes == 0 || !buf.planes[0].fd.valid() || device == VK_NULL_HANDLE ||
+            (!has_dmabuf_ext && !has_ext_mem_fd)) {
             return nullptr;
         }
 
-        int dup_fd = ::dup(buf.planes[0].fd.get());
-        if (dup_fd < 0) {
+        UniqueFd dup_fd = buf.planes[0].fd.dup_cloexec();
+        if (!dup_fd.valid()) {
             return nullptr;
         }
+
+        const VkExternalMemoryHandleTypeFlagBits handle_type =
+            has_dmabuf_ext ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT
+                           : VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
 
         VkExternalMemoryImageCreateInfo ext_img_info{};
         ext_img_info.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
-        ext_img_info.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+        ext_img_info.handleTypes = static_cast<VkExternalMemoryHandleTypeFlags>(handle_type);
 
         VkImageCreateInfo img_info{};
         img_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -160,7 +186,6 @@ struct EglRenderer::Impl {
                                 "vkCreateImage failed: %d fmt=0x%x %ux%u",
                                 static_cast<int>(res), buf.format, buf.width, buf.height);
 #endif
-            ::close(dup_fd);
             return nullptr;
         }
 
@@ -170,14 +195,20 @@ struct EglRenderer::Impl {
         uint32_t mem_type = find_memory_type(mem_props, mem_req.memoryTypeBits, 0);
         if (mem_type == UINT32_MAX) {
             vkDestroyImage(device, image, nullptr);
-            ::close(dup_fd);
             return nullptr;
         }
 
+        VkDeviceSize alloc_size = mem_req.size;
+        off_t fd_end = ::lseek(dup_fd.get(), 0, SEEK_END);
+        if (fd_end > 0 && static_cast<VkDeviceSize>(fd_end) > alloc_size) {
+            alloc_size = static_cast<VkDeviceSize>(fd_end);
+        }
+
+        int raw_fd = dup_fd.release();
         VkImportMemoryFdInfoKHR import_info{};
         import_info.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR;
-        import_info.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
-        import_info.fd = dup_fd;
+        import_info.handleType = handle_type;
+        import_info.fd = raw_fd;
 
         VkMemoryDedicatedAllocateInfo ded_info{};
         ded_info.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
@@ -187,7 +218,7 @@ struct EglRenderer::Impl {
         VkMemoryAllocateInfo alloc_info{};
         alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
         alloc_info.pNext = &ded_info;
-        alloc_info.allocationSize = mem_req.size;
+        alloc_info.allocationSize = alloc_size;
         alloc_info.memoryTypeIndex = mem_type;
 
         VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -197,10 +228,10 @@ struct EglRenderer::Impl {
             __android_log_print(ANDROID_LOG_WARN, "wayland_core",
                                 "vkAllocateMemory(dma_buf) failed: %d size=%llu",
                                 static_cast<int>(res),
-                                static_cast<unsigned long long>(mem_req.size));
+                                static_cast<unsigned long long>(alloc_size));
 #endif
             vkDestroyImage(device, image, nullptr);
-            ::close(dup_fd);
+            ::close(raw_fd);
             return nullptr;
         }
 
@@ -284,18 +315,36 @@ bool EglRenderer::init_display() noexcept {
     app_info.pApplicationName = "wayland_core";
     app_info.apiVersion = VK_API_VERSION_1_1;
 
-    const char* inst_exts[] = {
-        VK_KHR_SURFACE_EXTENSION_NAME,
-#ifdef __ANDROID__
-        VK_KHR_ANDROID_SURFACE_EXTENSION_NAME,
-#endif
+    uint32_t inst_ext_count = 0;
+    vkEnumerateInstanceExtensionProperties(nullptr, &inst_ext_count, nullptr);
+    std::vector<VkExtensionProperties> avail_inst_exts(inst_ext_count);
+    if (inst_ext_count > 0) {
+        vkEnumerateInstanceExtensionProperties(nullptr, &inst_ext_count, avail_inst_exts.data());
+    }
+    auto has_inst_ext = [&](const char* name) noexcept {
+        for (const auto& e : avail_inst_exts) {
+            if (std::strcmp(e.extensionName, name) == 0) {
+                return true;
+            }
+        }
+        return false;
     };
+
+    std::vector<const char*> inst_exts;
+    inst_exts.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
+#ifdef __ANDROID__
+    inst_exts.push_back(VK_KHR_ANDROID_SURFACE_EXTENSION_NAME);
+#endif
+    if (has_inst_ext(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME)) {
+        inst_exts.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+        impl->has_swapchain_colorspace = true;
+    }
 
     VkInstanceCreateInfo inst_info{};
     inst_info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     inst_info.pApplicationInfo = &app_info;
-    inst_info.enabledExtensionCount = static_cast<uint32_t>(sizeof(inst_exts) / sizeof(inst_exts[0]));
-    inst_info.ppEnabledExtensionNames = inst_exts;
+    inst_info.enabledExtensionCount = static_cast<uint32_t>(inst_exts.size());
+    inst_info.ppEnabledExtensionNames = inst_exts.data();
 
     VkResult res_inst = vkCreateInstance(&inst_info, nullptr, &impl->instance);
     if (res_inst != VK_SUCCESS) {
@@ -335,25 +384,41 @@ bool EglRenderer::init_display() noexcept {
     q_info.queueCount = 1;
     q_info.pQueuePriorities = &q_prio;
 
-    const char* dev_exts[] = {
-        VK_KHR_SWAPCHAIN_EXTENSION_NAME,
-        VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
-        VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
+    uint32_t dev_ext_count = 0;
+    vkEnumerateDeviceExtensionProperties(impl->physical_device, nullptr, &dev_ext_count, nullptr);
+    std::vector<VkExtensionProperties> avail_dev_exts(dev_ext_count);
+    if (dev_ext_count > 0) {
+        vkEnumerateDeviceExtensionProperties(
+            impl->physical_device, nullptr, &dev_ext_count, avail_dev_exts.data());
+    }
+    auto has_dev_ext = [&](const char* name) noexcept {
+        for (const auto& e : avail_dev_exts) {
+            if (std::strcmp(e.extensionName, name) == 0) {
+                return true;
+            }
+        }
+        return false;
     };
+
+    std::vector<const char*> dev_exts;
+    dev_exts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    if (has_dev_ext(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME)) {
+        dev_exts.push_back(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+        impl->has_ext_mem_fd = true;
+    }
+    if (has_dev_ext(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME)) {
+        dev_exts.push_back(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
+        impl->has_dmabuf_ext = true;
+    }
 
     VkDeviceCreateInfo dev_info{};
     dev_info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     dev_info.queueCreateInfoCount = 1;
     dev_info.pQueueCreateInfos = &q_info;
-    dev_info.enabledExtensionCount = static_cast<uint32_t>(sizeof(dev_exts) / sizeof(dev_exts[0]));
-    dev_info.ppEnabledExtensionNames = dev_exts;
+    dev_info.enabledExtensionCount = static_cast<uint32_t>(dev_exts.size());
+    dev_info.ppEnabledExtensionNames = dev_exts.data();
 
     VkResult res_dev = vkCreateDevice(impl->physical_device, &dev_info, nullptr, &impl->device);
-    if (res_dev == VK_ERROR_EXTENSION_NOT_PRESENT) {
-        vk_log("vkCreateDevice with dma_buf ext failed (-7), retrying without VK_EXT_external_memory_dma_buf");
-        dev_info.enabledExtensionCount = 2;
-        res_dev = vkCreateDevice(impl->physical_device, &dev_info, nullptr, &impl->device);
-    }
     if (res_dev != VK_SUCCESS) {
         vk_log("vkCreateDevice failed: %d", static_cast<int>(res_dev));
         vkDestroyInstance(impl->instance, nullptr);
@@ -440,12 +505,35 @@ wc_status_t EglRenderer::set_window(ANativeWindow* window,
     impl_->swapchain_width = width > 0 ? width : caps.currentExtent.width;
     impl_->swapchain_height = height > 0 ? height : caps.currentExtent.height;
 
+    VkFormat chosen_fmt = VK_FORMAT_R8G8B8A8_UNORM;
+    VkColorSpaceKHR chosen_cs = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+#ifdef __ANDROID__
+    const int32_t win_fmt = ANativeWindow_getFormat(window);
+    if (win_fmt == AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM && impl_->has_swapchain_colorspace) {
+        uint32_t fmt_cnt = 0;
+        vkGetPhysicalDeviceSurfaceFormatsKHR(impl_->physical_device, impl_->surface, &fmt_cnt, nullptr);
+        std::vector<VkSurfaceFormatKHR> surf_fmts(fmt_cnt);
+        if (fmt_cnt > 0) {
+            vkGetPhysicalDeviceSurfaceFormatsKHR(
+                impl_->physical_device, impl_->surface, &fmt_cnt, surf_fmts.data());
+        }
+        for (const auto& sf : surf_fmts) {
+            if (sf.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 &&
+                sf.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT) {
+                chosen_fmt = sf.format;
+                chosen_cs = sf.colorSpace;
+                break;
+            }
+        }
+    }
+#endif
+
     VkSwapchainCreateInfoKHR sc_info{};
     sc_info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
     sc_info.surface = impl_->surface;
     sc_info.minImageCount = img_count;
-    sc_info.imageFormat = VK_FORMAT_R8G8B8A8_UNORM;
-    sc_info.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    sc_info.imageFormat = chosen_fmt;
+    sc_info.imageColorSpace = chosen_cs;
     sc_info.imageExtent = {impl_->swapchain_width, impl_->swapchain_height};
     sc_info.imageArrayLayers = 1;
     sc_info.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
@@ -598,8 +686,7 @@ bool EglRenderer::render_frame(const DmabufDesc& buf,
     present_info.pImageIndices = &img_idx;
 
     res = vkQueuePresentKHR(impl_->queue, &present_info);
-    static uint32_t s_vk_frames = 0;
-    if ((s_vk_frames++ % 60u) == 0u || (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR)) {
+    if ((impl_->vk_frames++ % 60u) == 0u || (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR)) {
         vk_log("vk present res=%d (%ux%u)", static_cast<int>(res), src->width, src->height);
 #ifdef __ANDROID__
         __android_log_print(ANDROID_LOG_INFO, "wayland_core", "vk present res=%d (%ux%u)",
@@ -771,8 +858,7 @@ bool EglRenderer::render_shm_frame(const uint8_t* data,
     present_info.pImageIndices = &img_idx;
     res = vkQueuePresentKHR(impl_->queue, &present_info);
 
-    static uint32_t s_shm_frames = 0;
-    if ((s_shm_frames++ % 60u) == 0u || (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR)) {
+    if ((impl_->shm_frames++ % 60u) == 0u || (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR)) {
         vk_log("shm present res=%d (%ux%u fmt=%u)", static_cast<int>(res), copy_w, copy_h, format);
     }
     return res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR;
@@ -821,3 +907,30 @@ void EglRenderer::purge_all_images() noexcept {
 }
 
 }  // namespace wc
+
+#else  // !WC_ENABLE_VULKAN
+
+namespace wc {
+struct EglRenderer::Impl {};
+EglRenderer::~EglRenderer() noexcept {
+    delete impl_;
+    impl_ = nullptr;
+}
+bool EglRenderer::init_display() noexcept { return false; }
+std::vector<FormatModifier> EglRenderer::query_dmabuf_formats() const noexcept { return {}; }
+wc_status_t EglRenderer::set_window(ANativeWindow* window, uint32_t, uint32_t) noexcept {
+    return window == nullptr ? WC_OK : WC_ERR_EGL;
+}
+bool EglRenderer::render_frame(const DmabufDesc&, int32_t, int32_t, int32_t, int32_t, bool,
+                               UniqueFd& out_release_fence) noexcept {
+    out_release_fence.reset();
+    return false;
+}
+bool EglRenderer::render_shm_frame(const uint8_t*, uint32_t, uint32_t, uint32_t, uint32_t) noexcept {
+    return false;
+}
+void EglRenderer::purge_buffer_uid(uint64_t) noexcept {}
+void EglRenderer::purge_all_images() noexcept {}
+}  // namespace wc
+
+#endif  // WC_ENABLE_VULKAN
