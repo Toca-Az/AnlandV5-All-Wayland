@@ -462,9 +462,13 @@ public class MainActivity extends Activity
     // both the native connection target and this window's dedup key.
     private String resolveSocketPath() {
         String sock = mSocketOverride;
-        if (sock == null || sock.trim().isEmpty())
+        if (sock == null || sock.trim().isEmpty()) {
+            if (this instanceof SecondaryActivity) {
+                return new java.io.File(getCacheDir(), "wayland-anland-1").getAbsolutePath();
+            }
             sock = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                     .getString(KEY_SOCKET_PATH, DEFAULT_SOCKET_PATH);
+        }
         if (sock == null || sock.trim().isEmpty())
             sock = DEFAULT_SOCKET_PATH;
         return sock.trim();

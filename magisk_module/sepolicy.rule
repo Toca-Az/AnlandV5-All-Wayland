@@ -16,6 +16,11 @@ allow untrusted_app_all droidspacesd unix_stream_socket { read write getattr }
 allow droidspacesd untrusted_app_all unix_stream_socket { connectto read write getattr }
 allow untrusted_app_all tmpfs file { read write map getattr }
 allow untrusted_app_all droidspacesd_tmpfs file { read write map getattr }
+allow droidspacesd tmpfs file { read write map getattr }
+allow droidspacesd untrusted_app_tmpfs file { read write map getattr }
+allow droidspacesd untrusted_app_34_tmpfs file { read write map getattr }
+allow droidspacesd ashmem_device chr_file { open read write ioctl map getattr }
+allow droidspacesd ashmem_libcutils_device chr_file { open read write ioctl map getattr }
 typeattribute droidspacesd mlstrustedsubject
 typeattribute droidspacesd_tmpfs mlstrustedobject
 typeattribute tmpfs mlstrustedobject

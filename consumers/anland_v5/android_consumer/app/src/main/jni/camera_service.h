@@ -131,4 +131,9 @@ void camera_service_destroy(void);
  */
 bool camera_service_is_ready(void);
 
+/* Configure an independent AF_UNIX SOCK_SEQPACKET listener path (e.g.
+ * <cacheDir>/anland-camera.sock) for direct All-Wayland container camera
+ * without display_daemon. Safe to call before or after camera_service_init(). */
+void camera_service_set_socket_path(const char *path);
+
 #endif /* CAMERA_SERVICE_H */

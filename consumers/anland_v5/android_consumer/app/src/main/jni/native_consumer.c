@@ -143,7 +143,13 @@ struct consumer_state {
      * helpers / the event thread's scheduling handler from arbitrary
      * threads. */
     pthread_mutex_t topapp_lock;
-    pid_t topapp_root_pid;
+    pthread_cond_t  topapp_cv;
+    pthread_t       topapp_thread;
+    bool            topapp_thread_running;
+    bool            topapp_thread_stop;
+    bool            topapp_cmd_pending;
+    pid_t           topapp_desired_pid;
+    pid_t           topapp_root_pid;
 
     /* Pointer-motion delta tracking (per-instance). */
     bool  motion_has_last;
@@ -168,6 +174,9 @@ struct consumer_state {
 
 static void topapp_handle_scheduling_event(struct consumer_state *s,
                                            const struct OutputEvent *event);
+static void wc_topapp_request_pid(struct consumer_state *s, pid_t client_pid);
+static void wc_topapp_worker_start(struct consumer_state *s);
+static void wc_topapp_worker_stop(struct consumer_state *s);
 
 static void call_display_error(JNIEnv *env, jobject activity, int error)
 {
@@ -249,6 +258,8 @@ static void wc_cb_client_connected(void *userdata, uint64_t session_id)
     int32_t client_pid = (s && s->wc_core) ? wc_get_client_pid(s->wc_core) : -1;
     LOGI("wayland_core: client connected (session=%llu, pid=%d)",
          (unsigned long long)session_id, client_pid);
+    if (s && client_pid > 0)
+        wc_topapp_request_pid(s, (pid_t)client_pid);
     if (!s || !s->clipboard_obj)
         return;
     JNIEnv *env = NULL;
@@ -278,6 +289,7 @@ static void wc_cb_client_disconnected(void *userdata, uint64_t session_id,
          (unsigned long long)session_id, (int)reason);
     if (!s)
         return;
+    wc_topapp_request_pid(s, 0);
     wc_cb_call_consumer_var(s, CONSUMER_VAR_CAPTURE_MOUSE, 0);
     if (!s->clipboard_obj)
         return;
@@ -1153,6 +1165,114 @@ static void topapp_restore_tree(struct consumer_state *s)
         LOGI("settopapp: tree root %d restored", (int)root);
 }
 
+static pid_t topapp_promote_direct_pid(struct consumer_state *s, pid_t client_pid)
+{
+    if (client_pid <= 0 || !safe_helper_path(s->topapp_run_path))
+        return -1;
+    char cmd[sizeof(s->topapp_run_path) + sizeof(s->topapp_run_stops) + 48];
+    if (s->topapp_run_stops[0] != '\0') {
+        snprintf(cmd, sizeof(cmd), "%s pid=%d stops=%s",
+                 s->topapp_run_path, (int)client_pid, s->topapp_run_stops);
+    } else {
+        snprintf(cmd, sizeof(cmd), "%s pid=%d",
+                 s->topapp_run_path, (int)client_pid);
+    }
+    pid_t root = run_su_capture_pid(cmd);
+    if (root > 0)
+        LOGI("settopapp: direct pid %d -> tree root %d promoted to top-app",
+             (int)client_pid, (int)root);
+    return root;
+}
+
+static void *wc_topapp_worker_func(void *arg)
+{
+    struct consumer_state *s = (struct consumer_state *)arg;
+    for (;;) {
+        pthread_mutex_lock(&s->topapp_lock);
+        while (!s->topapp_cmd_pending && !s->topapp_thread_stop) {
+            pthread_cond_wait(&s->topapp_cv, &s->topapp_lock);
+        }
+        bool should_stop = s->topapp_thread_stop;
+        pid_t desired = s->topapp_desired_pid;
+        s->topapp_cmd_pending = false;
+        pthread_mutex_unlock(&s->topapp_lock);
+
+        if (should_stop) {
+            topapp_restore_tree(s);
+            break;
+        }
+
+        /* Always restore any previously promoted session tree before switching. */
+        topapp_restore_tree(s);
+
+        if (desired > 0 && s->topapp_run_enable && s->topapp_run_path[0] != '\0') {
+            pid_t root = topapp_promote_direct_pid(s, desired);
+            if (root > 0) {
+                pthread_mutex_lock(&s->topapp_lock);
+                /* If stop/disconnect arrived concurrently, undo immediately. */
+                if (s->topapp_thread_stop || s->topapp_desired_pid <= 0) {
+                    s->topapp_root_pid = root;
+                    pthread_mutex_unlock(&s->topapp_lock);
+                    topapp_restore_tree(s);
+                } else {
+                    s->topapp_root_pid = root;
+                    pthread_mutex_unlock(&s->topapp_lock);
+                }
+            }
+        }
+    }
+    return NULL;
+}
+
+static void wc_topapp_request_pid(struct consumer_state *s, pid_t client_pid)
+{
+    if (!s)
+        return;
+    pthread_mutex_lock(&s->topapp_lock);
+    if (s->topapp_thread_running) {
+        s->topapp_desired_pid = client_pid;
+        s->topapp_cmd_pending = true;
+        pthread_cond_signal(&s->topapp_cv);
+    }
+    pthread_mutex_unlock(&s->topapp_lock);
+}
+
+static void wc_topapp_worker_start(struct consumer_state *s)
+{
+    pthread_mutex_lock(&s->topapp_lock);
+    if (s->topapp_thread_running) {
+        pthread_mutex_unlock(&s->topapp_lock);
+        return;
+    }
+    s->topapp_thread_stop = false;
+    s->topapp_cmd_pending = false;
+    s->topapp_desired_pid = 0;
+    if (pthread_create(&s->topapp_thread, NULL, wc_topapp_worker_func, s) == 0) {
+        s->topapp_thread_running = true;
+    }
+    pthread_mutex_unlock(&s->topapp_lock);
+}
+
+static void wc_topapp_worker_stop(struct consumer_state *s)
+{
+    pthread_mutex_lock(&s->topapp_lock);
+    if (!s->topapp_thread_running) {
+        pthread_mutex_unlock(&s->topapp_lock);
+        return;
+    }
+    s->topapp_thread_stop = true;
+    s->topapp_desired_pid = 0;
+    s->topapp_cmd_pending = true;
+    pthread_cond_signal(&s->topapp_cv);
+    pthread_mutex_unlock(&s->topapp_lock);
+
+    pthread_join(s->topapp_thread, NULL);
+
+    pthread_mutex_lock(&s->topapp_lock);
+    s->topapp_thread_running = false;
+    pthread_mutex_unlock(&s->topapp_lock);
+}
+
 static void topapp_handle_scheduling_event(struct consumer_state *s,
                                            const struct OutputEvent *event)
 {
@@ -1593,6 +1713,7 @@ Java_com_anland_consumer_Native_nativeCreate(JNIEnv *env, jclass clazz)
     pthread_mutex_init(&s->input_lock, NULL);
     pthread_mutex_init(&s->cfg_lock, NULL);
     pthread_mutex_init(&s->topapp_lock, NULL);
+    pthread_cond_init(&s->topapp_cv, NULL);
     s->cfg_topapp_mode = 1;
     s->cfg_hdr_sdr_white_nits = (int)ANLAND_HDR_SDR_WHITE_NITS;
     s->cfg_hdr_content_gain_percent = (int)ANLAND_HDR_CONTENT_GAIN_DEFAULT_PERCENT;
@@ -1630,10 +1751,12 @@ Java_com_anland_consumer_Native_nativeDestroy(JNIEnv *env, jclass clazz, jlong h
         s->ctx = NULL;
         pthread_mutex_unlock(&s->input_lock);
     } else {
+        wc_topapp_worker_stop(s);
         topapp_restore_tree(s);
     }
     cleanup_dmabufs(s);
     if (s->wc_core) {
+        wc_topapp_worker_stop(s);
         wc_set_native_window(s->wc_core, NULL, 0, 0, 0);
         wc_stop(s->wc_core);
         wc_destroy(s->wc_core);
@@ -1663,6 +1786,7 @@ Java_com_anland_consumer_Native_nativeDestroy(JNIEnv *env, jclass clazz, jlong h
             (*g_jvm)->DetachCurrentThread(g_jvm);
     }
     s->activity_obj = NULL;
+    pthread_cond_destroy(&s->topapp_cv);
     pthread_mutex_destroy(&s->topapp_lock);
     pthread_mutex_destroy(&s->cfg_lock);
     pthread_mutex_destroy(&s->input_lock);
@@ -1691,6 +1815,11 @@ Java_com_anland_consumer_Native_nativeSetFocused(
         ev.time_msec = wc_now_msec();
         ev.value = (focused == JNI_TRUE) ? 1 : 0;
         (void)wc_post_input(s->wc_core, &ev);
+        int32_t cpid = wc_get_client_pid(s->wc_core);
+        if (focused == JNI_TRUE && cpid > 0)
+            wc_topapp_request_pid(s, (pid_t)cpid);
+        else if (focused != JNI_TRUE)
+            wc_topapp_request_pid(s, 0);
     }
     pthread_mutex_unlock(&s->input_lock);
 }
@@ -1816,6 +1945,10 @@ Java_com_anland_consumer_Native_nativeStart(
 
     pthread_mutex_lock(&s->cfg_lock);
     bool hdr_enabled = s->cfg_hdr_enabled;
+    s->topapp_run_enable = s->cfg_topapp_enable;
+    memcpy(s->topapp_run_path, s->cfg_topapp_path, sizeof(s->topapp_run_path));
+    s->topapp_run_mode = s->cfg_topapp_mode == 2 ? 2 : 1;
+    memcpy(s->topapp_run_stops, s->cfg_topapp_stops, sizeof(s->topapp_run_stops));
     pthread_mutex_unlock(&s->cfg_lock);
 
     if (!api_loaded) {
@@ -1847,6 +1980,7 @@ Java_com_anland_consumer_Native_nativeStart(
     cleanup_dmabufs(s);
 
     if (s->wc_core) {
+        wc_topapp_worker_stop(s);
         wc_set_native_window(s->wc_core, NULL, 0, 0, 0);
         wc_stop(s->wc_core);
         wc_destroy(s->wc_core);
@@ -1905,11 +2039,13 @@ Java_com_anland_consumer_Native_nativeStart(
         cfg.userdata = s;
         LOGI("wayland_core: starting on %s (%ux%u @ %u mHz)",
              sock_path, cfg.width_px, cfg.height_px, hz);
+        wc_topapp_worker_start(s);
         s->wc_core = wc_create(&cfg);
         if (s->wc_core) {
             wc_start(s->wc_core);
             wc_set_native_window(s->wc_core, s->window, cfg.width_px, cfg.height_px, hz);
         } else {
+            wc_topapp_worker_stop(s);
             LOGE("wc_create failed for socket %s", sock_path);
         }
     }
@@ -1920,23 +2056,45 @@ Java_com_anland_consumer_Native_nativeStart(
         pthread_create(&s->render_thread, NULL, render_thread_func, s);
     }
 
-    /* Configure independent zero-polling audio socket alongside wayland-0 so
-     * the container's Legacy audio bridge connects directly without display_daemon. */
+    /* Configure independent zero-polling audio & camera sockets alongside wayland-*
+     * so the container's bridge connects directly without display_daemon.
+     * Default wayland-0 -> anland-audio.sock / anland-camera.sock;
+     * Secondary wayland-<id> -> anland-audio-<id>.sock / anland-camera-<id>.sock. */
     {
         char audio_sock[256];
+        char cam_sock[256];
         char wl_sock[256];
         wc_resolve_socket_path(s, wl_sock, sizeof(wl_sock));
         const char *slash = strrchr(wl_sock, '/');
-        if (slash && slash > wl_sock &&
-            (size_t)(slash - wl_sock) + sizeof("/anland-audio.sock") < sizeof(audio_sock)) {
-            size_t dir_len = (size_t)(slash - wl_sock);
-            memcpy(audio_sock, wl_sock, dir_len);
-            memcpy(audio_sock + dir_len, "/anland-audio.sock", sizeof("/anland-audio.sock"));
+        const char *base = slash ? (slash + 1) : wl_sock;
+        const char *suffix = NULL;
+        if (strncmp(base, "wayland-", 8) == 0 && strcmp(base, "wayland-0") != 0 &&
+            base[8] != '\0') {
+            suffix = base + 8;
+        }
+        if (slash && slash > wl_sock) {
+            int dir_len = (int)(slash - wl_sock);
+            if (suffix) {
+                snprintf(audio_sock, sizeof(audio_sock), "%.*s/anland-audio-%s.sock",
+                         dir_len, wl_sock, suffix);
+                snprintf(cam_sock, sizeof(cam_sock), "%.*s/anland-camera-%s.sock",
+                         dir_len, wl_sock, suffix);
+            } else {
+                snprintf(audio_sock, sizeof(audio_sock), "%.*s/anland-audio.sock",
+                         dir_len, wl_sock);
+                snprintf(cam_sock, sizeof(cam_sock), "%.*s/anland-camera.sock",
+                         dir_len, wl_sock);
+            }
         } else {
             snprintf(audio_sock, sizeof(audio_sock),
                      "/data/data/com.toca.anland.wayland/cache/anland-audio.sock");
+            snprintf(cam_sock, sizeof(cam_sock),
+                     "/data/data/com.toca.anland.wayland/cache/anland-camera.sock");
         }
         audio_set_socket_path(s->audio, audio_sock);
+        if (!suffix) {
+            camera_service_set_socket_path(cam_sock);
+        }
     }
     audio_start(s->audio);
 
@@ -1973,6 +2131,7 @@ Java_com_anland_consumer_Native_nativeStop(
         s->ctx = NULL;
         pthread_mutex_unlock(&s->input_lock);
     } else {
+        wc_topapp_worker_stop(s);
         topapp_restore_tree(s);
     }
 
@@ -1997,6 +2156,7 @@ Java_com_anland_consumer_Native_nativeStop(
     cleanup_dmabufs(s);
 
     if (s->wc_core) {
+        wc_topapp_worker_stop(s);
         wc_set_native_window(s->wc_core, NULL, 0, 0, 0);
         wc_stop(s->wc_core);
         wc_destroy(s->wc_core);

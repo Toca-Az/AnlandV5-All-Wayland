@@ -13,11 +13,14 @@
 #include <poll.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -47,6 +50,7 @@ struct camera_client {
     int   alloc_fds[1 + MAX_CAMERAS];   /* { ctrl_remote, stream_remote[0..N-1] } */
 
     bool recording[MAX_CAMERAS];   /* in camera cam's recording list */
+    bool standalone;               /* accepted directly on anland-camera.sock */
 
     int  busy;   /* threads currently referencing this client via a snapshot */
 };
@@ -104,9 +108,13 @@ static struct camera_hw {
 
     pthread_t      io_thread;
     int            wake_efd;
+    int            listen_fd;
     volatile bool  running;
     volatile bool  ready;
 } g_cam;
+
+static pthread_mutex_t s_cam_sock_lock = PTHREAD_MUTEX_INITIALIZER;
+static char s_cam_socket_path[256];
 
 static void cam_wake_io(void)
 {
@@ -687,6 +695,100 @@ static void stream_handle_msg(struct camera_client *c, int cam, const struct cam
  * and dispatches. Reading DONE here -- a different thread from the reader -- decrements
  * the shared slot's pending count so the reader can overwrite it once all readers finish.
  */
+static struct camera_client *camera_client_create_ex(void *owner, bool standalone);
+
+static int cam_open_listener(const char *path)
+{
+    if (!path || path[0] == '\0')
+        return -1;
+    int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return -1;
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof(addr.sun_path)) {
+        close(fd);
+        return -1;
+    }
+    strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
+    unlink(path);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        LOGE("bind camera socket %s failed: %s", path, strerror(errno));
+        close(fd);
+        return -1;
+    }
+    chmod(path, 0666);
+    if (listen(fd, 4) < 0) {
+        LOGE("listen camera socket %s failed: %s", path, strerror(errno));
+        unlink(path);
+        close(fd);
+        return -1;
+    }
+    LOGI("independent camera socket listening on %s", path);
+    return fd;
+}
+
+static void cam_accept_standalone_clients(int lfd)
+{
+    if (lfd < 0)
+        return;
+    for (;;) {
+        int peer = accept4(lfd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+        if (peer < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        struct camera_client *c = camera_client_create_ex(NULL, true);
+        if (!c) {
+            close(peer);
+            continue;
+        }
+        uint32_t ncam_u32 = (uint32_t)g_cam.num_cameras;
+        int n_send_fds = 1 + g_cam.num_cameras;
+        struct iovec iov = { .iov_base = &ncam_u32, .iov_len = sizeof(ncam_u32) };
+        union {
+            char buf[CMSG_SPACE(sizeof(int) * (1 + MAX_CAMERAS))];
+            struct cmsghdr align;
+        } cmsg;
+        memset(&cmsg, 0, sizeof(cmsg));
+        struct msghdr msg = {
+            .msg_iov = &iov,
+            .msg_iovlen = 1,
+            .msg_control = cmsg.buf,
+            .msg_controllen = CMSG_SPACE((size_t)n_send_fds * sizeof(int)),
+        };
+        struct cmsghdr *cm = CMSG_FIRSTHDR(&msg);
+        cm->cmsg_level = SOL_SOCKET;
+        cm->cmsg_type = SCM_RIGHTS;
+        cm->cmsg_len = CMSG_LEN((size_t)n_send_fds * sizeof(int));
+        memcpy(CMSG_DATA(cm), c->alloc_fds, (size_t)n_send_fds * sizeof(int));
+
+        ssize_t sent = sendmsg(peer, &msg, MSG_NOSIGNAL | MSG_DONTWAIT);
+        close(peer);
+
+        /* Close remote ends locally so container disconnect triggers immediate EOF/POLLHUP. */
+        if (c->ctrl_remote >= 0) {
+            close(c->ctrl_remote);
+            c->ctrl_remote = -1;
+        }
+        for (int i = 0; i < g_cam.num_cameras; i++) {
+            if (c->stream_remote[i] >= 0) {
+                close(c->stream_remote[i]);
+                c->stream_remote[i] = -1;
+            }
+        }
+
+        if (sent != (ssize_t)sizeof(ncam_u32)) {
+            LOGE("standalone camera handshake sendmsg failed: %s", strerror(errno));
+            camera_release_client(c->owner);
+        } else {
+            LOGI("standalone camera client accepted (%u cameras)", ncam_u32);
+        }
+    }
+}
+
 static void *io_thread_func(void *arg)
 {
     (void)arg;
@@ -697,7 +799,11 @@ static void *io_thread_func(void *arg)
         int n = 0;
         struct camera_client **snap = snapshot_clients(&n);
 
-        int nfds = 1 + n * (1 + ncam);
+        pthread_mutex_lock(&s_cam_sock_lock);
+        int lfd = g_cam.listen_fd;
+        pthread_mutex_unlock(&s_cam_sock_lock);
+
+        int nfds = 2 + n * (1 + ncam);
         struct pollfd *pfds = malloc((size_t)nfds * sizeof(*pfds));
         if (!pfds) {
             release_snapshot(snap, n);
@@ -710,8 +816,10 @@ static void *io_thread_func(void *arg)
         }
         pfds[0].fd = g_cam.wake_efd;
         pfds[0].events = POLLIN;
+        pfds[1].fd = lfd;
+        pfds[1].events = POLLIN;
         for (int i = 0; i < n; i++) {
-            int base = 1 + i * (1 + ncam);
+            int base = 2 + i * (1 + ncam);
             pfds[base].fd = snap[i]->ctrl_local;
             pfds[base].events = POLLIN;
             for (int cam = 0; cam < ncam; cam++) {
@@ -720,25 +828,44 @@ static void *io_thread_func(void *arg)
             }
         }
 
+        void *dead_owners[16];
+        int n_dead = 0;
+
         int r = poll(pfds, (nfds_t)nfds, -1);
         if (r > 0) {
             if (pfds[0].revents & POLLIN) {
                 uint64_t cnt = 0;
                 while (read(g_cam.wake_efd, &cnt, sizeof(cnt)) > 0) {}
             }
+            if (lfd >= 0 && (pfds[1].revents & POLLIN)) {
+                cam_accept_standalone_clients(lfd);
+            }
             TracyCZoneN(zDispatch, "cam io dispatch", 1);
             for (int i = 0; i < n; i++) {
                 struct camera_client *c = snap[i];
-                int base = 1 + i * (1 + ncam);
+                int base = 2 + i * (1 + ncam);
+                bool peer_dead = false;
                 if (pfds[base].revents & POLLIN) {
                     struct camera_ctrl_msg hdr;
-                    if (recv(c->ctrl_local, &hdr, sizeof(hdr), MSG_WAITALL) == (ssize_t)sizeof(hdr)) {
+                    ssize_t rn = recv(c->ctrl_local, &hdr, sizeof(hdr), MSG_WAITALL);
+                    if (rn == (ssize_t)sizeof(hdr)) {
                         uint8_t pl[256];
                         uint16_t len = hdr.len;
                         if (len > sizeof(pl)) len = sizeof(pl);
                         if (len == 0 || recv(c->ctrl_local, pl, len, MSG_WAITALL) == (ssize_t)len)
                             ctrl_handle_msg(c, &hdr, pl);
+                    } else if (c->standalone &&
+                               (rn == 0 || (rn < 0 && errno != EAGAIN &&
+                                            errno != EWOULDBLOCK && errno != EINTR))) {
+                        peer_dead = true;
                     }
+                } else if (c->standalone && (pfds[base].revents & (POLLHUP | POLLERR | POLLNVAL))) {
+                    peer_dead = true;
+                }
+                if (peer_dead) {
+                    if (n_dead < (int)(sizeof(dead_owners) / sizeof(dead_owners[0])))
+                        dead_owners[n_dead++] = c->owner;
+                    continue;
                 }
                 for (int cam = 0; cam < ncam; cam++) {
                     if (!(pfds[base + 1 + cam].revents & POLLIN))
@@ -752,6 +879,10 @@ static void *io_thread_func(void *arg)
         }
         free(pfds);
         release_snapshot(snap, n);
+        for (int k = 0; k < n_dead; k++) {
+            LOGI("standalone camera client %p disconnected", dead_owners[k]);
+            camera_release_client(dead_owners[k]);
+        }
     }
 
     LOGI("io thread stopped");
@@ -804,17 +935,18 @@ static void client_destroy_now(struct camera_client *c)
     free(c);
 }
 
-static struct camera_client *camera_client_create(void *owner)
+static struct camera_client *camera_client_create_ex(void *owner, bool standalone)
 {
     struct camera_client *c = calloc(1, sizeof(*c));
     if (!c) return NULL;
-    c->owner = owner;
+    c->owner = standalone ? (void *)c : owner;
+    c->standalone = standalone;
     c->ctrl_local = c->ctrl_remote = -1;
     for (int i = 0; i < MAX_CAMERAS; i++)
         c->stream_local[i] = c->stream_remote[i] = -1;
 
     int sv[2];
-    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) {
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) < 0) {
         LOGE("client: ctrl socketpair failed: %s", strerror(errno));
         free(c);
         return NULL;
@@ -824,7 +956,7 @@ static struct camera_client *camera_client_create(void *owner)
     c->alloc_fds[0] = c->ctrl_remote;
 
     for (int i = 0; i < g_cam.num_cameras; i++) {
-        if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) < 0) {
+        if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) < 0) {
             LOGE("client: stream socketpair[%d] failed: %s", i, strerror(errno));
             client_destroy_now(c);
             return NULL;
@@ -837,8 +969,14 @@ static struct camera_client *camera_client_create(void *owner)
     pthread_mutex_lock(&g_cam.clients_lock);
     registry_add_locked(c);
     pthread_mutex_unlock(&g_cam.clients_lock);
-    LOGI("camera client %p created (%d cameras)", owner, g_cam.num_cameras);
+    LOGI("camera client %p created (%d cameras, standalone=%d)",
+         c->owner, g_cam.num_cameras, standalone ? 1 : 0);
     return c;
+}
+
+static struct camera_client *camera_client_create(void *owner)
+{
+    return camera_client_create_ex(owner, false);
 }
 
 /* --- service_info callbacks (per instance via userdata = owner token) --- */
@@ -929,6 +1067,36 @@ Java_com_anland_consumer_CameraServices_nativeDestroyCameraService(
 
 bool camera_service_is_ready(void) { return g_cam.ready; }
 
+void camera_service_set_socket_path(const char *path)
+{
+    pthread_mutex_lock(&s_cam_sock_lock);
+    const char *new_path = path ? path : "";
+    if (strcmp(s_cam_socket_path, new_path) == 0) {
+        if (g_cam.ready && g_cam.listen_fd < 0 && s_cam_socket_path[0] != '\0') {
+            g_cam.listen_fd = cam_open_listener(s_cam_socket_path);
+            pthread_mutex_unlock(&s_cam_sock_lock);
+            cam_wake_io();
+            return;
+        }
+        pthread_mutex_unlock(&s_cam_sock_lock);
+        return;
+    }
+    if (g_cam.ready && g_cam.listen_fd >= 0) {
+        close(g_cam.listen_fd);
+        g_cam.listen_fd = -1;
+        if (s_cam_socket_path[0] != '\0')
+            unlink(s_cam_socket_path);
+    }
+    snprintf(s_cam_socket_path, sizeof(s_cam_socket_path), "%s", new_path);
+    if (g_cam.ready && s_cam_socket_path[0] != '\0') {
+        g_cam.listen_fd = cam_open_listener(s_cam_socket_path);
+        pthread_mutex_unlock(&s_cam_sock_lock);
+        cam_wake_io();
+        return;
+    }
+    pthread_mutex_unlock(&s_cam_sock_lock);
+}
+
 /* Discover cameras via the NDK manager and cache each one's max YUV_420_888 output
  * size. Returns the camera count (capped at MAX_CAMERAS). */
 static int discover_cameras(void)
@@ -993,6 +1161,7 @@ int camera_service_init(void)
         return 0;                    /* idempotent */
 
     memset(&g_cam, 0, sizeof(g_cam));
+    g_cam.listen_fd = -1;
     g_cam.wake_efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     pthread_mutex_init(&g_cam.clients_lock, NULL);
     pthread_cond_init(&g_cam.clients_cond, NULL);
@@ -1011,10 +1180,21 @@ int camera_service_init(void)
         if (cam_shm_create(i) < 0)
             LOGE("init: shared shm for cam %d failed", i);
 
+    pthread_mutex_lock(&s_cam_sock_lock);
+    if (s_cam_socket_path[0] != '\0')
+        g_cam.listen_fd = cam_open_listener(s_cam_socket_path);
+    pthread_mutex_unlock(&s_cam_sock_lock);
+
     g_cam.running = true;
     if (pthread_create(&g_cam.io_thread, NULL, io_thread_func, NULL) != 0) {
         LOGE("init: io thread create failed");
         g_cam.running = false;
+        pthread_mutex_lock(&s_cam_sock_lock);
+        if (g_cam.listen_fd >= 0) {
+            close(g_cam.listen_fd);
+            g_cam.listen_fd = -1;
+        }
+        pthread_mutex_unlock(&s_cam_sock_lock);
         if (g_cam.cam_mgr) { ACameraManager_delete(g_cam.cam_mgr); g_cam.cam_mgr = NULL; }
         return -1;
     }
@@ -1034,6 +1214,14 @@ void camera_service_destroy(void)
     g_cam.running = false;
     cam_wake_io();
     pthread_join(g_cam.io_thread, NULL);
+    pthread_mutex_lock(&s_cam_sock_lock);
+    if (g_cam.listen_fd >= 0) {
+        close(g_cam.listen_fd);
+        g_cam.listen_fd = -1;
+        if (s_cam_socket_path[0] != '\0')
+            unlink(s_cam_socket_path);
+    }
+    pthread_mutex_unlock(&s_cam_sock_lock);
     if (g_cam.wake_efd >= 0) {
         close(g_cam.wake_efd);
         g_cam.wake_efd = -1;
@@ -1067,4 +1255,5 @@ void camera_service_destroy(void)
     pthread_mutex_destroy(&g_cam.clients_lock);
 
     memset(&g_cam, 0, sizeof(g_cam));
+    g_cam.listen_fd = -1;
 }

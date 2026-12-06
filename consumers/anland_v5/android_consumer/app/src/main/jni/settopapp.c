@@ -251,7 +251,8 @@ static pid_t get_ppid(const char *proc_root, pid_t pid)
  * (":"-separated comm names). A custom list REPLACES the default; include
  * whatever you need from it explicitly. */
 static const char *const default_stop_names[] = {
-    "init", "systemd", "zygote", "zygote64", "app_process",
+    "init", "systemd", "droidspaces", "droidspacesd",
+    "zygote", "zygote64", "app_process",
     "magisk", "magiskd", "su", "daemonsu", "supersu",
     NULL
 };
@@ -819,7 +820,7 @@ int main(int argc, char **argv)
 {
     if (argc < 2) {
         LOGE("usage: %s <data_socket_inode> [stops=n1:n2:...] [noset]", argv[0]);
-        LOGE("       %s <data_socket_inode> [stops=...] (promote whole tree)", argv[0]);
+        LOGE("       %s pid=<host_pid> [stops=n1:n2:...] [noset]", argv[0]);
         LOGE("       %s <pid> restore", argv[0]);
         LOGE("       %s set <anchor_host_pid> <container_pid> opt=on|off [settree=...]", argv[0]);
         return 1;
@@ -861,13 +862,23 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    unsigned long long inode = strtoull(argv[1], NULL, 10);
-    if (inode == 0) {
-        LOGE("bad inode '%s'", argv[1]);
-        return 1;
+    pid_t root = 0;
+    if (strncmp(argv[1], "pid=", 4) == 0) {
+        pid_t direct_pid = (pid_t)atoi(argv[1] + 4);
+        if (direct_pid <= 0) {
+            LOGE("bad direct pid '%s'", argv[1]);
+            return 1;
+        }
+        root = find_tree_root("/proc", direct_pid);
+        LOGI("direct producer pid %d, tree root %d", (int)direct_pid, (int)root);
+    } else {
+        unsigned long long inode = strtoull(argv[1], NULL, 10);
+        if (inode == 0) {
+            LOGE("bad inode '%s'", argv[1]);
+            return 1;
+        }
+        root = resolve_producer_anchor(inode);
     }
-
-    pid_t root = resolve_producer_anchor(inode);
     if (!root)
         return 4;
 
