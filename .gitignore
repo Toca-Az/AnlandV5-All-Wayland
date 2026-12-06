@@ -71,4 +71,5 @@ magisk_module/libwayland_core.so
 
 # Local agent instructions & handoff notes
 AGENTS.md
+agent.md
 HANDOFF.md

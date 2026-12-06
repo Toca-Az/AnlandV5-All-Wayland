@@ -43,6 +43,17 @@ else()
     pkg_check_modules(PIPEWIRE REQUIRED IMPORTED_TARGET libpipewire-0.3)
     add_subdirectory(libdisplay_producer)
 
+    add_executable(anland_wayland_bridge
+        producers/wayland_bridge/anland_wayland_bridge.c
+        libdisplay_producer/anland_audio.c
+        libdisplay_producer/anland_camera.c
+    )
+    target_include_directories(anland_wayland_bridge PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/libdisplay_producer
+        ${CMAKE_CURRENT_SOURCE_DIR}/common
+    )
+    target_link_libraries(anland_wayland_bridge PRIVATE PkgConfig::PIPEWIRE pthread)
+
     add_library(display_consumer SHARED libdisplay_consumer/display_consumer.c)
     target_link_libraries(display_consumer socket_utils pthread)
 
