@@ -2,6 +2,7 @@
 #define NATIVE_AUDIO_H
 
 #include <stdint.h>
+#include "wayland_core.h"
 
 #define AUDIO_MSG_FORMAT    1
 #define AUDIO_MSG_PCM       2
@@ -54,7 +55,7 @@ typedef struct audio_bridge audio_bridge;
 audio_bridge *audio_create(void);
 void audio_destroy(audio_bridge *b);
 
-void audio_start(audio_bridge *b);
+void audio_start(audio_bridge *b, wc_core_t *core);
 void audio_stop(audio_bridge *b);
 
 /* Configure an independent AF_UNIX SOCK_SEQPACKET listener path (e.g.

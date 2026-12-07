@@ -228,6 +228,26 @@ static void wc_cb_client_connected(void *userdata, uint64_t session_id)
     wc_jni_detach(attached);
 }
 
+static void wc_cb_call_on_fallback(struct consumer_state *s)
+{
+    if (!s || !s->activity_obj)
+        return;
+    JNIEnv *env = NULL;
+    bool attached = false;
+    if (!wc_jni_attach(&env, &attached))
+        return;
+    jclass cls = (*env)->GetObjectClass(env, s->activity_obj);
+    if (cls) {
+        jmethodID mid = (*env)->GetMethodID(env, cls, "onFallback", "()V");
+        if (mid)
+            (*env)->CallVoidMethod(env, s->activity_obj, mid);
+        (*env)->DeleteLocalRef(env, cls);
+    }
+    if ((*env)->ExceptionCheck(env))
+        (*env)->ExceptionClear(env);
+    wc_jni_detach(attached);
+}
+
 static void wc_cb_client_disconnected(void *userdata, uint64_t session_id,
                                       wc_disconnect_reason_t reason)
 {
@@ -236,8 +256,13 @@ static void wc_cb_client_disconnected(void *userdata, uint64_t session_id,
          (unsigned long long)session_id, (int)reason);
     if (!s)
         return;
+    pthread_mutex_lock(&s->input_lock);
+    s->motion_has_last = false;
+    pthread_mutex_unlock(&s->input_lock);
+
     wc_topapp_request_pid(s, 0);
     wc_cb_call_consumer_var(s, CONSUMER_VAR_CAPTURE_MOUSE, 0);
+    wc_cb_call_on_fallback(s);
     if (!s->clipboard_obj)
         return;
     JNIEnv *env = NULL;
@@ -588,12 +613,16 @@ Java_com_anland_consumer_Native_nativeDestroy(JNIEnv *env, jclass clazz, jlong h
     wc_topapp_worker_stop(s);
     topapp_restore_tree(s);
     if (s->wc_core) {
+        camera_service_detach_core(s->wc_core);
         wc_set_surface_control(s->wc_core, NULL, NULL, 0, 0, 0, 0, 0, false);
         wc_stop(s->wc_core);
         wc_destroy(s->wc_core);
         s->wc_core = NULL;
         s->active_wc_socket[0] = '\0';
     }
+    pthread_mutex_lock(&s->input_lock);
+    s->motion_has_last = false;
+    pthread_mutex_unlock(&s->input_lock);
     wc_release_surface_control(s);
     if (s->window) {
         ANativeWindow_release(s->window);
@@ -645,7 +674,7 @@ Java_com_anland_consumer_Native_nativeSetFocused(
         memset(&ev, 0, sizeof(ev));
         ev.type = WC_INPUT_FOCUS;
         ev.time_msec = wc_now_msec();
-        ev.value = (focused == JNI_TRUE) ? 1 : 0;
+        ev.u.focus.focused = (focused == JNI_TRUE) ? 1 : 0;
         (void)wc_post_input(s->wc_core, &ev);
         int32_t cpid = wc_get_client_pid(s->wc_core);
         if (focused == JNI_TRUE && cpid > 0)
@@ -841,6 +870,8 @@ Java_com_anland_consumer_Native_nativeStart(
     }
 
     if (s->wc_core) {
+        audio_stop(s->audio);
+        camera_service_detach_core(s->wc_core);
         wc_topapp_worker_stop(s);
         wc_set_surface_control(s->wc_core, NULL, NULL, 0, 0, 0, 0, 0, false);
         wc_stop(s->wc_core);
@@ -984,9 +1015,10 @@ Java_com_anland_consumer_Native_nativeStart(
         audio_set_socket_path(s->audio, audio_sock);
         if (!suffix) {
             camera_service_set_socket_path(cam_sock);
+            camera_service_attach_core(s->wc_core);
         }
     }
-    audio_start(s->audio);
+    audio_start(s->audio, s->wc_core);
 
     pthread_mutex_unlock(&s->lock);
 }
@@ -1029,12 +1061,16 @@ Java_com_anland_consumer_Native_nativeStop(
     }
 
     if (s->wc_core) {
+        camera_service_detach_core(s->wc_core);
         wc_set_surface_control(s->wc_core, NULL, NULL, 0, 0, 0, 0, 0, false);
         wc_stop(s->wc_core);
         wc_destroy(s->wc_core);
         s->wc_core = NULL;
         s->active_wc_socket[0] = '\0';
     }
+    pthread_mutex_lock(&s->input_lock);
+    s->motion_has_last = false;
+    pthread_mutex_unlock(&s->input_lock);
     wc_release_surface_control(s);
     if (s->window) {
         ANativeWindow_release(s->window);
@@ -1090,9 +1126,9 @@ Java_com_anland_consumer_Native_nativeSendTouch(
         ev.type = WC_INPUT_TOUCH_UP;
     else
         ev.type = WC_INPUT_TOUCH_MOTION;
-    ev.code = pointer_id;
-    ev.x = x;
-    ev.y = y;
+    ev.u.touch.slot = pointer_id;
+    ev.u.touch.x = x;
+    ev.u.touch.y = y;
     wc_post_input_locked(s, &ev);
 }
 
@@ -1123,8 +1159,8 @@ Java_com_anland_consumer_Native_nativeSendKey(
     memset(&ev, 0, sizeof(ev));
     ev.type = WC_INPUT_KEY;
     ev.time_msec = wc_now_msec();
-    ev.code = keycode;
-    ev.value = (action == INPUT_ACTION_DOWN) ? 1 : 0;
+    ev.u.key.code = keycode;
+    ev.u.key.value = (action == INPUT_ACTION_DOWN) ? 1 : 0;
     wc_post_input_locked(s, &ev);
 }
 
@@ -1156,10 +1192,10 @@ Java_com_anland_consumer_Native_nativeSendMouseMotion(
     memset(&ev, 0, sizeof(ev));
     ev.type = WC_INPUT_POINTER_MOTION_ABS;
     ev.time_msec = wc_now_msec();
-    ev.x = x;
-    ev.y = y;
-    ev.dx_unaccel = dx;
-    ev.dy_unaccel = dy;
+    ev.u.motion.x = x;
+    ev.u.motion.y = y;
+    ev.u.motion.dx_unaccel = dx;
+    ev.u.motion.dy_unaccel = dy;
     (void)wc_post_input(s->wc_core, &ev);
     pthread_mutex_unlock(&s->input_lock);
 }
@@ -1176,8 +1212,8 @@ Java_com_anland_consumer_Native_nativeSendMouseButton(
     memset(&ev, 0, sizeof(ev));
     ev.type = WC_INPUT_POINTER_BUTTON;
     ev.time_msec = wc_now_msec();
-    ev.code = button;
-    ev.value = (pressed == JNI_TRUE) ? 1 : 0;
+    ev.u.button.code = button;
+    ev.u.button.value = (pressed == JNI_TRUE) ? 1 : 0;
     wc_post_input_locked(s, &ev);
 }
 
@@ -1193,9 +1229,9 @@ Java_com_anland_consumer_Native_nativeSendMouseScroll(
     memset(&ev, 0, sizeof(ev));
     ev.type = WC_INPUT_POINTER_AXIS;
     ev.time_msec = wc_now_msec();
-    ev.code = axis;
-    ev.axis_value = value;
-    ev.discrete = 0;
+    ev.u.axis.axis = axis;
+    ev.u.axis.value = value;
+    ev.u.axis.discrete = 0;
     wc_post_input_locked(s, &ev);
 }
 
@@ -1227,17 +1263,17 @@ Java_com_anland_consumer_Native_nativeSendTabletSample(
     memset(&wc_ev, 0, sizeof(wc_ev));
     wc_ev.type = WC_INPUT_TABLET_FRAME;
     wc_ev.time_msec = (time_msec > 0) ? (uint32_t)time_msec : wc_now_msec();
-    wc_ev.x = x;
-    wc_ev.y = y;
-    wc_ev.tablet.tool_id = (uint32_t)tool_id;
-    wc_ev.tablet.tool_type = (uint32_t)tool_type;
-    wc_ev.tablet.capabilities = (uint32_t)capabilities;
-    wc_ev.tablet.flags = frame_flags;
-    wc_ev.tablet.buttons = frame_buttons;
-    wc_ev.tablet.pressure = pressure;
-    wc_ev.tablet.tilt_x = tilt_x;
-    wc_ev.tablet.tilt_y = tilt_y;
-    wc_ev.tablet.distance = distance;
+    wc_ev.u.tablet.x = x;
+    wc_ev.u.tablet.y = y;
+    wc_ev.u.tablet.tool_id = (uint32_t)tool_id;
+    wc_ev.u.tablet.tool_type = (uint32_t)tool_type;
+    wc_ev.u.tablet.capabilities = (uint32_t)capabilities;
+    wc_ev.u.tablet.flags = frame_flags;
+    wc_ev.u.tablet.buttons = frame_buttons;
+    wc_ev.u.tablet.pressure = pressure;
+    wc_ev.u.tablet.tilt_x = tilt_x;
+    wc_ev.u.tablet.tilt_y = tilt_y;
+    wc_ev.u.tablet.distance = distance;
     wc_post_input_locked(s, &wc_ev);
 }
 
@@ -1254,7 +1290,8 @@ Java_com_anland_consumer_Native_nativeSendClipboard(
     if (len <= 0)
         return;
 
-    char *buf = malloc((size_t)len);
+    char stack_buf[4096];
+    char *buf = ((size_t)len <= sizeof(stack_buf)) ? stack_buf : malloc((size_t)len);
     if (!buf)
         return;
     (*env)->GetByteArrayRegion(env, data, 0, len, (jbyte *)buf);
@@ -1263,7 +1300,8 @@ Java_com_anland_consumer_Native_nativeSendClipboard(
     if (s->wc_core)
         (void)wc_post_clipboard_utf8(s->wc_core, buf, (size_t)len);
     pthread_mutex_unlock(&s->input_lock);
-    free(buf);
+    if (buf != stack_buf)
+        free(buf);
 }
 
 JNIEXPORT void JNICALL
@@ -1279,7 +1317,8 @@ Java_com_anland_consumer_Native_nativeSendTextInput(
     if (len <= 0)
         return;
 
-    char *buf = malloc((size_t)len);
+    char stack_buf[4096];
+    char *buf = ((size_t)len <= sizeof(stack_buf)) ? stack_buf : malloc((size_t)len);
     if (!buf)
         return;
     (*env)->GetByteArrayRegion(env, data, 0, len, (jbyte *)buf);
@@ -1288,7 +1327,8 @@ Java_com_anland_consumer_Native_nativeSendTextInput(
     if (s->wc_core)
         (void)wc_post_text_utf8(s->wc_core, buf, (size_t)len);
     pthread_mutex_unlock(&s->input_lock);
-    free(buf);
+    if (buf != stack_buf)
+        free(buf);
 }
 
 JNIEXPORT void JNICALL

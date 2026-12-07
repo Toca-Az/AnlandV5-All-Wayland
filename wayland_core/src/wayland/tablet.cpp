@@ -123,10 +123,10 @@ struct TabletManager::Impl {
         if (seats.empty()) {
             return;
         }
-        const uint32_t tool_type = (ev.tablet.tool_type == kTabletToolEraser)
+        const uint32_t tool_type = (ev.u.tablet.tool_type == kTabletToolEraser)
                                        ? kTabletToolEraser
                                        : kTabletToolPen;
-        const uint32_t flags = ev.tablet.flags;
+        const uint32_t flags = ev.u.tablet.flags;
         const bool canceled = (flags & kTabletFlagCanceled) != 0U;
         const bool want_prox = !canceled && ((flags & kTabletFlagProximity) != 0U) &&
                                focused_surface != nullptr;
@@ -154,12 +154,12 @@ struct TabletManager::Impl {
             in_proximity = true;
         }
 
-        const wl_fixed_t fx = wl_fixed_from_double(static_cast<double>(ev.x));
-        const wl_fixed_t fy = wl_fixed_from_double(static_cast<double>(ev.y));
-        const uint32_t pressure = clamp_norm_u16(ev.tablet.pressure);
-        const uint32_t distance = clamp_norm_u16(ev.tablet.distance);
-        const wl_fixed_t tx = wl_fixed_from_double(static_cast<double>(ev.tablet.tilt_x));
-        const wl_fixed_t ty = wl_fixed_from_double(static_cast<double>(ev.tablet.tilt_y));
+        const wl_fixed_t fx = wl_fixed_from_double(static_cast<double>(ev.u.tablet.x));
+        const wl_fixed_t fy = wl_fixed_from_double(static_cast<double>(ev.u.tablet.y));
+        const uint32_t pressure = clamp_norm_u16(ev.u.tablet.pressure);
+        const uint32_t distance = clamp_norm_u16(ev.u.tablet.distance);
+        const wl_fixed_t tx = wl_fixed_from_double(static_cast<double>(ev.u.tablet.tilt_x));
+        const wl_fixed_t ty = wl_fixed_from_double(static_cast<double>(ev.u.tablet.tilt_y));
 
         for (const auto& entry : seats) {
             wl_resource* tool = tool_for_type(entry, active_tool_type);
@@ -167,13 +167,13 @@ struct TabletManager::Impl {
                 continue;
             }
             zwp_tablet_tool_v2_send_motion(tool, fx, fy);
-            if ((ev.tablet.capabilities & kTabletCapPressure) != 0U) {
+            if ((ev.u.tablet.capabilities & kTabletCapPressure) != 0U) {
                 zwp_tablet_tool_v2_send_pressure(tool, want_tip ? pressure : 0U);
             }
-            if ((ev.tablet.capabilities & kTabletCapDistance) != 0U) {
+            if ((ev.u.tablet.capabilities & kTabletCapDistance) != 0U) {
                 zwp_tablet_tool_v2_send_distance(tool, want_tip ? 0U : distance);
             }
-            if ((ev.tablet.capabilities & kTabletCapTilt) != 0U) {
+            if ((ev.u.tablet.capabilities & kTabletCapTilt) != 0U) {
                 zwp_tablet_tool_v2_send_tilt(tool, tx, ty);
             }
         }
@@ -197,7 +197,7 @@ struct TabletManager::Impl {
             tip_down = false;
         }
 
-        send_button_diff(ev.tablet.buttons, ev.time_msec);
+        send_button_diff(ev.u.tablet.buttons, ev.time_msec);
 
         for (const auto& entry : seats) {
             wl_resource* tool = tool_for_type(entry, active_tool_type);

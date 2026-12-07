@@ -38,8 +38,16 @@ target_include_directories(anland_consumer PRIVATE
     ${ANLAND_ROOT}/wayland_core/include
 )
 
-target_compile_options(anland_consumer PRIVATE -O3 -flto)
-target_link_options(anland_consumer PRIVATE -flto -fuse-ld=lld)
+target_compile_options(anland_consumer PRIVATE -O3 -flto -Wall -Wextra -Werror -fvisibility=hidden)
+target_link_options(anland_consumer PRIVATE
+    -flto
+    -fuse-ld=lld
+    -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/anland_consumer.map
+    -Wl,--exclude-libs,ALL
+)
+set_target_properties(anland_consumer PROPERTIES
+    LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/anland_consumer.map"
+)
 
 target_link_libraries(anland_consumer
     android

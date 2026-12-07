@@ -337,6 +337,9 @@ public class MainActivity extends Activity
         lifecycleHandler.post(() -> {
             // The producer connection is gone: every consumer var regresses to 0.
             // The producer resends the current value once it reconnects.
+            releaseAllForwardedKeys();
+            releaseAllMouseButtons();
+            forwardedTouches.releaseAll();
             tabletInput.cancelAll(SystemClock.uptimeMillis());
             resetTabletIdentitySession();
             captureMouseForced = false;

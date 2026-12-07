@@ -4,6 +4,7 @@
 #include <jni.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include "wayland_core.h"
 
 #define MAX_CAMERAS 8
 
@@ -116,5 +117,9 @@ bool camera_service_is_ready(void);
  * <cacheDir>/anland-camera.sock) for direct All-Wayland container camera
  * without display_daemon. Safe to call before or after camera_service_init(). */
 void camera_service_set_socket_path(const char *path);
+
+/* Attach/detach camera socket watches to/from wayland_core's single epoll loop. */
+void camera_service_attach_core(wc_core_t *core);
+void camera_service_detach_core(wc_core_t *core);
 
 #endif /* CAMERA_SERVICE_H */

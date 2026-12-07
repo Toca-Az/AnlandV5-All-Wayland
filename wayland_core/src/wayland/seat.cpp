@@ -109,6 +109,7 @@ struct SeatManager::Impl {
     double pointer_y{0.0};
 
     std::array<uint8_t, 32> keys_down{};
+    std::vector<uint32_t> extended_keys_down{};
     uint32_t mods_depressed{0};
     uint32_t mods_locked{0};
 
@@ -123,13 +124,26 @@ struct SeatManager::Impl {
 
     [[nodiscard]] bool is_key_down(uint32_t code) const noexcept {
         if (code >= 256U) {
-            return false;
+            return std::find(extended_keys_down.begin(),
+                             extended_keys_down.end(), code) !=
+                   extended_keys_down.end();
         }
         return (keys_down[code >> 3U] & static_cast<uint8_t>(1U << (code & 7U))) != 0U;
     }
 
     void set_key_down(uint32_t code, bool pressed) noexcept {
         if (code >= 256U) {
+            if (pressed) {
+                if (std::find(extended_keys_down.begin(),
+                              extended_keys_down.end(), code) ==
+                    extended_keys_down.end()) {
+                    extended_keys_down.push_back(code);
+                }
+            } else {
+                auto it = std::remove(extended_keys_down.begin(),
+                                      extended_keys_down.end(), code);
+                extended_keys_down.erase(it, extended_keys_down.end());
+            }
             return;
         }
         const uint8_t mask = static_cast<uint8_t>(1U << (code & 7U));
@@ -262,6 +276,19 @@ struct SeatManager::Impl {
                 }
             }
         }
+        if (!extended_keys_down.empty()) {
+            for (uint32_t code : extended_keys_down) {
+                any_key_released = true;
+                if (keyboard_entered) {
+                    const uint32_t serial = next_serial();
+                    for (wl_resource* kbd : keyboards) {
+                        wl_keyboard_send_key(
+                            kbd, serial, 0U, code, WL_KEYBOARD_KEY_STATE_RELEASED);
+                    }
+                }
+            }
+            extended_keys_down.clear();
+        }
         if (any_key_released || mods_depressed != 0U) {
             mods_depressed = 0U;
             if (keyboard_entered) {
@@ -291,6 +318,8 @@ struct SeatManager::Impl {
                 }
             }
         }
+        tablet_fallback_tip_down = false;
+        tablet_fallback_buttons = 0U;
 
         if (!active_touches.empty()) {
             active_touches.clear();
@@ -320,11 +349,17 @@ struct SeatManager::Impl {
     }
 
     void handle_key(const wc_input_event_t& ev) noexcept {
-        if (ev.code < 0) {
+        const int32_t raw_code = (ev.type == WC_INPUT_GAMEPAD_BUTTON)
+                                     ? ev.u.gamepad.code
+                                     : ev.u.key.code;
+        const int32_t raw_val = (ev.type == WC_INPUT_GAMEPAD_BUTTON)
+                                    ? ev.u.gamepad.value
+                                    : ev.u.key.value;
+        if (raw_code < 0) {
             return;
         }
-        const uint32_t keycode = static_cast<uint32_t>(ev.code);
-        const bool pressed = (ev.value != 0);
+        const uint32_t keycode = static_cast<uint32_t>(raw_code);
+        const bool pressed = (raw_val != 0);
         ensure_keyboard_focus();
         set_key_down(keycode, pressed);
 
@@ -360,8 +395,8 @@ struct SeatManager::Impl {
     void handle_pointer_motion(const wc_input_event_t& ev, bool is_abs) noexcept {
         ensure_pointer_focus();
 
-        const double dx = static_cast<double>(ev.dx_unaccel);
-        const double dy = static_cast<double>(ev.dy_unaccel);
+        const double dx = static_cast<double>(ev.u.motion.dx_unaccel);
+        const double dy = static_cast<double>(ev.u.motion.dy_unaccel);
         if ((dx != 0.0 || dy != 0.0) && !rel_pointers.empty()) {
             const uint64_t utime = static_cast<uint64_t>(ev.time_msec) * 1000ULL;
             const uint32_t utime_hi = static_cast<uint32_t>(utime >> 32U);
@@ -376,8 +411,8 @@ struct SeatManager::Impl {
 
         if (locked_pointer == nullptr) {
             if (is_abs) {
-                pointer_x = static_cast<double>(ev.x);
-                pointer_y = static_cast<double>(ev.y);
+                pointer_x = static_cast<double>(ev.u.motion.x);
+                pointer_y = static_cast<double>(ev.u.motion.y);
             } else {
                 pointer_x += dx;
                 pointer_y += dy;
@@ -398,12 +433,12 @@ struct SeatManager::Impl {
     }
 
     void handle_pointer_button(const wc_input_event_t& ev) noexcept {
-        if (ev.code < 0) {
+        if (ev.u.button.code < 0) {
             return;
         }
         ensure_pointer_focus();
-        const uint32_t button = static_cast<uint32_t>(ev.code);
-        const bool pressed = (ev.value != 0);
+        const uint32_t button = static_cast<uint32_t>(ev.u.button.code);
+        const bool pressed = (ev.u.button.value != 0);
         if (pressed) {
             if (std::find(buttons_down.begin(), buttons_down.end(), button) == buttons_down.end()) {
                 buttons_down.push_back(button);
@@ -431,17 +466,17 @@ struct SeatManager::Impl {
         if (!pointer_entered) {
             return;
         }
-        const uint32_t axis = (ev.code == 1)
+        const uint32_t axis = (ev.u.axis.axis == 1)
                                   ? WL_POINTER_AXIS_HORIZONTAL_SCROLL
                                   : WL_POINTER_AXIS_VERTICAL_SCROLL;
-        const wl_fixed_t val = wl_fixed_from_double(static_cast<double>(ev.axis_value));
+        const wl_fixed_t val = wl_fixed_from_double(static_cast<double>(ev.u.axis.value));
         for (wl_resource* ptr : pointers) {
             const int ver = wl_resource_get_version(ptr);
             if (ver >= WL_POINTER_AXIS_SOURCE_SINCE_VERSION) {
                 wl_pointer_send_axis_source(ptr, WL_POINTER_AXIS_SOURCE_WHEEL);
             }
-            if (ev.discrete != 0 && ver >= WL_POINTER_AXIS_DISCRETE_SINCE_VERSION) {
-                wl_pointer_send_axis_discrete(ptr, axis, ev.discrete);
+            if (ev.u.axis.discrete != 0 && ver >= WL_POINTER_AXIS_DISCRETE_SINCE_VERSION) {
+                wl_pointer_send_axis_discrete(ptr, axis, ev.u.axis.discrete);
             }
             wl_pointer_send_axis(ptr, ev.time_msec, axis, val);
             if (ver >= WL_POINTER_FRAME_SINCE_VERSION) {
@@ -460,18 +495,18 @@ struct SeatManager::Impl {
         constexpr int32_t kLinuxBtnRight = 0x111;
         constexpr int32_t kLinuxBtnMiddle = 0x112;
 
-        const uint32_t flags = ev.tablet.flags;
+        const uint32_t flags = ev.u.tablet.flags;
         const bool canceled = (flags & kFlagCanceled) != 0U;
         const bool in_prox = !canceled && ((flags & kFlagProximity) != 0U);
         const bool want_tip = in_prox && ((flags & kFlagTipDown) != 0U);
-        const uint32_t want_btns = in_prox ? ev.tablet.buttons : 0U;
+        const uint32_t want_btns = in_prox ? ev.u.tablet.buttons : 0U;
 
         if (in_prox) {
             wc_input_event_t motion{};
             motion.type = WC_INPUT_POINTER_MOTION_ABS;
             motion.time_msec = ev.time_msec;
-            motion.x = ev.x;
-            motion.y = ev.y;
+            motion.u.motion.x = ev.u.tablet.x;
+            motion.u.motion.y = ev.u.tablet.y;
             handle_pointer_motion(motion, true);
         }
 
@@ -480,8 +515,8 @@ struct SeatManager::Impl {
             wc_input_event_t btn{};
             btn.type = WC_INPUT_POINTER_BUTTON;
             btn.time_msec = ev.time_msec;
-            btn.code = kLinuxBtnLeft;
-            btn.value = want_tip ? 1 : 0;
+            btn.u.button.code = kLinuxBtnLeft;
+            btn.u.button.value = want_tip ? 1 : 0;
             handle_pointer_button(btn);
         }
 
@@ -490,16 +525,16 @@ struct SeatManager::Impl {
             wc_input_event_t btn{};
             btn.type = WC_INPUT_POINTER_BUTTON;
             btn.time_msec = ev.time_msec;
-            btn.code = kLinuxBtnRight;
-            btn.value = (want_btns & kBtnPrimary) != 0U ? 1 : 0;
+            btn.u.button.code = kLinuxBtnRight;
+            btn.u.button.value = (want_btns & kBtnPrimary) != 0U ? 1 : 0;
             handle_pointer_button(btn);
         }
         if ((changed & kBtnSecondary) != 0U) {
             wc_input_event_t btn{};
             btn.type = WC_INPUT_POINTER_BUTTON;
             btn.time_msec = ev.time_msec;
-            btn.code = kLinuxBtnMiddle;
-            btn.value = (want_btns & kBtnSecondary) != 0U ? 1 : 0;
+            btn.u.button.code = kLinuxBtnMiddle;
+            btn.u.button.value = (want_btns & kBtnSecondary) != 0U ? 1 : 0;
             handle_pointer_button(btn);
         }
         tablet_fallback_buttons = want_btns;
@@ -511,32 +546,32 @@ struct SeatManager::Impl {
                 if (focused_surface == nullptr) {
                     return;
                 }
-                if (std::find(active_touches.begin(), active_touches.end(), ev.code) ==
+                if (std::find(active_touches.begin(), active_touches.end(), ev.u.touch.slot) ==
                     active_touches.end()) {
-                    active_touches.push_back(ev.code);
+                    active_touches.push_back(ev.u.touch.slot);
                 }
                 const uint32_t serial = next_serial();
-                const wl_fixed_t fx = wl_fixed_from_double(static_cast<double>(ev.x));
-                const wl_fixed_t fy = wl_fixed_from_double(static_cast<double>(ev.y));
+                const wl_fixed_t fx = wl_fixed_from_double(static_cast<double>(ev.u.touch.x));
+                const wl_fixed_t fy = wl_fixed_from_double(static_cast<double>(ev.u.touch.y));
                 for (wl_resource* t : touches) {
-                    wl_touch_send_down(t, serial, ev.time_msec, focused_surface, ev.code, fx, fy);
+                    wl_touch_send_down(t, serial, ev.time_msec, focused_surface, ev.u.touch.slot, fx, fy);
                 }
                 break;
             }
             case WC_INPUT_TOUCH_MOTION: {
-                const wl_fixed_t fx = wl_fixed_from_double(static_cast<double>(ev.x));
-                const wl_fixed_t fy = wl_fixed_from_double(static_cast<double>(ev.y));
+                const wl_fixed_t fx = wl_fixed_from_double(static_cast<double>(ev.u.touch.x));
+                const wl_fixed_t fy = wl_fixed_from_double(static_cast<double>(ev.u.touch.y));
                 for (wl_resource* t : touches) {
-                    wl_touch_send_motion(t, ev.time_msec, ev.code, fx, fy);
+                    wl_touch_send_motion(t, ev.time_msec, ev.u.touch.slot, fx, fy);
                 }
                 break;
             }
             case WC_INPUT_TOUCH_UP: {
-                auto it = std::remove(active_touches.begin(), active_touches.end(), ev.code);
+                auto it = std::remove(active_touches.begin(), active_touches.end(), ev.u.touch.slot);
                 active_touches.erase(it, active_touches.end());
                 const uint32_t serial = next_serial();
                 for (wl_resource* t : touches) {
-                    wl_touch_send_up(t, serial, ev.time_msec, ev.code);
+                    wl_touch_send_up(t, serial, ev.time_msec, ev.u.touch.slot);
                 }
                 break;
             }
@@ -959,6 +994,7 @@ void SeatManager::on_surface_destroyed(wl_resource* surface_res) noexcept {
     if (impl_ == nullptr || impl_->focused_surface != surface_res) {
         return;
     }
+    impl_->release_all_pressed_state();
     impl_->focused_surface = nullptr;
     impl_->keyboard_entered = false;
     impl_->pointer_entered = false;
@@ -970,6 +1006,7 @@ void SeatManager::handle_input(const wc_input_event_t& ev) noexcept {
     }
     switch (ev.type) {
         case WC_INPUT_KEY:
+        case WC_INPUT_GAMEPAD_BUTTON:
             impl_->handle_key(ev);
             break;
         case WC_INPUT_POINTER_MOTION:
@@ -992,7 +1029,7 @@ void SeatManager::handle_input(const wc_input_event_t& ev) noexcept {
             impl_->handle_touch(ev);
             break;
         case WC_INPUT_FOCUS: {
-            const bool focused = (ev.value != 0);
+            const bool focused = (ev.u.focus.focused != 0);
             if (focused == impl_->window_focused) {
                 break;
             }
@@ -1009,6 +1046,7 @@ void SeatManager::handle_input(const wc_input_event_t& ev) noexcept {
         case WC_INPUT_TABLET_FRAME:
             impl_->handle_tablet_pointer_fallback(ev);
             break;
+        case WC_INPUT_GAMEPAD_AXIS:
         default:
             break;
     }
@@ -1036,6 +1074,7 @@ void SeatManager::on_client_disconnected() noexcept {
     impl_->keyboard_entered = false;
     impl_->pointer_entered = false;
     impl_->keys_down.fill(0U);
+    impl_->extended_keys_down.clear();
     impl_->mods_depressed = 0U;
     impl_->mods_locked = 0U;
     impl_->buttons_down.clear();

@@ -269,11 +269,12 @@ int wc_abi_c_compile_check(void) {
     cfg.refresh_mhz = 120000U;
     wc_input_event_t ev = {0};
     ev.type = WC_INPUT_KEY;
-    ev.code = 30;
-    ev.value = 1;
+    ev.u.key.code = 30;
+    ev.u.key.value = 1;
     ASurfaceControl *sc = NULL;
     (void)sc;
     (void)&wc_set_surface_control;
+    (void)&wc_watch_fd;
     return (cfg.width_px == 1920U && ev.type == WC_INPUT_KEY) ? (int)WC_OK : (int)WC_ERR_STATE;
 }
 ]=])
@@ -430,10 +431,15 @@ if(WC_ALL_IMPL_EXIST AND WC_ALL_PROTOCOLS_READY)
             "${WC_GENERATED_PROTO_DIR}"
     )
     target_compile_options(wayland_core PRIVATE ${WC_CXX_FLAGS} -fvisibility=hidden)
+    target_link_options(wayland_core PRIVATE
+        -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/libwayland_core.map
+        -Wl,--exclude-libs,ALL
+    )
     target_link_libraries(wayland_core PRIVATE Wayland::Server ${WC_PLATFORM_LIBS})
     set_target_properties(wayland_core PROPERTIES
         OUTPUT_NAME "wayland_core"
         POSITION_INDEPENDENT_CODE ON
+        LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/libwayland_core.map"
     )
 else()
     # 增量开发阶段：对已存在的 .cpp 单独执行严格编译门禁检查

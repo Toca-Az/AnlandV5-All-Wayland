@@ -119,6 +119,21 @@ public:
         return true;
     }
 
+    [[nodiscard]] const T* front() const noexcept {
+        const size_t tail = tail_.load(std::memory_order_relaxed);
+        if (tail == head_.load(std::memory_order_acquire)) {
+            return nullptr;
+        }
+        return &buffer_[tail];
+    }
+
+    void pop_front() noexcept {
+        const size_t tail = tail_.load(std::memory_order_relaxed);
+        if (tail != head_.load(std::memory_order_acquire)) {
+            tail_.store((tail + 1U) & kMask, std::memory_order_release);
+        }
+    }
+
     [[nodiscard]] bool empty() const noexcept {
         return head_.load(std::memory_order_acquire) ==
                tail_.load(std::memory_order_acquire);

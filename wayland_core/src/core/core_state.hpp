@@ -127,7 +127,10 @@ enum class CoreCommandType : uint8_t {
     kAdoptClientFd = 3,
     kResetInput = 4,
     kStop = 5,
-    kSetSurfaceControl = 6
+    kSetSurfaceControl = 6,
+    kWatchFd = 7,
+    kUpdateWatchFd = 8,
+    kUnwatchFd = 9
 };
 
 /* 必须保持 TriviallyCopyable 以存入无锁 SpscRing */
@@ -142,6 +145,7 @@ struct CoreCommand {
     int client_fd{-1};
     ANativeWindow* window{nullptr};
     ASurfaceControl* surface_control{nullptr};
+    wc_fd_watch_t* fd_watch{nullptr};
     WindowSync* sync{nullptr};
 };
 static_assert(std::is_trivially_copyable_v<CoreCommand>,
@@ -405,7 +409,7 @@ struct wc_core {
     wl_event_loop* loop{nullptr};
     wl_global* output_global{nullptr};
     wl_global* subcompositor_global{nullptr};
-    wl_resource* output_resource{nullptr};
+    std::vector<wl_resource*> output_resources{};
 
     wl_client* active_client{nullptr};
     wl_listener client_created_listener{};
@@ -426,14 +430,18 @@ struct wc_core {
 
     wc::WakeupEventFd wakeup{};
     wl_event_source* wakeup_source{nullptr};
+    std::mutex input_push_mtx{};
     wc::SpscRing<wc_input_event_t, 1024> input_ring{};
+    std::mutex cmd_push_mtx{};
     wc::SpscRing<wc::CoreCommand, 64> cmd_ring{};
     std::mutex text_queue_mtx{};
     std::vector<wc::PendingTextPayload> text_queue{};
 
     std::thread loop_thread{};
+    std::thread::id loop_thread_id{};
     std::atomic<bool> running{false};
     std::atomic<bool> stop_requested{false};
+    std::vector<wc_fd_watch_t*> fd_watches{};
 
     wc::EglRenderer renderer{};
     wc::DmabufManager dmabuf_mgr{};

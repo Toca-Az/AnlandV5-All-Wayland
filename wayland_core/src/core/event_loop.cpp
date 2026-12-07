@@ -1,5 +1,6 @@
 #include "core_state.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
@@ -12,7 +13,99 @@
 #include <android/log.h>
 #endif
 
+struct wc_fd_watch {
+    wc_core* core{nullptr};
+    int fd{-1};
+    uint32_t mask{0};
+    wc_fd_callback_t cb{nullptr};
+    void* userdata{nullptr};
+    wl_event_source* source{nullptr};
+};
+
 namespace {
+
+uint32_t to_wl_mask(uint32_t mask) noexcept {
+    uint32_t wl_mask = 0U;
+    if ((mask & WC_EVENT_READABLE) != 0U) {
+        wl_mask |= WL_EVENT_READABLE;
+    }
+    if ((mask & WC_EVENT_WRITABLE) != 0U) {
+        wl_mask |= WL_EVENT_WRITABLE;
+    }
+    return wl_mask;
+}
+
+uint32_t from_wl_mask(uint32_t wl_mask) noexcept {
+    uint32_t mask = 0U;
+    if ((wl_mask & WL_EVENT_READABLE) != 0U) {
+        mask |= WC_EVENT_READABLE;
+    }
+    if ((wl_mask & WL_EVENT_WRITABLE) != 0U) {
+        mask |= WC_EVENT_WRITABLE;
+    }
+    if ((wl_mask & WL_EVENT_HANGUP) != 0U) {
+        mask |= WC_EVENT_HANGUP;
+    }
+    if ((wl_mask & WL_EVENT_ERROR) != 0U) {
+        mask |= WC_EVENT_ERROR;
+    }
+    return mask;
+}
+
+int on_fd_watch_event(int fd, uint32_t wl_mask, void* data) noexcept {
+    auto* watch = static_cast<wc_fd_watch*>(data);
+    if (watch != nullptr && watch->cb != nullptr) {
+        watch->cb(fd, from_wl_mask(wl_mask), watch->userdata);
+    }
+    return 0;
+}
+
+wc_status_t attach_fd_watch(wc_core* core, wc_fd_watch* watch) noexcept {
+    if (core == nullptr || core->loop == nullptr || watch == nullptr || watch->fd < 0) {
+        return WC_ERR_INVALID_ARG;
+    }
+    if (watch->source == nullptr) {
+        watch->source = wl_event_loop_add_fd(
+            core->loop, watch->fd, to_wl_mask(watch->mask),
+            on_fd_watch_event, watch);
+        if (watch->source == nullptr) {
+            return WC_ERR_IO;
+        }
+    }
+    if (std::find(core->fd_watches.begin(), core->fd_watches.end(), watch) ==
+        core->fd_watches.end()) {
+        core->fd_watches.push_back(watch);
+    }
+    return WC_OK;
+}
+
+wc_status_t update_fd_watch(wc_fd_watch* watch, uint32_t mask) noexcept {
+    if (watch == nullptr) {
+        return WC_ERR_INVALID_ARG;
+    }
+    watch->mask = mask;
+    if (watch->source != nullptr) {
+        if (wl_event_source_fd_update(watch->source, to_wl_mask(mask)) < 0) {
+            return WC_ERR_IO;
+        }
+    }
+    return WC_OK;
+}
+
+void detach_fd_watch(wc_core* core, wc_fd_watch* watch) noexcept {
+    if (watch == nullptr) {
+        return;
+    }
+    if (watch->source != nullptr) {
+        wl_event_source_remove(watch->source);
+        watch->source = nullptr;
+    }
+    if (core != nullptr) {
+        auto it = std::remove(core->fd_watches.begin(), core->fd_watches.end(), watch);
+        core->fd_watches.erase(it, core->fd_watches.end());
+    }
+    delete watch;
+}
 
 void set_cloexec_nonblock(int fd) noexcept {
     if (fd < 0) {
@@ -30,8 +123,10 @@ void set_cloexec_nonblock(int fd) noexcept {
 
 void on_output_resource_destroy(wl_resource* resource) noexcept {
     auto* core = static_cast<wc_core*>(wl_resource_get_user_data(resource));
-    if (core != nullptr && core->output_resource == resource) {
-        core->output_resource = nullptr;
+    if (core != nullptr) {
+        auto it = std::remove(core->output_resources.begin(),
+                              core->output_resources.end(), resource);
+        core->output_resources.erase(it, core->output_resources.end());
     }
 }
 
@@ -88,7 +183,7 @@ void bind_output(wl_client* client,
     }
     wl_resource_set_implementation(resource, &kOutputInterface, core,
                                    on_output_resource_destroy);
-    core->output_resource = resource;
+    core->output_resources.push_back(resource);
     send_output_state(core, resource);
 }
 
@@ -168,7 +263,7 @@ void on_client_destroy(wl_listener* listener, void* /*data*/) noexcept {
     core->active_client = nullptr;
     core->active_session_id = 0;
     core->active_client_pid.store(-1, std::memory_order_release);
-    core->output_resource = nullptr;
+    core->output_resources.clear();
 
     core->viewport_mgr.on_client_disconnected();
     core->text_input_mgr.on_client_disconnected();
@@ -271,8 +366,8 @@ void process_commands(wc_core* core) noexcept {
                 core->output_width = cmd.width;
                 core->output_height = cmd.height;
                 core->output_refresh_mhz = cmd.refresh_mhz;
-                if (core->output_resource != nullptr) {
-                    send_output_state(core, core->output_resource);
+                for (wl_resource* res : core->output_resources) {
+                    send_output_state(core, res);
                 }
                 core->renderer.notify_output_resize(
                     cmd.width, cmd.height, cmd.refresh_mhz);
@@ -292,27 +387,57 @@ void process_commands(wc_core* core) noexcept {
                 core->stop_requested.store(true, std::memory_order_release);
                 break;
             }
+            case wc::CoreCommandType::kWatchFd: {
+                wc_status_t st = attach_fd_watch(core, cmd.fd_watch);
+                if (cmd.sync != nullptr) {
+                    std::lock_guard<std::mutex> lock(cmd.sync->mtx);
+                    cmd.sync->status = st;
+                    cmd.sync->done = true;
+                    cmd.sync->cv.notify_one();
+                }
+                break;
+            }
+            case wc::CoreCommandType::kUpdateWatchFd: {
+                wc_status_t st = update_fd_watch(cmd.fd_watch, cmd.width);
+                if (cmd.sync != nullptr) {
+                    std::lock_guard<std::mutex> lock(cmd.sync->mtx);
+                    cmd.sync->status = st;
+                    cmd.sync->done = true;
+                    cmd.sync->cv.notify_one();
+                }
+                break;
+            }
+            case wc::CoreCommandType::kUnwatchFd: {
+                detach_fd_watch(core, cmd.fd_watch);
+                if (cmd.sync != nullptr) {
+                    std::lock_guard<std::mutex> lock(cmd.sync->mtx);
+                    cmd.sync->status = WC_OK;
+                    cmd.sync->done = true;
+                    cmd.sync->cv.notify_one();
+                }
+                break;
+            }
         }
     }
 }
 
 void process_inputs(wc_core* core) noexcept {
-    wc_input_event_t ev{};
-    while (core->input_ring.pop(ev)) {
-        if (ev.type == WC_INPUT_TABLET_FRAME) {
+    while (const wc_input_event_t* ev = core->input_ring.front()) {
+        if (ev->type == WC_INPUT_TABLET_FRAME) {
             if (core->tablet_mgr.has_bound_seat()) {
-                core->tablet_mgr.handle_tablet_frame(ev);
+                core->tablet_mgr.handle_tablet_frame(*ev);
             }
             /* Nested compositors (e.g. Niri/winit) may bind zwp_tablet_seat_v2
              * without routing tablet events to the desktop pointer; always mirror
              * hover/tip/buttons through wl_pointer so stylus works reliably. */
-            core->seat_mgr.handle_input(ev);
+            core->seat_mgr.handle_input(*ev);
         } else {
-            core->seat_mgr.handle_input(ev);
-            if (ev.type == WC_INPUT_FOCUS) {
-                core->text_input_mgr.set_window_focus(ev.value != 0);
+            core->seat_mgr.handle_input(*ev);
+            if (ev->type == WC_INPUT_FOCUS) {
+                core->text_input_mgr.set_window_focus(ev->u.focus.focused != 0);
             }
         }
+        core->input_ring.pop_front();
     }
 }
 
@@ -482,6 +607,7 @@ void setup_alloc_socket(wc_core* core) noexcept {
 }
 
 void event_loop_thread_main(wc_core* core) noexcept {
+    core->loop_thread_id = std::this_thread::get_id();
     while (!core->stop_requested.load(std::memory_order_acquire)) {
         wl_display_flush_clients(core->display);
         int rc = wl_event_loop_dispatch(core->loop, -1);
@@ -494,9 +620,31 @@ void event_loop_thread_main(wc_core* core) noexcept {
             break;
         }
     }
+
+    {
+        std::lock_guard<std::mutex> lock(core->cmd_push_mtx);
+        core->stop_requested.store(true, std::memory_order_release);
+        core->running.store(false, std::memory_order_release);
+    }
+
+    wc::CoreCommand leftover{};
+    while (core->cmd_ring.pop(leftover)) {
+        if (leftover.sync != nullptr) {
+            std::lock_guard<std::mutex> slock(leftover.sync->mtx);
+            leftover.sync->status = WC_ERR_STATE;
+            leftover.sync->done = true;
+            leftover.sync->cv.notify_one();
+        }
+    }
 }
 
 wc_status_t push_command(wc_core* core, const wc::CoreCommand& cmd) noexcept {
+    std::lock_guard<std::mutex> lock(core->cmd_push_mtx);
+    if (cmd.sync != nullptr &&
+        (core->stop_requested.load(std::memory_order_acquire) ||
+         !core->running.load(std::memory_order_acquire))) {
+        return WC_ERR_STATE;
+    }
     if (!core->cmd_ring.push(cmd)) {
         return WC_ERR_QUEUE_FULL;
     }
@@ -658,6 +806,16 @@ WC_EXPORT void wc_destroy(wc_core_t* core) {
         wl_event_source_remove(core->wakeup_source);
         core->wakeup_source = nullptr;
     }
+    for (wc_fd_watch* w : core->fd_watches) {
+        if (w != nullptr) {
+            if (w->source != nullptr) {
+                wl_event_source_remove(w->source);
+                w->source = nullptr;
+            }
+            delete w;
+        }
+    }
+    core->fd_watches.clear();
     if (core->display != nullptr) {
         wl_display_destroy_clients(core->display);
     }
@@ -709,15 +867,19 @@ WC_EXPORT void wc_stop(wc_core_t* core) {
     if (!core->running.load(std::memory_order_acquire)) {
         return;
     }
-    wc::CoreCommand cmd{};
-    cmd.type = wc::CoreCommandType::kStop;
-    (void)core->cmd_ring.push(cmd);
-    core->stop_requested.store(true, std::memory_order_release);
-    core->wakeup.notify();
+    {
+        std::lock_guard<std::mutex> lock(core->cmd_push_mtx);
+        wc::CoreCommand cmd{};
+        cmd.type = wc::CoreCommandType::kStop;
+        (void)core->cmd_ring.push(cmd);
+        core->stop_requested.store(true, std::memory_order_release);
+        core->wakeup.notify();
+    }
 
     if (core->loop_thread.joinable()) {
         core->loop_thread.join();
     }
+    core->loop_thread_id = std::thread::id{};
     core->running.store(false, std::memory_order_release);
 }
 
@@ -818,8 +980,11 @@ WC_EXPORT wc_status_t wc_post_input(wc_core_t* core, const wc_input_event_t* ev)
     if (core == nullptr || ev == nullptr) {
         return WC_ERR_INVALID_ARG;
     }
-    if (!core->input_ring.push(*ev)) {
-        return WC_ERR_QUEUE_FULL;
+    {
+        std::lock_guard<std::mutex> lock(core->input_push_mtx);
+        if (!core->input_ring.push(*ev)) {
+            return WC_ERR_QUEUE_FULL;
+        }
     }
     core->wakeup.notify();
     return WC_OK;
@@ -882,6 +1047,97 @@ WC_EXPORT int32_t wc_get_client_pid(const wc_core_t* core) {
         return -1;
     }
     return core->active_client_pid.load(std::memory_order_acquire);
+}
+
+WC_EXPORT wc_fd_watch_t* wc_watch_fd(wc_core_t* core,
+                                     int fd,
+                                     uint32_t mask,
+                                     wc_fd_callback_t cb,
+                                     void* userdata) {
+    if (core == nullptr || core->loop == nullptr || fd < 0 || cb == nullptr) {
+        return nullptr;
+    }
+    auto* watch = new (std::nothrow) wc_fd_watch();
+    if (watch == nullptr) {
+        return nullptr;
+    }
+    watch->core = core;
+    watch->fd = fd;
+    watch->mask = mask;
+    watch->cb = cb;
+    watch->userdata = userdata;
+
+    if (!core->running.load(std::memory_order_acquire) ||
+        std::this_thread::get_id() == core->loop_thread_id) {
+        if (attach_fd_watch(core, watch) != WC_OK) {
+            delete watch;
+            return nullptr;
+        }
+        return watch;
+    }
+
+    wc::WindowSync sync{};
+    wc::CoreCommand cmd{};
+    cmd.type = wc::CoreCommandType::kWatchFd;
+    cmd.fd_watch = watch;
+    cmd.sync = &sync;
+    if (push_command(core, cmd) != WC_OK) {
+        delete watch;
+        return nullptr;
+    }
+    std::unique_lock<std::mutex> lock(sync.mtx);
+    sync.cv.wait(lock, [&sync]() { return sync.done; });
+    if (sync.status != WC_OK) {
+        delete watch;
+        return nullptr;
+    }
+    return watch;
+}
+
+WC_EXPORT wc_status_t wc_update_watch_fd(wc_core_t* core,
+                                         wc_fd_watch_t* watch,
+                                         uint32_t mask) {
+    if (core == nullptr || watch == nullptr) {
+        return WC_ERR_INVALID_ARG;
+    }
+    if (!core->running.load(std::memory_order_acquire) ||
+        std::this_thread::get_id() == core->loop_thread_id) {
+        return update_fd_watch(watch, mask);
+    }
+    wc::WindowSync sync{};
+    wc::CoreCommand cmd{};
+    cmd.type = wc::CoreCommandType::kUpdateWatchFd;
+    cmd.fd_watch = watch;
+    cmd.width = mask;
+    cmd.sync = &sync;
+    wc_status_t st = push_command(core, cmd);
+    if (st != WC_OK) {
+        return st;
+    }
+    std::unique_lock<std::mutex> lock(sync.mtx);
+    sync.cv.wait(lock, [&sync]() { return sync.done; });
+    return sync.status;
+}
+
+WC_EXPORT void wc_unwatch_fd(wc_core_t* core, wc_fd_watch_t* watch) {
+    if (core == nullptr || watch == nullptr) {
+        return;
+    }
+    if (!core->running.load(std::memory_order_acquire) ||
+        std::this_thread::get_id() == core->loop_thread_id) {
+        detach_fd_watch(core, watch);
+        return;
+    }
+    wc::WindowSync sync{};
+    wc::CoreCommand cmd{};
+    cmd.type = wc::CoreCommandType::kUnwatchFd;
+    cmd.fd_watch = watch;
+    cmd.sync = &sync;
+    if (push_command(core, cmd) != WC_OK) {
+        return;
+    }
+    std::unique_lock<std::mutex> lock(sync.mtx);
+    sync.cv.wait(lock, [&sync]() { return sync.done; });
 }
 
 }  // extern "C"

@@ -42,32 +42,73 @@ typedef enum wc_input_type {
     WC_INPUT_TOUCH_FRAME = 9,
     WC_INPUT_TOUCH_CANCEL = 10,
     WC_INPUT_TABLET_FRAME = 11,
-    WC_INPUT_FOCUS = 12
+    WC_INPUT_FOCUS = 12,
+    WC_INPUT_GAMEPAD_BUTTON = 13,
+    WC_INPUT_GAMEPAD_AXIS = 14
 } wc_input_type_t;
 
 typedef struct wc_input_event {
     wc_input_type_t type;
     uint32_t time_msec;
-    int32_t code;
-    int32_t value;
-    float x;
-    float y;
-    float dx_unaccel;
-    float dy_unaccel;
-    float axis_value;
-    int32_t discrete;
-    struct {
-        uint32_t tool_id;
-        uint32_t tool_type;
-        uint32_t capabilities;
-        uint32_t flags;
-        uint32_t buttons;
-        float pressure;
-        float tilt_x;
-        float tilt_y;
-        float distance;
-    } tablet;
+    union {
+        struct {
+            int32_t code;
+            int32_t value;
+        } key;
+        struct {
+            float x;
+            float y;
+            float dx_unaccel;
+            float dy_unaccel;
+        } motion;
+        struct {
+            int32_t code;
+            int32_t value;
+        } button;
+        struct {
+            int32_t axis;
+            int32_t discrete;
+            float value;
+        } axis;
+        struct {
+            int32_t slot;
+            float x;
+            float y;
+        } touch;
+        struct {
+            float x;
+            float y;
+            uint32_t tool_id;
+            uint32_t tool_type;
+            uint32_t capabilities;
+            uint32_t flags;
+            uint32_t buttons;
+            float pressure;
+            float tilt_x;
+            float tilt_y;
+            float distance;
+        } tablet;
+        struct {
+            uint32_t pad_id;
+            int32_t code;
+            int32_t value;
+            float axis_value;
+        } gamepad;
+        struct {
+            int32_t focused;
+        } focus;
+    } u;
 } wc_input_event_t;
+
+typedef enum wc_event_mask {
+    WC_EVENT_READABLE = 1 << 0,
+    WC_EVENT_WRITABLE = 1 << 1,
+    WC_EVENT_HANGUP   = 1 << 2,
+    WC_EVENT_ERROR    = 1 << 3
+} wc_event_mask_t;
+
+typedef void (*wc_fd_callback_t)(int fd, uint32_t mask, void *userdata);
+typedef struct wc_fd_watch wc_fd_watch_t;
 
 typedef struct wc_callbacks {
     void (*on_client_connected)(void *userdata, uint64_t session_id);
@@ -117,6 +158,11 @@ wc_status_t wc_post_text_utf8(wc_core_t *core, const char *utf8, size_t len);
 wc_status_t wc_post_clipboard_utf8(wc_core_t *core, const char *utf8, size_t len);
 wc_status_t wc_reset_input_state(wc_core_t *core);
 int32_t wc_get_client_pid(const wc_core_t *core);
+
+wc_fd_watch_t *wc_watch_fd(wc_core_t *core, int fd, uint32_t mask,
+                           wc_fd_callback_t cb, void *userdata);
+wc_status_t wc_update_watch_fd(wc_core_t *core, wc_fd_watch_t *watch, uint32_t mask);
+void wc_unwatch_fd(wc_core_t *core, wc_fd_watch_t *watch);
 
 #ifdef __cplusplus
 }
