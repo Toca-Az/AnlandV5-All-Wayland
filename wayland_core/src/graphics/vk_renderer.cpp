@@ -779,6 +779,12 @@ struct EglRenderer::Impl {
         }
 
         VkSwapchainKHR old_sc = swapchain;
+        if (old_sc != VK_NULL_HANDLE) {
+            if (fence != VK_NULL_HANDLE) {
+                vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
+            }
+            vkDeviceWaitIdle(device);
+        }
         VkSwapchainCreateInfoKHR sc_info{};
         sc_info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
         sc_info.surface = surface;
@@ -807,7 +813,6 @@ struct EglRenderer::Impl {
         }
 
         if (old_sc != VK_NULL_HANDLE) {
-            vkDeviceWaitIdle(device);
             vkDestroySwapchainKHR(device, old_sc, nullptr);
         }
         swapchain = new_sc;
@@ -1874,14 +1879,9 @@ void EglRenderer::notify_output_resize(uint32_t width,
     if (impl_ == nullptr || width == 0u || height == 0u) {
         return;
     }
-    const bool tracked_native_size =
-        (impl_->dst_width == impl_->desired_width &&
-         impl_->dst_height == impl_->desired_height) ||
-        impl_->dst_width == 0U || impl_->dst_height == 0U;
-
     impl_->desired_width = width;
     impl_->desired_height = height;
-    if (tracked_native_size) {
+    if (impl_->dst_width == 0U || impl_->dst_height == 0U) {
         impl_->dst_width = width;
         impl_->dst_height = height;
     }
@@ -1895,6 +1895,18 @@ void EglRenderer::notify_output_resize(uint32_t width,
         (impl_->swapchain_width != width || impl_->swapchain_height != height)) {
         impl_->swapchain_dirty = true;
     }
+}
+
+void EglRenderer::set_output_viewport(uint32_t dst_width,
+                                      uint32_t dst_height) noexcept {
+    if (impl_ == nullptr || dst_width == 0U || dst_height == 0U) {
+        return;
+    }
+    impl_->dst_width = dst_width;
+    impl_->dst_height = dst_height;
+#ifdef __ANDROID__
+    impl_->sc_geo_valid = false;
+#endif
 }
 
 void EglRenderer::register_dmabuf_uid(uint64_t uid, int dmabuf_fd) noexcept {
@@ -2703,6 +2715,7 @@ wc_status_t EglRenderer::set_surface_control(ASurfaceControl* sc, ANativeWindow*
     return (sc == nullptr && window == nullptr) ? WC_OK : WC_ERR_EGL;
 }
 void EglRenderer::notify_output_resize(uint32_t, uint32_t, uint32_t) noexcept {}
+void EglRenderer::set_output_viewport(uint32_t, uint32_t) noexcept {}
 void EglRenderer::register_dmabuf_uid(uint64_t, int) noexcept {}
 bool EglRenderer::try_direct_scanout(PendingCommit&) noexcept { return false; }
 void EglRenderer::drain_scanout_releases(ExplicitSyncManager*) noexcept {}

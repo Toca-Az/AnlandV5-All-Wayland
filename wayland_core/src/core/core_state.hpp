@@ -131,7 +131,9 @@ enum class CoreCommandType : uint8_t {
     kWatchFd = 7,
     kUpdateWatchFd = 8,
     kUnwatchFd = 9,
-    kDisconnectClient = 10
+    kDisconnectClient = 10,
+    kSetOutputViewport = 11,
+    kSetOutputScale = 12
 };
 
 /* 必须保持 TriviallyCopyable 以存入无锁 SpscRing */
@@ -187,6 +189,7 @@ public:
     void notify_output_resize(uint32_t width,
                               uint32_t height,
                               uint32_t refresh_mhz = 0) noexcept;
+    void set_output_viewport(uint32_t dst_width, uint32_t dst_height) noexcept;
     void register_dmabuf_uid(uint64_t uid, int dmabuf_fd) noexcept;
     [[nodiscard]] bool try_direct_scanout(PendingCommit& commit) noexcept;
     void drain_scanout_releases(class ExplicitSyncManager* sync_mgr) noexcept;
@@ -373,6 +376,7 @@ public:
     ViewportManager& operator=(const ViewportManager&) = delete;
 
     [[nodiscard]] bool init(wl_display* display, wc_core* core) noexcept;
+    void set_preferred_scale(uint32_t scale_120) noexcept;
     void on_client_disconnected() noexcept;
 
 private:
@@ -425,6 +429,7 @@ struct wc_core {
     uint32_t output_width{0};
     uint32_t output_height{0};
     uint32_t output_refresh_mhz{0};
+    uint32_t output_scale_120{120U};
 
     std::string socket_path{};
     std::string alloc_socket_path{};

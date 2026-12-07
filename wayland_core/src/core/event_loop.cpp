@@ -159,7 +159,9 @@ void send_output_state(wc_core* core, wl_resource* resource) noexcept {
         static_cast<int32_t>(core->output_height),
         static_cast<int32_t>(core->output_refresh_mhz));
     if (wl_resource_get_version(resource) >= WL_OUTPUT_SCALE_SINCE_VERSION) {
-        wl_output_send_scale(resource, 1);
+        const uint32_t s120 = core->output_scale_120 > 0U ? core->output_scale_120 : 120U;
+        const int32_t int_scale = static_cast<int32_t>((s120 + 60U) / 120U);
+        wl_output_send_scale(resource, int_scale > 0 ? int_scale : 1);
     }
     if (wl_resource_get_version(resource) >= WL_OUTPUT_DONE_SINCE_VERSION) {
         wl_output_send_done(resource);
@@ -379,6 +381,18 @@ void process_commands(wc_core* core) noexcept {
                 core->renderer.notify_output_resize(
                     cmd.width, cmd.height, cmd.refresh_mhz);
                 core->xdg_mgr.request_resize(cmd.width, cmd.height);
+                break;
+            }
+            case wc::CoreCommandType::kSetOutputViewport: {
+                core->renderer.set_output_viewport(cmd.dst_width, cmd.dst_height);
+                break;
+            }
+            case wc::CoreCommandType::kSetOutputScale: {
+                core->output_scale_120 = cmd.width;
+                core->viewport_mgr.set_preferred_scale(cmd.width);
+                for (wl_resource* res : core->output_resources) {
+                    send_output_state(core, res);
+                }
                 break;
             }
             case wc::CoreCommandType::kAdoptClientFd: {
@@ -976,6 +990,34 @@ WC_EXPORT wc_status_t wc_resize_output(wc_core_t* core,
     cmd.width = width;
     cmd.height = height;
     cmd.refresh_mhz = refresh_mhz;
+    return push_command(core, cmd);
+}
+
+WC_EXPORT wc_status_t wc_set_output_viewport(wc_core_t* core,
+                                             uint32_t dst_width,
+                                             uint32_t dst_height) {
+    if (core == nullptr || dst_width == 0U || dst_height == 0U) {
+        return WC_ERR_INVALID_ARG;
+    }
+    wc::CoreCommand cmd{};
+    cmd.type = wc::CoreCommandType::kSetOutputViewport;
+    cmd.dst_width = dst_width;
+    cmd.dst_height = dst_height;
+    return push_command(core, cmd);
+}
+
+WC_EXPORT wc_status_t wc_set_output_scale(wc_core_t* core, uint32_t scale_120) {
+    if (core == nullptr || scale_120 == 0U) {
+        return WC_ERR_INVALID_ARG;
+    }
+    if (scale_120 < 60U) {
+        scale_120 = 60U;
+    } else if (scale_120 > 480U) {
+        scale_120 = 480U;
+    }
+    wc::CoreCommand cmd{};
+    cmd.type = wc::CoreCommandType::kSetOutputScale;
+    cmd.width = scale_120;
     return push_command(core, cmd);
 }
 

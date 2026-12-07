@@ -174,6 +174,26 @@ bool ViewportManager::init(wl_display* display, wc_core* core) noexcept {
     return true;
 }
 
+void ViewportManager::set_preferred_scale(uint32_t scale_120) noexcept {
+    if (impl_ == nullptr) {
+        return;
+    }
+    if (scale_120 < 60U) {
+        scale_120 = 60U;
+    } else if (scale_120 > 480U) {
+        scale_120 = 480U;
+    }
+    if (impl_->preferred_scale_120 == scale_120) {
+        return;
+    }
+    impl_->preferred_scale_120 = scale_120;
+    for (wl_resource* fs : impl_->frac_scales) {
+        if (fs != nullptr) {
+            wp_fractional_scale_v1_send_preferred_scale(fs, scale_120);
+        }
+    }
+}
+
 void ViewportManager::on_client_disconnected() noexcept {
     if (impl_ != nullptr) {
         impl_->frac_scales.clear();

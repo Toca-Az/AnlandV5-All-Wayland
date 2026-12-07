@@ -151,6 +151,9 @@ wc_status_t wc_set_surface_control(wc_core_t *core,
                                    bool hdr_enabled);
 wc_status_t wc_resize_output(wc_core_t *core, uint32_t width, uint32_t height,
                              uint32_t refresh_mhz);
+wc_status_t wc_set_output_viewport(wc_core_t *core, uint32_t dst_width,
+                                   uint32_t dst_height);
+wc_status_t wc_set_output_scale(wc_core_t *core, uint32_t scale_120);
 wc_status_t wc_adopt_client_fd(wc_core_t *core, int client_fd);
 
 wc_status_t wc_post_input(wc_core_t *core, const wc_input_event_t *ev);
