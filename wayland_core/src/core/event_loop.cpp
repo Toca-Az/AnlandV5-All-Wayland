@@ -178,6 +178,7 @@ void on_client_destroy(wl_listener* listener, void* /*data*/) noexcept {
     core->sync_mgr.on_client_disconnected();
     core->xdg_mgr.on_client_disconnected();
     core->dmabuf_mgr.on_client_disconnected();
+    core->renderer.on_client_disconnected();
     core->renderer.purge_all_images();
 
     if (core->config.callbacks.on_client_disconnected != nullptr) {
@@ -252,6 +253,20 @@ void process_commands(wc_core* core) noexcept {
                 }
                 break;
             }
+            case wc::CoreCommandType::kSetSurfaceControl: {
+                wc_status_t st = core->renderer.set_surface_control(
+                    cmd.surface_control, cmd.window,
+                    cmd.width, cmd.height,
+                    cmd.dst_width, cmd.dst_height,
+                    cmd.refresh_mhz, cmd.hdr_enabled);
+                if (cmd.sync != nullptr) {
+                    std::lock_guard<std::mutex> lock(cmd.sync->mtx);
+                    cmd.sync->status = st;
+                    cmd.sync->done = true;
+                    cmd.sync->cv.notify_one();
+                }
+                break;
+            }
             case wc::CoreCommandType::kResizeOutput: {
                 core->output_width = cmd.width;
                 core->output_height = cmd.height;
@@ -259,7 +274,8 @@ void process_commands(wc_core* core) noexcept {
                 if (core->output_resource != nullptr) {
                     send_output_state(core, core->output_resource);
                 }
-                core->renderer.notify_output_resize(cmd.width, cmd.height);
+                core->renderer.notify_output_resize(
+                    cmd.width, cmd.height, cmd.refresh_mhz);
                 core->xdg_mgr.request_resize(cmd.width, cmd.height);
                 break;
             }
@@ -324,6 +340,7 @@ int on_wakeup_event(int /*fd*/, uint32_t /*mask*/, void* data) noexcept {
         return 0;
     }
     (void)core->wakeup.drain();
+    core->renderer.drain_scanout_releases(&core->sync_mgr);
     process_commands(core);
     process_inputs(core);
     process_text_payloads(core);
@@ -573,6 +590,10 @@ WC_EXPORT wc_core_t* wc_create(const wc_config_t* cfg) {
     }
 
     (void)core->renderer.init_display();
+    core->renderer.bind_wakeup(&core->wakeup);
+    core->renderer.configure_target(
+        core->output_width, core->output_height,
+        core->output_refresh_mhz, cfg->hdr_enabled);
     auto formats = core->renderer.query_dmabuf_formats();
 
     if (core->renderer.is_ready() && !formats.empty()) {
@@ -718,6 +739,45 @@ WC_EXPORT wc_status_t wc_set_native_window(wc_core_t* core,
     cmd.width = width;
     cmd.height = height;
     cmd.refresh_mhz = refresh_mhz;
+    cmd.sync = &sync;
+
+    wc_status_t st = push_command(core, cmd);
+    if (st != WC_OK) {
+        return st;
+    }
+    std::unique_lock<std::mutex> lock(sync.mtx);
+    sync.cv.wait(lock, [&sync]() { return sync.done; });
+    return sync.status;
+}
+
+WC_EXPORT wc_status_t wc_set_surface_control(wc_core_t* core,
+                                   ASurfaceControl* surface_control,
+                                   ANativeWindow* window,
+                                   uint32_t width,
+                                   uint32_t height,
+                                   uint32_t dst_width,
+                                   uint32_t dst_height,
+                                   uint32_t refresh_mhz,
+                                   bool hdr_enabled) {
+    if (core == nullptr) {
+        return WC_ERR_INVALID_ARG;
+    }
+    if (!core->running.load(std::memory_order_acquire)) {
+        return core->renderer.set_surface_control(
+            surface_control, window, width, height,
+            dst_width, dst_height, refresh_mhz, hdr_enabled);
+    }
+    wc::WindowSync sync{};
+    wc::CoreCommand cmd{};
+    cmd.type = wc::CoreCommandType::kSetSurfaceControl;
+    cmd.surface_control = surface_control;
+    cmd.window = window;
+    cmd.width = width;
+    cmd.height = height;
+    cmd.dst_width = dst_width;
+    cmd.dst_height = dst_height;
+    cmd.refresh_mhz = refresh_mhz;
+    cmd.hdr_enabled = hdr_enabled;
     cmd.sync = &sync;
 
     wc_status_t st = push_command(core, cmd);

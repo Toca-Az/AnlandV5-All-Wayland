@@ -126,17 +126,22 @@ enum class CoreCommandType : uint8_t {
     kResizeOutput = 2,
     kAdoptClientFd = 3,
     kResetInput = 4,
-    kStop = 5
+    kStop = 5,
+    kSetSurfaceControl = 6
 };
 
 /* 必须保持 TriviallyCopyable 以存入无锁 SpscRing */
 struct CoreCommand {
     CoreCommandType type{CoreCommandType::kStop};
+    bool hdr_enabled{false};
     uint32_t width{0};
     uint32_t height{0};
+    uint32_t dst_width{0};
+    uint32_t dst_height{0};
     uint32_t refresh_mhz{0};
     int client_fd{-1};
     ANativeWindow* window{nullptr};
+    ASurfaceControl* surface_control{nullptr};
     WindowSync* sync{nullptr};
 };
 static_assert(std::is_trivially_copyable_v<CoreCommand>,
@@ -151,6 +156,11 @@ public:
     EglRenderer& operator=(const EglRenderer&) = delete;
 
     [[nodiscard]] bool init_display() noexcept;
+    void bind_wakeup(WakeupEventFd* wakeup) noexcept;
+    void configure_target(uint32_t width,
+                          uint32_t height,
+                          uint32_t refresh_mhz,
+                          bool hdr_enabled = false) noexcept;
     [[nodiscard]] bool is_ready() const noexcept;
     [[nodiscard]] bool can_export_dmabuf() const noexcept;
     [[nodiscard]] bool export_shared_dmabuf(uint64_t min_bytes,
@@ -160,7 +170,20 @@ public:
     [[nodiscard]] wc_status_t set_window(ANativeWindow* window,
                                          uint32_t width,
                                          uint32_t height) noexcept;
-    void notify_output_resize(uint32_t width, uint32_t height) noexcept;
+    [[nodiscard]] wc_status_t set_surface_control(ASurfaceControl* surface_control,
+                                                  ANativeWindow* window,
+                                                  uint32_t width,
+                                                  uint32_t height,
+                                                  uint32_t dst_width,
+                                                  uint32_t dst_height,
+                                                  uint32_t refresh_mhz,
+                                                  bool hdr_enabled) noexcept;
+    void notify_output_resize(uint32_t width,
+                              uint32_t height,
+                              uint32_t refresh_mhz = 0) noexcept;
+    void register_dmabuf_uid(uint64_t uid, int dmabuf_fd) noexcept;
+    [[nodiscard]] bool try_direct_scanout(PendingCommit& commit) noexcept;
+    void drain_scanout_releases(class ExplicitSyncManager* sync_mgr) noexcept;
     [[nodiscard]] bool render_frame(const DmabufDesc& buf,
                                     int32_t damage_x,
                                     int32_t damage_y,
@@ -175,6 +198,7 @@ public:
                                         uint32_t format) noexcept;
     void purge_buffer_uid(uint64_t uid) noexcept;
     void purge_all_images() noexcept;
+    void on_client_disconnected() noexcept;
 
 private:
     struct Impl;
@@ -218,6 +242,9 @@ public:
     [[nodiscard]] wl_resource* take_pending_release_resource(wl_resource* surface_res) noexcept;
     void submit_frame(PendingCommit&& commit) noexcept;
     void watch_release_fence(wl_resource* buffer_res, UniqueFd release_fd) noexcept;
+    void complete_buffer_release(wl_resource* buffer_res,
+                                 wl_resource* release_res,
+                                 UniqueFd release_fd) noexcept;
     void on_client_disconnected() noexcept;
 
 private:

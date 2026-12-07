@@ -3,6 +3,8 @@
 #include <android/log.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
+#include <android/surface_control.h>
+#include <android/surface_control_jni.h>
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -57,6 +59,7 @@ struct consumer_state {
     pthread_mutex_t input_lock;
 
     ANativeWindow *window;
+    ASurfaceControl *surface_control;
     wc_core_t *wc_core;
     char active_wc_socket[256];
     bool active_hdr_enabled;
@@ -112,6 +115,24 @@ struct consumer_state {
 static void wc_topapp_request_pid(struct consumer_state *s, pid_t client_pid);
 static void wc_topapp_worker_start(struct consumer_state *s);
 static void wc_topapp_worker_stop(struct consumer_state *s);
+
+static ASurfaceControl *wc_acquire_surface_control(JNIEnv *env, jobject jsc)
+{
+    if (!env || !jsc)
+        return NULL;
+    if (__builtin_available(android 34, *)) {
+        return ASurfaceControl_fromJava(env, jsc);
+    }
+    return NULL;
+}
+
+static void wc_release_surface_control(struct consumer_state *s)
+{
+    if (s && s->surface_control) {
+        ASurfaceControl_release(s->surface_control);
+        s->surface_control = NULL;
+    }
+}
 
 static void call_display_error(JNIEnv *env, jobject activity, int error)
 {
@@ -567,12 +588,13 @@ Java_com_anland_consumer_Native_nativeDestroy(JNIEnv *env, jclass clazz, jlong h
     wc_topapp_worker_stop(s);
     topapp_restore_tree(s);
     if (s->wc_core) {
-        wc_set_native_window(s->wc_core, NULL, 0, 0, 0);
+        wc_set_surface_control(s->wc_core, NULL, NULL, 0, 0, 0, 0, 0, false);
         wc_stop(s->wc_core);
         wc_destroy(s->wc_core);
         s->wc_core = NULL;
         s->active_wc_socket[0] = '\0';
     }
+    wc_release_surface_control(s);
     if (s->window) {
         ANativeWindow_release(s->window);
         s->window = NULL;
@@ -740,8 +762,8 @@ Java_com_anland_consumer_Native_nativeSetScreenSize(
 
 JNIEXPORT void JNICALL
 Java_com_anland_consumer_Native_nativeStart(
-    JNIEnv *env, jclass clazz, jlong handle, jobject surface, jobject clipboardTarget,
-    jobject activityTarget)
+    JNIEnv *env, jclass clazz, jlong handle, jobject surface, jobject surfaceControl,
+    jobject clipboardTarget, jobject activityTarget)
 {
     (void)clazz;
     struct consumer_state *s = STATE(handle);
@@ -784,11 +806,14 @@ Java_com_anland_consumer_Native_nativeStart(
             pthread_mutex_unlock(&s->lock);
             return;
         }
-        wc_set_native_window(s->wc_core, NULL, 0, 0, 0);
+        ASurfaceControl *new_sc = wc_acquire_surface_control(env, surfaceControl);
+        wc_set_surface_control(s->wc_core, NULL, NULL, 0, 0, 0, 0, 0, hdr_enabled);
+        wc_release_surface_control(s);
         if (s->window) {
             ANativeWindow_release(s->window);
         }
         s->window = new_win;
+        s->surface_control = new_sc;
 
         uint32_t w = (custom_w > 0 && custom_h > 0) ? (uint32_t)custom_w
                    : (screen_w > 0 && screen_h > 0) ? (uint32_t)screen_w
@@ -798,6 +823,8 @@ Java_com_anland_consumer_Native_nativeStart(
                    : (uint32_t)ANativeWindow_getHeight(s->window);
         if (w == 0) w = 1920;
         if (h == 0) h = 1080;
+        uint32_t dst_w = (screen_w > 0 && screen_h > 0) ? (uint32_t)screen_w : w;
+        uint32_t dst_h = (screen_w > 0 && screen_h > 0) ? (uint32_t)screen_h : h;
         uint32_t hz = s->refresh_mhz ? s->refresh_mhz : 60000;
 
         uint32_t win_fmt = hdr_enabled ? AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM
@@ -806,7 +833,8 @@ Java_com_anland_consumer_Native_nativeStart(
         (void)ANativeWindow_setBuffersDataSpace(
             s->window, hdr_enabled ? ADATASPACE_BT2020_PQ : ADATASPACE_SRGB);
 
-        wc_set_native_window(s->wc_core, s->window, w, h, hz);
+        wc_set_surface_control(
+            s->wc_core, s->surface_control, s->window, w, h, dst_w, dst_h, hz, hdr_enabled);
         wc_resize_output(s->wc_core, w, h, hz);
         pthread_mutex_unlock(&s->lock);
         return;
@@ -814,12 +842,13 @@ Java_com_anland_consumer_Native_nativeStart(
 
     if (s->wc_core) {
         wc_topapp_worker_stop(s);
-        wc_set_native_window(s->wc_core, NULL, 0, 0, 0);
+        wc_set_surface_control(s->wc_core, NULL, NULL, 0, 0, 0, 0, 0, false);
         wc_stop(s->wc_core);
         wc_destroy(s->wc_core);
         s->wc_core = NULL;
         s->active_wc_socket[0] = '\0';
     }
+    wc_release_surface_control(s);
     if (s->window) {
         ANativeWindow_release(s->window);
         s->window = NULL;
@@ -833,6 +862,7 @@ Java_com_anland_consumer_Native_nativeStart(
         pthread_mutex_unlock(&s->lock);
         return;
     }
+    s->surface_control = wc_acquire_surface_control(env, surfaceControl);
 
     /* Save JVM (process-global) and callback targets BEFORE starting wayland_core
      * so early callbacks (client connect, first frame, pointer constraint) never
@@ -865,6 +895,7 @@ Java_com_anland_consumer_Native_nativeStart(
         cfg.width_px = w > 0 ? w : 1920;
         cfg.height_px = h > 0 ? h : 1080;
         cfg.refresh_mhz = hz;
+        cfg.hdr_enabled = hdr_enabled;
         cfg.callbacks.on_client_connected = wc_cb_client_connected;
         cfg.callbacks.on_client_disconnected = wc_cb_client_disconnected;
         cfg.callbacks.on_first_frame = wc_cb_first_frame;
@@ -883,6 +914,7 @@ Java_com_anland_consumer_Native_nativeStart(
         if (hdr_enabled && (geom_rc != 0 || ds_rc != 0)) {
             LOGE("wayland_core HDR surface configuration failed: geom=%d ds=%d", geom_rc, ds_rc);
             call_display_error(env, activityTarget, 2);
+            wc_release_surface_control(s);
             ANativeWindow_release(s->window);
             s->window = NULL;
             pthread_mutex_unlock(&s->lock);
@@ -890,8 +922,12 @@ Java_com_anland_consumer_Native_nativeStart(
         }
         s->active_hdr_enabled = hdr_enabled;
 
-        LOGI("wayland_core: starting on %s (%ux%u @ %u mHz, HDR=%d)",
-             target_sock, cfg.width_px, cfg.height_px, hz, hdr_enabled ? 1 : 0);
+        uint32_t dst_w = (screen_w > 0 && screen_h > 0) ? (uint32_t)screen_w : cfg.width_px;
+        uint32_t dst_h = (screen_w > 0 && screen_h > 0) ? (uint32_t)screen_h : cfg.height_px;
+
+        LOGI("wayland_core: starting on %s (%ux%u -> %ux%u @ %u mHz, HDR=%d, sc=%p)",
+             target_sock, cfg.width_px, cfg.height_px, dst_w, dst_h, hz,
+             hdr_enabled ? 1 : 0, (void *)s->surface_control);
         wc_topapp_worker_start(s);
         s->wc_core = wc_create(&cfg);
         if (!s->wc_core) {
@@ -899,14 +935,16 @@ Java_com_anland_consumer_Native_nativeStart(
             LOGE("wc_create failed for socket %s", target_sock);
             if (hdr_enabled)
                 call_display_error(env, activityTarget, 2);
+            wc_release_surface_control(s);
             ANativeWindow_release(s->window);
             s->window = NULL;
             pthread_mutex_unlock(&s->lock);
             return;
         }
         snprintf(s->active_wc_socket, sizeof(s->active_wc_socket), "%s", target_sock);
+        wc_set_surface_control(s->wc_core, s->surface_control, s->window,
+                               cfg.width_px, cfg.height_px, dst_w, dst_h, hz, hdr_enabled);
         wc_start(s->wc_core);
-        wc_set_native_window(s->wc_core, s->window, cfg.width_px, cfg.height_px, hz);
     }
 
     /* Configure independent zero-polling audio & camera sockets alongside wayland-*.
@@ -991,12 +1029,13 @@ Java_com_anland_consumer_Native_nativeStop(
     }
 
     if (s->wc_core) {
-        wc_set_native_window(s->wc_core, NULL, 0, 0, 0);
+        wc_set_surface_control(s->wc_core, NULL, NULL, 0, 0, 0, 0, 0, false);
         wc_stop(s->wc_core);
         wc_destroy(s->wc_core);
         s->wc_core = NULL;
         s->active_wc_socket[0] = '\0';
     }
+    wc_release_surface_control(s);
     if (s->window) {
         ANativeWindow_release(s->window);
         s->window = NULL;
@@ -1014,10 +1053,20 @@ Java_com_anland_consumer_Native_nativeSetRefreshRate(
     if (!s || hz <= 0.0f)
         return;
     s->refresh_mhz = (uint32_t)(hz * 1000.0f + 0.5f);
+    pthread_mutex_lock(&s->cfg_lock);
+    int cw = s->cfg_custom_width;
+    int ch = s->cfg_custom_height;
+    int sw = s->cfg_screen_width;
+    int sh = s->cfg_screen_height;
+    pthread_mutex_unlock(&s->cfg_lock);
     pthread_mutex_lock(&s->lock);
     if (s->wc_core && s->window) {
-        uint32_t w = (uint32_t)ANativeWindow_getWidth(s->window);
-        uint32_t h = (uint32_t)ANativeWindow_getHeight(s->window);
+        uint32_t w = (cw > 0 && ch > 0) ? (uint32_t)cw
+                   : (sw > 0 && sh > 0) ? (uint32_t)sw
+                   : (uint32_t)ANativeWindow_getWidth(s->window);
+        uint32_t h = (cw > 0 && ch > 0) ? (uint32_t)ch
+                   : (sw > 0 && sh > 0) ? (uint32_t)sh
+                   : (uint32_t)ANativeWindow_getHeight(s->window);
         if (w > 0 && h > 0)
             (void)wc_resize_output(s->wc_core, w, h, s->refresh_mhz);
     }

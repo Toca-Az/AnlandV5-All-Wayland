@@ -1,6 +1,7 @@
 package com.anland.consumer;
 
 import android.view.Surface;
+import android.view.SurfaceControl;
 
 /**
  * JNI transport surface for the display consumer. All native methods bind by name to
@@ -45,7 +46,12 @@ public final class Native {
                         topAppEnable, topAppPath, topAppMode, topAppStops,
                         hdrEnabled, hdr10Supported);
     }
-    public void start(Surface surface, Object clipboardTarget, Object activityTarget) { nativeStart(handle, surface, clipboardTarget, activityTarget); }
+    public void start(Surface surface, Object clipboardTarget, Object activityTarget) {
+        nativeStart(handle, surface, null, clipboardTarget, activityTarget);
+    }
+    public void start(Surface surface, SurfaceControl surfaceControl, Object clipboardTarget, Object activityTarget) {
+        nativeStart(handle, surface, surfaceControl, clipboardTarget, activityTarget);
+    }
     public void stop() { nativeStop(handle); }
     /** Mark this instance focused: its camera client receives real frames, others blank. */
     public void setFocused(boolean focused) { nativeSetFocused(handle, focused); }
@@ -90,7 +96,9 @@ public final class Native {
     // global ref used by the event thread's clipboard callbacks.
     // activityTarget is the owning MainActivity; native calls its onFallback() when the
     // display lib drops the connection (see on_fallback in native_consumer.c).
-    private static native void nativeStart(long handle, Surface surface, Object clipboardTarget,
+    private static native void nativeStart(long handle, Surface surface,
+                                           SurfaceControl surfaceControl,
+                                           Object clipboardTarget,
                                            Object activityTarget);
     private static native void nativeStop(long handle);
     private static native void nativeSetCustomResolution(long handle, int width, int height);

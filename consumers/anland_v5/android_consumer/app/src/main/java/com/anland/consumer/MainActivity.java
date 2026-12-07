@@ -495,7 +495,11 @@ public class MainActivity extends Activity
         }
         if (viewWidth > 0 && viewHeight > 0)
             mNative.setScreenSize(viewWidth, viewHeight);
-        mNative.start(surface, clipboard, this);
+        android.view.SurfaceControl sc = (surfaceView != null)
+                ? surfaceView.getSurfaceControl() : null;
+        if (sc != null && !sc.isValid())
+            sc = null;
+        mNative.start(surface, sc, clipboard, this);
         connectedW = viewWidth;
         connectedH = viewHeight;
         lastReconnectTimeMs = android.os.SystemClock.uptimeMillis();

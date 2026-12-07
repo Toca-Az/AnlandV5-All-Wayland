@@ -13,8 +13,17 @@ struct ExplicitSyncManager::Impl {
     struct ReleaseWatch {
         Impl* impl{nullptr};
         wl_resource* buffer_res{nullptr};
+        wl_listener buffer_destroy_listener{};
+        bool listener_active{false};
         UniqueFd release_fd{};
         wl_event_source* source{nullptr};
+
+        void detach_listener() noexcept {
+            if (listener_active) {
+                wl_list_remove(&buffer_destroy_listener.link);
+                listener_active = false;
+            }
+        }
     };
     wl_display* display{nullptr};
     wl_event_loop* loop{nullptr};
@@ -106,6 +115,15 @@ struct ExplicitSyncManager::Impl {
         return 0;
     }
 
+    static void on_watched_buffer_destroy(wl_listener* listener, void* /*data*/) noexcept {
+        ReleaseWatch* watch = wl_container_of(listener, watch, buffer_destroy_listener);
+        if (watch != nullptr) {
+            wl_list_remove(&watch->buffer_destroy_listener.link);
+            watch->listener_active = false;
+            watch->buffer_res = nullptr;
+        }
+    }
+
     static int on_release_fence_ready(int /*fd*/, uint32_t /*mask*/, void* data) noexcept {
         auto* watch = static_cast<ReleaseWatch*>(data);
         if (watch == nullptr) {
@@ -116,6 +134,7 @@ struct ExplicitSyncManager::Impl {
             wl_event_source_remove(watch->source);
             watch->source = nullptr;
         }
+        watch->detach_listener();
         if (watch->buffer_res != nullptr) {
             wl_buffer_send_release(watch->buffer_res);
         }
@@ -250,6 +269,9 @@ void ExplicitSyncManager::Impl::add_release_watch(
         wl_buffer_send_release(buffer_res);
         return;
     }
+    watch->buffer_destroy_listener.notify = Impl::on_watched_buffer_destroy;
+    wl_resource_add_destroy_listener(buffer_res, &watch->buffer_destroy_listener);
+    watch->listener_active = true;
     release_watches.push_back(watch);
 }
 
@@ -328,6 +350,13 @@ void ExplicitSyncManager::submit_frame(PendingCommit&& commit) noexcept {
     if (impl_ == nullptr) {
         return;
     }
+    if (impl_->core != nullptr && commit.dmabuf != nullptr) {
+        if (impl_->core->renderer.try_direct_scanout(commit)) {
+            impl_->release_old_pending();
+            impl_->core->xdg_mgr.notify_frame_presented(0);
+            return;
+        }
+    }
     impl_->release_old_pending();
     impl_->pending_commit = std::move(commit);
     impl_->has_pending_commit = true;
@@ -363,6 +392,29 @@ void ExplicitSyncManager::watch_release_fence(
     }
 }
 
+void ExplicitSyncManager::complete_buffer_release(
+    wl_resource* buffer_res,
+    wl_resource* release_res,
+    UniqueFd release_fd) noexcept {
+    if (release_res != nullptr) {
+        if (release_fd.valid()) {
+            zwp_linux_buffer_release_v1_send_fenced_release(
+                release_res, release_fd.get());
+        } else {
+            zwp_linux_buffer_release_v1_send_immediate_release(release_res);
+        }
+        wl_resource_destroy(release_res);
+        return;
+    }
+    if (buffer_res != nullptr) {
+        if (release_fd.valid() && impl_ != nullptr) {
+            impl_->add_release_watch(buffer_res, std::move(release_fd));
+        } else {
+            wl_buffer_send_release(buffer_res);
+        }
+    }
+}
+
 void ExplicitSyncManager::on_client_disconnected() noexcept {
     if (impl_ == nullptr) {
         return;
@@ -379,6 +431,7 @@ void ExplicitSyncManager::on_client_disconnected() noexcept {
 
     for (Impl::ReleaseWatch* watch : impl_->release_watches) {
         if (watch != nullptr) {
+            watch->detach_listener();
             if (watch->source != nullptr) {
                 wl_event_source_remove(watch->source);
             }

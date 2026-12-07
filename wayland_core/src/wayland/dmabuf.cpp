@@ -257,6 +257,11 @@ void DmabufManager::Impl::create_buffer_common(wl_client* client,
     udata->mgr = params->mgr;
     udata->desc = desc;
     params->mgr->buffers.push_back(desc);
+    if (params->mgr->renderer != nullptr && desc->num_planes > 0U &&
+        desc->planes[0].fd.valid()) {
+        params->mgr->renderer->register_dmabuf_uid(
+            desc->uid, desc->planes[0].fd.get());
+    }
 
     wl_resource_set_implementation(buf_res, &kBufferInterface, udata,
                                    Impl::on_buffer_resource_destroy);

@@ -271,6 +271,9 @@ int wc_abi_c_compile_check(void) {
     ev.type = WC_INPUT_KEY;
     ev.code = 30;
     ev.value = 1;
+    ASurfaceControl *sc = NULL;
+    (void)sc;
+    (void)&wc_set_surface_control;
     return (cfg.width_px == 1920U && ev.type == WC_INPUT_KEY) ? (int)WC_OK : (int)WC_ERR_STATE;
 }
 ]=])

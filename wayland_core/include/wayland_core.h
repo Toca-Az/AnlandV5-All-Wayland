@@ -10,6 +10,7 @@ extern "C" {
 #endif
 
 typedef struct ANativeWindow ANativeWindow;
+typedef struct ASurfaceControl ASurfaceControl;
 typedef struct wc_core wc_core_t;
 
 typedef enum wc_status {
@@ -87,6 +88,7 @@ typedef struct wc_config {
     uint32_t refresh_mhz;
     int32_t physical_width_mm;
     int32_t physical_height_mm;
+    bool hdr_enabled;
     wc_callbacks_t callbacks;
     void *userdata;
 } wc_config_t;
@@ -99,6 +101,13 @@ void wc_stop(wc_core_t *core);
 wc_status_t wc_set_native_window(wc_core_t *core, ANativeWindow *window,
                                  uint32_t width, uint32_t height,
                                  uint32_t refresh_mhz);
+wc_status_t wc_set_surface_control(wc_core_t *core,
+                                   ASurfaceControl *surface_control,
+                                   ANativeWindow *window,
+                                   uint32_t width, uint32_t height,
+                                   uint32_t dst_width, uint32_t dst_height,
+                                   uint32_t refresh_mhz,
+                                   bool hdr_enabled);
 wc_status_t wc_resize_output(wc_core_t *core, uint32_t width, uint32_t height,
                              uint32_t refresh_mhz);
 wc_status_t wc_adopt_client_fd(wc_core_t *core, int client_fd);

@@ -2,9 +2,11 @@
 
 #ifdef __ANDROID__
 #define VK_USE_PLATFORM_ANDROID_KHR
+#include <android/data_space.h>
 #include <android/hardware_buffer.h>
-#include <android/native_window.h>
 #include <android/log.h>
+#include <android/native_window.h>
+#include <android/surface_control.h>
 #define WC_ENABLE_VULKAN 1
 #elif defined(WC_HAVE_HOST_VULKAN) && __has_include(<vulkan/vulkan.h>)
 #define WC_ENABLE_VULKAN 1
@@ -17,15 +19,18 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <new>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 #if __has_include(<linux/dma-buf.h>)
@@ -33,6 +38,16 @@
 #define WC_HAVE_LINUX_DMABUF_SYNC 1
 #else
 #define WC_HAVE_LINUX_DMABUF_SYNC 0
+#endif
+
+#ifdef __ANDROID__
+struct native_handle {
+    int version;
+    int numFds;
+    int numInts;
+};
+extern "C" const native_handle* AHardwareBuffer_getNativeHandle(
+    const AHardwareBuffer* buffer);
 #endif
 
 namespace wc {
@@ -61,6 +76,8 @@ void vk_log(const char* fmt, ...) noexcept {
 
 constexpr size_t kImageCacheCapacity = 32;
 constexpr size_t kExportPoolCapacity = 16;
+constexpr size_t kAhbPoolCapacity = 16;
+constexpr size_t kUidBindingCapacity = 64;
 constexpr uint64_t kMaxExportBytes = 128ULL * 1024ULL * 1024ULL;
 
 enum class CacheEntryKind : uint8_t {
@@ -94,6 +111,191 @@ struct VkImageCacheEntry {
     size_t mmap_size{0};
     bool occupied{false};
 };
+
+#ifdef __ANDROID__
+struct AhbExportSlot {
+    bool occupied{false};
+    bool had_wl_binding{false};
+    dev_t st_dev{0};
+    ino_t st_ino{0};
+    uint64_t size{0};
+    uint64_t last_used{0};
+    uint32_t width{0};
+    uint32_t height{0};
+    uint32_t alloc_height{0};
+    uint32_t stride_px{0};
+    uint32_t stride_bytes{0};
+    uint32_t ahb_format{0};
+    uint32_t wl_refs{0};
+    uint32_t sf_refs{0};
+    AHardwareBuffer* ahb{nullptr};
+};
+
+struct UidAhbBinding {
+    bool occupied{false};
+    uint64_t uid{0};
+    size_t slot_index{0};
+};
+
+struct CompletedScanoutItem {
+    uint64_t ticket_id{0};
+    UniqueFd release_fence{};
+};
+
+struct ScanoutCompletionBridge {
+    std::atomic<uint32_t> refs{1};
+    std::mutex mtx{};
+    bool alive{true};
+    WakeupEventFd* wakeup{nullptr};
+    std::vector<CompletedScanoutItem> completed{};
+
+    void retain() noexcept {
+        refs.fetch_add(1U, std::memory_order_relaxed);
+    }
+
+    void release() noexcept {
+        if (refs.fetch_sub(1U, std::memory_order_acq_rel) == 1U) {
+            delete this;
+        }
+    }
+};
+
+struct TxnCompleteCtx {
+    ScanoutCompletionBridge* bridge{nullptr};
+    AHardwareBuffer* retiring_ahb{nullptr};
+    uint64_t ticket_id{0};
+};
+
+struct ScanoutHoldNode {
+    uint64_t ticket_id{0};
+    uint64_t buffer_uid{0};
+    size_t ahb_slot_index{0};
+    AHardwareBuffer* ahb{nullptr};
+    wl_resource* buffer_res{nullptr};
+    wl_resource* release_res{nullptr};
+    wl_listener buffer_destroy_listener{};
+    wl_listener release_destroy_listener{};
+    bool buffer_listener_active{false};
+    bool release_listener_active{false};
+
+    static void on_buffer_destroy(wl_listener* listener, void* /*data*/) noexcept {
+        ScanoutHoldNode* self = wl_container_of(listener, self, buffer_destroy_listener);
+        if (self != nullptr) {
+            wl_list_remove(&self->buffer_destroy_listener.link);
+            self->buffer_listener_active = false;
+            self->buffer_res = nullptr;
+        }
+    }
+
+    static void on_release_destroy(wl_listener* listener, void* /*data*/) noexcept {
+        ScanoutHoldNode* self = wl_container_of(listener, self, release_destroy_listener);
+        if (self != nullptr) {
+            wl_list_remove(&self->release_destroy_listener.link);
+            self->release_listener_active = false;
+            self->release_res = nullptr;
+        }
+    }
+
+    void attach_resources(wl_resource* buf_r, wl_resource* rel_r) noexcept {
+        buffer_res = buf_r;
+        release_res = rel_r;
+        if (buffer_res != nullptr) {
+            buffer_destroy_listener.notify = on_buffer_destroy;
+            wl_resource_add_destroy_listener(buffer_res, &buffer_destroy_listener);
+            buffer_listener_active = true;
+        }
+        if (release_res != nullptr) {
+            release_destroy_listener.notify = on_release_destroy;
+            wl_resource_add_destroy_listener(release_res, &release_destroy_listener);
+            release_listener_active = true;
+        }
+    }
+
+    void detach_listeners() noexcept {
+        if (buffer_listener_active) {
+            wl_list_remove(&buffer_destroy_listener.link);
+            buffer_listener_active = false;
+        }
+        if (release_listener_active) {
+            wl_list_remove(&release_destroy_listener.link);
+            release_listener_active = false;
+        }
+    }
+};
+
+void on_sf_transaction_complete(void* context, ASurfaceTransactionStats* stats) noexcept {
+    auto* ctx = static_cast<TxnCompleteCtx*>(context);
+    if (ctx == nullptr) {
+        return;
+    }
+    int rel_fd = -1;
+    if (stats != nullptr && ctx->ticket_id != 0ULL) {
+        ASurfaceControl** scs = nullptr;
+        size_t sc_count = 0;
+        ASurfaceTransactionStats_getASurfaceControls(stats, &scs, &sc_count);
+        if (scs != nullptr) {
+            for (size_t i = 0; i < sc_count; ++i) {
+                if (scs[i] != nullptr) {
+                    int fd = ASurfaceTransactionStats_getPreviousReleaseFenceFd(stats, scs[i]);
+                    if (fd >= 0) {
+                        if (rel_fd < 0) {
+                            rel_fd = fd;
+                        } else {
+                            ::close(fd);
+                        }
+                    }
+                }
+            }
+            ASurfaceTransactionStats_releaseASurfaceControls(scs);
+        }
+    }
+    UniqueFd owned_rel(rel_fd);
+    if (ctx->retiring_ahb != nullptr) {
+        AHardwareBuffer_release(ctx->retiring_ahb);
+        ctx->retiring_ahb = nullptr;
+    }
+    if (ctx->bridge != nullptr) {
+        if (ctx->ticket_id != 0ULL) {
+            std::lock_guard<std::mutex> lock(ctx->bridge->mtx);
+            if (ctx->bridge->alive) {
+                CompletedScanoutItem item{};
+                item.ticket_id = ctx->ticket_id;
+                item.release_fence = std::move(owned_rel);
+                ctx->bridge->completed.push_back(std::move(item));
+                if (ctx->bridge->wakeup != nullptr) {
+                    ctx->bridge->wakeup->notify();
+                }
+            }
+        }
+        ctx->bridge->release();
+        ctx->bridge = nullptr;
+    }
+    delete ctx;
+}
+
+constexpr uint32_t kAhbFormatBgra8888 = 5U;  // AOSP HAL_PIXEL_FORMAT_BGRA_8888
+
+bool is_direct_format_match(uint32_t drm_fmt, uint32_t ahb_fmt, bool& out_is_hdr10) noexcept {
+    out_is_hdr10 = false;
+    if (ahb_fmt == AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM ||
+        ahb_fmt == AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM) {
+        // DRM_FORMAT_ABGR8888 / DRM_FORMAT_XBGR8888 (R,G,B,A/X in little-endian memory)
+        return drm_fmt == 0x34324241u || drm_fmt == 0x34324258u;
+    }
+    if (ahb_fmt == kAhbFormatBgra8888) {
+        // DRM_FORMAT_ARGB8888 / DRM_FORMAT_XRGB8888 (B,G,R,A/X in little-endian memory)
+        return drm_fmt == 0x34325241u || drm_fmt == 0x34325258u;
+    }
+    if (ahb_fmt == AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM) {
+        // DRM_FORMAT_ABGR2101010 / DRM_FORMAT_XBGR2101010
+        if (drm_fmt == 0x30334241u || drm_fmt == 0x30334258u) {
+            out_is_hdr10 = true;
+            return true;
+        }
+    }
+    return false;
+}
+#endif  // __ANDROID__
 
 VkFormat drm_to_vk_format(uint32_t drm_fmt) noexcept {
     switch (drm_fmt) {
@@ -148,6 +350,7 @@ struct EglRenderer::Impl {
     VkPhysicalDeviceMemoryProperties mem_props{};
 
     ANativeWindow* current_window{nullptr};
+    ASurfaceControl* parent_sc{nullptr};
     VkSurfaceKHR surface{VK_NULL_HANDLE};
     VkSwapchainKHR swapchain{VK_NULL_HANDLE};
     VkFormat swapchain_format{VK_FORMAT_R8G8B8A8_UNORM};
@@ -157,6 +360,10 @@ struct EglRenderer::Impl {
     uint32_t swapchain_height{0};
     uint32_t desired_width{0};
     uint32_t desired_height{0};
+    uint32_t dst_width{0};
+    uint32_t dst_height{0};
+    uint32_t desired_refresh_mhz{60000};
+    bool hdr_enabled{false};
     bool swapchain_dirty{false};
 
     VkCommandPool cmd_pool{VK_NULL_HANDLE};
@@ -180,10 +387,311 @@ struct EglRenderer::Impl {
 
     uint32_t vk_frames{0};
     uint32_t shm_frames{0};
+    uint32_t sc_frames{0};
 
     std::array<VkImageCacheEntry, kImageCacheCapacity> cache{};
     std::array<ExportedBufferSlot, kExportPoolCapacity> export_pool{};
     uint64_t use_counter{0};
+
+#ifdef __ANDROID__
+    ASurfaceControl* sc_layer{nullptr};
+    bool sc_visible{false};
+    bool sc_geo_valid{false};
+    uint32_t sc_last_src_w{0};
+    uint32_t sc_last_src_h{0};
+    uint32_t sc_last_dst_w{0};
+    uint32_t sc_last_dst_h{0};
+    uint32_t sc_last_refresh_mhz{0};
+    ADataSpace sc_last_dataspace{ADATASPACE_UNKNOWN};
+
+    ScanoutCompletionBridge* sc_bridge{nullptr};
+    uint64_t next_ticket_id{0};
+    ScanoutHoldNode* latched_node{nullptr};
+    std::vector<ScanoutHoldNode*> retiring_nodes{};
+    std::array<AhbExportSlot, kAhbPoolCapacity> ahb_pool{};
+    std::array<UidAhbBinding, kUidBindingCapacity> uid_bindings{};
+    uint32_t preferred_sdr_ahb_fmt{0};
+
+    void destroy_ahb_slot(AhbExportSlot& slot) noexcept {
+        if (!slot.occupied) {
+            return;
+        }
+        if (slot.ahb != nullptr) {
+            AHardwareBuffer_release(slot.ahb);
+            slot.ahb = nullptr;
+        }
+        slot = AhbExportSlot{};
+    }
+
+    bool find_ahb_slot_by_stat(const struct stat& st, size_t& out_index) const noexcept {
+        for (size_t i = 0; i < ahb_pool.size(); ++i) {
+            const auto& slot = ahb_pool[i];
+            if (slot.occupied && slot.st_dev == st.st_dev && slot.st_ino == st.st_ino) {
+                out_index = i;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void park_latched_for_retirement(ASurfaceTransaction* txn) noexcept {
+        if (latched_node == nullptr) {
+            return;
+        }
+        ScanoutHoldNode* prev = latched_node;
+        latched_node = nullptr;
+
+        if (txn != nullptr && sc_bridge != nullptr) {
+            auto* ctx = new (std::nothrow) TxnCompleteCtx();
+            if (ctx != nullptr) {
+                const uint64_t tid = ++next_ticket_id;
+                prev->ticket_id = tid;
+                sc_bridge->retain();
+                ctx->bridge = sc_bridge;
+                ctx->retiring_ahb = prev->ahb;
+                prev->ahb = nullptr;
+                ctx->ticket_id = tid;
+                retiring_nodes.push_back(prev);
+                ASurfaceTransaction_setOnComplete(txn, ctx, on_sf_transaction_complete);
+                return;
+            }
+        }
+
+        // Fallback if allocation failed or no transaction available
+        if (prev->ahb != nullptr) {
+            AHardwareBuffer_release(prev->ahb);
+            prev->ahb = nullptr;
+        }
+        if (prev->ahb_slot_index < ahb_pool.size() &&
+            ahb_pool[prev->ahb_slot_index].sf_refs > 0U) {
+            --ahb_pool[prev->ahb_slot_index].sf_refs;
+        }
+        prev->detach_listeners();
+        delete prev;
+    }
+
+    void retire_scanout_layer() noexcept {
+        if (sc_layer != nullptr) {
+            ASurfaceTransaction* txn = ASurfaceTransaction_create();
+            if (txn != nullptr) {
+                ASurfaceTransaction_setVisibility(
+                    txn, sc_layer, ASURFACE_TRANSACTION_VISIBILITY_HIDE);
+                ASurfaceTransaction_reparent(txn, sc_layer, nullptr);
+                park_latched_for_retirement(txn);
+                ASurfaceTransaction_apply(txn);
+                ASurfaceTransaction_delete(txn);
+            } else {
+                park_latched_for_retirement(nullptr);
+            }
+            ASurfaceControl_release(sc_layer);
+            sc_layer = nullptr;
+        } else {
+            park_latched_for_retirement(nullptr);
+        }
+        sc_visible = false;
+        sc_geo_valid = false;
+        sc_last_src_w = 0;
+        sc_last_src_h = 0;
+        sc_last_dst_w = 0;
+        sc_last_dst_h = 0;
+        sc_last_refresh_mhz = 0;
+        sc_last_dataspace = ADATASPACE_UNKNOWN;
+    }
+
+    bool ensure_scanout_layer() noexcept {
+        if (sc_layer != nullptr) {
+            return true;
+        }
+        if (parent_sc != nullptr) {
+            sc_layer = ASurfaceControl_create(parent_sc, "wc-zero-copy");
+        } else if (current_window != nullptr) {
+            sc_layer = ASurfaceControl_createFromWindow(current_window, "wc-zero-copy");
+        }
+        if (sc_layer == nullptr) {
+            return false;
+        }
+        sc_visible = false;
+        sc_geo_valid = false;
+        sc_last_src_w = 0;
+        sc_last_src_h = 0;
+        sc_last_dst_w = 0;
+        sc_last_dst_h = 0;
+        sc_last_refresh_mhz = 0;
+        sc_last_dataspace = ADATASPACE_UNKNOWN;
+        return true;
+    }
+
+    bool export_ahb_dmabuf(uint64_t min_bytes,
+                           UniqueFd& out_fd,
+                           uint64_t& out_actual_bytes) noexcept {
+        if (desired_width == 0U || desired_height == 0U) {
+            return false;
+        }
+        size_t chosen = SIZE_MAX;
+        uint64_t oldest = UINT64_MAX;
+        for (size_t i = 0; i < ahb_pool.size(); ++i) {
+            if (!ahb_pool[i].occupied) {
+                chosen = i;
+                break;
+            }
+            if (ahb_pool[i].wl_refs == 0U && ahb_pool[i].sf_refs == 0U &&
+                ahb_pool[i].last_used < oldest) {
+                oldest = ahb_pool[i].last_used;
+                chosen = i;
+            }
+        }
+        if (chosen == SIZE_MAX) {
+            return false;
+        }
+
+        constexpr uint64_t kFullLinearUsage =
+            AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN |
+            AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
+            AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER |
+            AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY;
+        constexpr uint64_t kScanoutLinearUsage =
+            AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN |
+            AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
+            AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY;
+
+        AHardwareBuffer_Desc req_desc{};
+        req_desc.width = desired_width;
+        req_desc.height = desired_height;
+        req_desc.layers = 1U;
+        if (hdr_enabled) {
+            req_desc.format = AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM;
+            req_desc.usage = kFullLinearUsage;
+        } else {
+            // Mesa EGL and Turnip Vulkan Wayland WSI both select ARGB8888/XRGB8888
+            // (BGRA in memory) by default when advertised; probe BGRA_8888 via
+            // public AHardwareBuffer_isSupported first, falling back to RGBA_8888.
+            const uint32_t want_fmt = (preferred_sdr_ahb_fmt != 0U)
+                                          ? preferred_sdr_ahb_fmt
+                                          : kAhbFormatBgra8888;
+            req_desc.format = want_fmt;
+            req_desc.usage = kFullLinearUsage;
+            if (!AHardwareBuffer_isSupported(&req_desc)) {
+                req_desc.usage = kScanoutLinearUsage;
+            }
+            if (!AHardwareBuffer_isSupported(&req_desc)) {
+                req_desc.format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
+                req_desc.usage = kFullLinearUsage;
+            }
+        }
+
+        auto alloc_and_extract = [](const AHardwareBuffer_Desc& desc,
+                                    AHardwareBuffer*& out_ahb,
+                                    AHardwareBuffer_Desc& out_desc,
+                                    UniqueFd& out_dmabuf_fd,
+                                    struct stat& out_st) noexcept -> bool {
+            out_ahb = nullptr;
+            out_dmabuf_fd.reset();
+            if (AHardwareBuffer_allocate(&desc, &out_ahb) != 0 || out_ahb == nullptr) {
+                return false;
+            }
+            AHardwareBuffer_describe(out_ahb, &out_desc);
+            if (out_desc.stride == 0U) {
+                AHardwareBuffer_release(out_ahb);
+                out_ahb = nullptr;
+                return false;
+            }
+            const native_handle* nh = AHardwareBuffer_getNativeHandle(out_ahb);
+            if (nh == nullptr || nh->numFds < 1) {
+                AHardwareBuffer_release(out_ahb);
+                out_ahb = nullptr;
+                return false;
+            }
+            const auto* nh_fds = reinterpret_cast<const int*>(nh + 1);
+            if (nh_fds[0] < 0) {
+                AHardwareBuffer_release(out_ahb);
+                out_ahb = nullptr;
+                return false;
+            }
+            UniqueFd dup_fd(::fcntl(nh_fds[0], F_DUPFD_CLOEXEC, 0));
+            if (!dup_fd.valid() || ::fstat(dup_fd.get(), &out_st) != 0 || out_st.st_size <= 0) {
+                AHardwareBuffer_release(out_ahb);
+                out_ahb = nullptr;
+                return false;
+            }
+            out_dmabuf_fd = std::move(dup_fd);
+            return true;
+        };
+
+        AHardwareBuffer* ahb = nullptr;
+        AHardwareBuffer_Desc got_desc{};
+        UniqueFd dup_fd{};
+        struct stat st{};
+        if (!alloc_and_extract(req_desc, ahb, got_desc, dup_fd, st)) {
+            return false;
+        }
+
+        uint64_t dmabuf_bytes = static_cast<uint64_t>(st.st_size);
+        if (dmabuf_bytes < min_bytes) {
+            // Freedreno KGSL bo_cache rounds large DMA-HEAP requests up to bucket
+            // boundaries (e.g. 31.05 MiB -> 32 MiB) while rendering the linear
+            // image at offset 0 with width=desired_width, height=desired_height.
+            // Re-allocate with extra trailing rows so dmabuf->size >= min_bytes
+            // while preserving exact width & Gralloc row stride, then source-crop
+            // to (desired_width, desired_height) in ASurfaceTransaction_setGeometry.
+            const uint64_t stride_b = static_cast<uint64_t>(got_desc.stride) * 4ULL;
+            const uint64_t needed_rows = (min_bytes + stride_b - 1ULL) / stride_b;
+            AHardwareBuffer_release(ahb);
+            ahb = nullptr;
+            dup_fd.reset();
+            if (needed_rows <= static_cast<uint64_t>(desired_height) || needed_rows > 16384ULL) {
+                return false;
+            }
+            req_desc.height = static_cast<uint32_t>(needed_rows);
+            if (!alloc_and_extract(req_desc, ahb, got_desc, dup_fd, st)) {
+                return false;
+            }
+            dmabuf_bytes = static_cast<uint64_t>(st.st_size);
+        }
+
+        vk_log("export_ahb_dmabuf: logical=%ux%u alloc_h=%u fmt=0x%x stride_px=%u (%u B) dmabuf_bytes=%llu req=%llu",
+               desired_width, desired_height, got_desc.height, got_desc.format,
+               got_desc.stride, got_desc.stride * 4U,
+               static_cast<unsigned long long>(dmabuf_bytes),
+               static_cast<unsigned long long>(min_bytes));
+        if (dmabuf_bytes < min_bytes) {
+            AHardwareBuffer_release(ahb);
+            return false;
+        }
+
+        if (ahb_pool[chosen].occupied) {
+            destroy_ahb_slot(ahb_pool[chosen]);
+        }
+
+        auto& slot = ahb_pool[chosen];
+        slot.occupied = true;
+        slot.had_wl_binding = false;
+        slot.st_dev = st.st_dev;
+        slot.st_ino = st.st_ino;
+        slot.size = dmabuf_bytes;
+        slot.last_used = ++use_counter;
+        slot.width = desired_width;
+        slot.height = desired_height;
+        slot.alloc_height = got_desc.height;
+        slot.stride_px = got_desc.stride;
+        slot.stride_bytes = got_desc.stride * 4U;
+        slot.ahb_format = got_desc.format;
+        slot.wl_refs = 0U;
+        slot.sf_refs = 0U;
+        slot.ahb = ahb;
+
+        __android_log_print(
+            ANDROID_LOG_INFO, "wayland_core",
+            "exported Linear AHB pool[%zu] %ux%u fmt=0x%x stride_px=%u (%u B) size=%llu (req=%llu)",
+            chosen, slot.width, slot.height, slot.ahb_format,
+            slot.stride_px, slot.stride_bytes,
+            static_cast<unsigned long long>(dmabuf_bytes),
+            static_cast<unsigned long long>(min_bytes));
+
+        out_actual_bytes = dmabuf_bytes;
+        out_fd = std::move(dup_fd);
+        return true;
+    }
+#endif  // __ANDROID__
 
     void destroy_swapchain_only() noexcept {
         if (device != VK_NULL_HANDLE && swapchain != VK_NULL_HANDLE) {
@@ -194,14 +702,22 @@ struct EglRenderer::Impl {
         swapchain_images.clear();
     }
 
-    void destroy_swapchain() noexcept {
+    void destroy_vk_surface_and_swapchain() noexcept {
         destroy_swapchain_only();
         if (instance != VK_NULL_HANDLE && surface != VK_NULL_HANDLE) {
             vkDestroySurfaceKHR(instance, surface, nullptr);
             surface = VK_NULL_HANDLE;
         }
-        current_window = nullptr;
         swapchain_dirty = false;
+    }
+
+    void release_window_ref() noexcept {
+#ifdef __ANDROID__
+        if (current_window != nullptr) {
+            ANativeWindow_release(current_window);
+        }
+#endif
+        current_window = nullptr;
     }
 
     bool build_swapchain(uint32_t req_width, uint32_t req_height) noexcept {
@@ -236,7 +752,8 @@ struct EglRenderer::Impl {
 #ifdef __ANDROID__
         if (current_window != nullptr) {
             const int32_t win_fmt = ANativeWindow_getFormat(current_window);
-            if (win_fmt == AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM && has_swapchain_colorspace) {
+            if ((hdr_enabled || win_fmt == AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM) &&
+                has_swapchain_colorspace) {
                 uint32_t fmt_cnt = 0;
                 vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device, surface, &fmt_cnt, nullptr);
                 std::vector<VkSurfaceFormatKHR> surf_fmts(fmt_cnt);
@@ -308,11 +825,39 @@ struct EglRenderer::Impl {
                swapchain_width, swapchain_height, static_cast<int>(chosen_fmt), actual_count);
 #ifdef __ANDROID__
         __android_log_print(ANDROID_LOG_INFO, "wayland_core",
-                            "vk build_swapchain OK %ux%u fmt=%d cs=%d imgs=%u",
+                            "vk fallback build_swapchain OK %ux%u fmt=%d cs=%d imgs=%u",
                             swapchain_width, swapchain_height,
                             static_cast<int>(chosen_fmt), static_cast<int>(chosen_cs),
                             actual_count);
 #endif
+        return true;
+    }
+
+    bool ensure_swapchain_ready() noexcept {
+        if (device == VK_NULL_HANDLE || current_window == nullptr) {
+            return false;
+        }
+        if (surface == VK_NULL_HANDLE) {
+#ifdef __ANDROID__
+            VkAndroidSurfaceCreateInfoKHR surf_info{};
+            surf_info.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
+            surf_info.window = current_window;
+            VkResult surf_res = vkCreateAndroidSurfaceKHR(
+                instance, &surf_info, nullptr, &surface);
+            if (surf_res != VK_SUCCESS) {
+                vk_log("vkCreateAndroidSurfaceKHR failed: %d", static_cast<int>(surf_res));
+                __android_log_print(ANDROID_LOG_WARN, "wayland_core",
+                                    "vkCreateAndroidSurfaceKHR failed: %d",
+                                    static_cast<int>(surf_res));
+                return false;
+            }
+#else
+            return false;
+#endif
+        }
+        if (swapchain == VK_NULL_HANDLE || swapchain_dirty) {
+            return build_swapchain(desired_width, desired_height);
+        }
         return true;
     }
 
@@ -533,9 +1078,18 @@ struct EglRenderer::Impl {
             static_cast<VkDeviceSize>(buf.planes[0].stride) * (buf.height - 1u) +
             static_cast<VkDeviceSize>(buf.width) * 4u;
 
-        // Tier 1: Match zero-copy Adreno OPAQUE_FD buffer exported from our pool
+        bool is_from_ahb_pool = false;
         struct stat st{};
-        if (::fstat(buf.planes[0].fd.get(), &st) == 0) {
+        const bool have_stat = (::fstat(buf.planes[0].fd.get(), &st) == 0);
+#ifdef __ANDROID__
+        if (have_stat) {
+            size_t ahb_idx = 0;
+            is_from_ahb_pool = find_ahb_slot_by_stat(st, ahb_idx);
+        }
+#endif
+
+        // Tier 1: Match zero-copy Adreno OPAQUE_FD buffer exported from our VkBuffer pool
+        if (have_stat && !is_from_ahb_pool) {
             for (size_t i = 0; i < export_pool.size(); ++i) {
                 auto& slot = export_pool[i];
                 if (slot.occupied && slot.st_dev == st.st_dev && slot.st_ino == st.st_ino &&
@@ -559,7 +1113,7 @@ struct EglRenderer::Impl {
                     slot.last_used = victim->last_used;
 #ifdef __ANDROID__
                     __android_log_print(ANDROID_LOG_INFO, "wayland_core",
-                                        "dmabuf uid=%llu matched ZERO-COPY pool[%zu] (%ux%u fmt=0x%x stride=%u)",
+                                        "dmabuf uid=%llu matched VkBuffer pool[%zu] (%ux%u fmt=0x%x stride=%u)",
                                         static_cast<unsigned long long>(buf.uid), i,
                                         buf.width, buf.height, buf.format, buf.planes[0].stride);
 #endif
@@ -569,8 +1123,8 @@ struct EglRenderer::Impl {
         }
 
         // Tier 2: Direct Vulkan external memory import (DMA_BUF_EXT or compatible OPAQUE_FD)
-        if ((has_dmabuf_ext || has_ext_mem_fd) && buf.planes[0].offset == 0u &&
-            buf.planes[0].stride == buf.width * 4u) {
+        if (!is_from_ahb_pool && (has_dmabuf_ext || has_ext_mem_fd) &&
+            buf.planes[0].offset == 0u && buf.planes[0].stride == buf.width * 4u) {
             UniqueFd dup_fd = buf.planes[0].fd.dup_cloexec();
             if (dup_fd.valid()) {
                 const VkExternalMemoryHandleTypeFlagBits handle_type =
@@ -678,7 +1232,7 @@ struct EglRenderer::Impl {
         victim->occupied = true;
 #ifdef __ANDROID__
         __android_log_print(ANDROID_LOG_INFO, "wayland_core",
-                            "dmabuf uid=%llu using persistent-mmap GPU blit (%ux%u fmt=0x%x stride=%u)",
+                            "dmabuf uid=%llu using fallback persistent-mmap GPU blit (%ux%u fmt=0x%x stride=%u)",
                             static_cast<unsigned long long>(buf.uid),
                             buf.width, buf.height, buf.format, buf.planes[0].stride);
 #endif
@@ -702,8 +1256,37 @@ struct EglRenderer::Impl {
 
 EglRenderer::~EglRenderer() noexcept {
     if (impl_ != nullptr) {
+#ifdef __ANDROID__
+        impl_->retire_scanout_layer();
+        impl_->parent_sc = nullptr;
+        for (ScanoutHoldNode* node : impl_->retiring_nodes) {
+            if (node != nullptr) {
+                if (node->ahb != nullptr) {
+                    AHardwareBuffer_release(node->ahb);
+                    node->ahb = nullptr;
+                }
+                node->detach_listeners();
+                delete node;
+            }
+        }
+        impl_->retiring_nodes.clear();
+        if (impl_->sc_bridge != nullptr) {
+            {
+                std::lock_guard<std::mutex> lock(impl_->sc_bridge->mtx);
+                impl_->sc_bridge->alive = false;
+                impl_->sc_bridge->wakeup = nullptr;
+                impl_->sc_bridge->completed.clear();
+            }
+            impl_->sc_bridge->release();
+            impl_->sc_bridge = nullptr;
+        }
+        for (auto& slot : impl_->ahb_pool) {
+            impl_->destroy_ahb_slot(slot);
+        }
+#endif
         purge_all_images();
-        impl_->destroy_swapchain();
+        impl_->destroy_vk_surface_and_swapchain();
+        impl_->release_window_ref();
         if (impl_->device != VK_NULL_HANDLE) {
             if (impl_->staging_mapped != nullptr && impl_->staging_mem != VK_NULL_HANDLE) {
                 vkUnmapMemory(impl_->device, impl_->staging_mem);
@@ -742,6 +1325,14 @@ bool EglRenderer::init_display() noexcept {
     if (impl == nullptr) {
         return false;
     }
+
+#ifdef __ANDROID__
+    impl->sc_bridge = new (std::nothrow) ScanoutCompletionBridge();
+    if (impl->sc_bridge == nullptr) {
+        delete impl;
+        return false;
+    }
+#endif
 
     VkApplicationInfo app_info{};
     app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
@@ -782,6 +1373,10 @@ bool EglRenderer::init_display() noexcept {
     VkResult res_inst = vkCreateInstance(&inst_info, nullptr, &impl->instance);
     if (res_inst != VK_SUCCESS) {
         vk_log("vkCreateInstance failed: %d", static_cast<int>(res_inst));
+#ifdef __ANDROID__
+        impl->sc_bridge->release();
+        impl->sc_bridge = nullptr;
+#endif
         delete impl;
         return false;
     }
@@ -790,6 +1385,10 @@ bool EglRenderer::init_display() noexcept {
     vkEnumeratePhysicalDevices(impl->instance, &gpu_count, nullptr);
     if (gpu_count == 0u) {
         vkDestroyInstance(impl->instance, nullptr);
+#ifdef __ANDROID__
+        impl->sc_bridge->release();
+        impl->sc_bridge = nullptr;
+#endif
         delete impl;
         return false;
     }
@@ -870,6 +1469,10 @@ bool EglRenderer::init_display() noexcept {
     if (res_dev != VK_SUCCESS) {
         vk_log("vkCreateDevice failed: %d", static_cast<int>(res_dev));
         vkDestroyInstance(impl->instance, nullptr);
+#ifdef __ANDROID__
+        impl->sc_bridge->release();
+        impl->sc_bridge = nullptr;
+#endif
         delete impl;
         return false;
     }
@@ -934,7 +1537,7 @@ bool EglRenderer::init_display() noexcept {
     vk_log("init_display OK");
 #ifdef __ANDROID__
     __android_log_print(ANDROID_LOG_INFO, "wayland_core",
-                        "vk init_display OK (ext_mem_fd=%d dmabuf=%d sync_fd=%d)",
+                        "vk+sc init_display OK (ext_mem_fd=%d dmabuf=%d sync_fd=%d)",
                         impl->has_ext_mem_fd ? 1 : 0,
                         impl->has_dmabuf_ext ? 1 : 0,
                         impl->fence_exportable ? 1 : 0);
@@ -942,13 +1545,52 @@ bool EglRenderer::init_display() noexcept {
     return true;
 }
 
+void EglRenderer::bind_wakeup(WakeupEventFd* wakeup) noexcept {
+#ifdef __ANDROID__
+    if (impl_ != nullptr && impl_->sc_bridge != nullptr) {
+        std::lock_guard<std::mutex> lock(impl_->sc_bridge->mtx);
+        impl_->sc_bridge->wakeup = wakeup;
+    }
+#else
+    (void)wakeup;
+#endif
+}
+
+void EglRenderer::configure_target(uint32_t width,
+                                   uint32_t height,
+                                   uint32_t refresh_mhz,
+                                   bool hdr_enabled) noexcept {
+    if (impl_ == nullptr) {
+        return;
+    }
+    if (width > 0U && height > 0U) {
+        impl_->desired_width = width;
+        impl_->desired_height = height;
+        if (impl_->dst_width == 0U || impl_->dst_height == 0U) {
+            impl_->dst_width = width;
+            impl_->dst_height = height;
+        }
+    }
+    if (refresh_mhz > 0U) {
+        impl_->desired_refresh_mhz = refresh_mhz;
+    }
+    impl_->hdr_enabled = hdr_enabled;
+}
+
 bool EglRenderer::is_ready() const noexcept {
     return impl_ != nullptr && impl_->device != VK_NULL_HANDLE;
 }
 
 bool EglRenderer::can_export_dmabuf() const noexcept {
-    return impl_ != nullptr && impl_->device != VK_NULL_HANDLE &&
+    if (impl_ == nullptr) {
+        return false;
+    }
+#ifdef __ANDROID__
+    return true;
+#else
+    return impl_->device != VK_NULL_HANDLE &&
            impl_->has_ext_mem_fd && impl_->get_memory_fd != nullptr;
+#endif
 }
 
 bool EglRenderer::export_shared_dmabuf(uint64_t min_bytes,
@@ -956,11 +1598,34 @@ bool EglRenderer::export_shared_dmabuf(uint64_t min_bytes,
                                        uint64_t& out_actual_bytes) noexcept {
     out_fd.reset();
     out_actual_bytes = 0;
-    if (!can_export_dmabuf() || min_bytes == 0u || min_bytes > kMaxExportBytes) {
+    if (impl_ == nullptr || min_bytes == 0u || min_bytes > kMaxExportBytes) {
         return false;
     }
 
-    // Find or reclaim an export pool slot
+#ifdef __ANDROID__
+    if (impl_->desired_width > 0U && impl_->desired_height > 0U) {
+        const uint64_t tight_bytes =
+            static_cast<uint64_t>(impl_->desired_width) *
+            static_cast<uint64_t>(impl_->desired_height) *
+            static_cast<uint64_t>(4U);
+        const uint64_t max_frame_bytes = std::min<uint64_t>(
+            kMaxExportBytes,
+            std::max<uint64_t>(tight_bytes * 2U,
+                               tight_bytes + static_cast<uint64_t>(16U * 1024U * 1024U)));
+        if (min_bytes >= tight_bytes && min_bytes <= max_frame_bytes) {
+            if (impl_->export_ahb_dmabuf(min_bytes, out_fd, out_actual_bytes)) {
+                return true;
+            }
+        }
+    }
+#endif
+
+    if (impl_->device == VK_NULL_HANDLE || !impl_->has_ext_mem_fd ||
+        impl_->get_memory_fd == nullptr) {
+        return false;
+    }
+
+    // Find or reclaim a Vulkan OPAQUE_FD export pool slot for non-AHB allocations
     size_t chosen_slot = SIZE_MAX;
     uint64_t oldest_tick = UINT64_MAX;
     for (size_t i = 0; i < impl_->export_pool.size(); ++i) {
@@ -1004,8 +1669,6 @@ bool EglRenderer::export_shared_dmabuf(uint64_t min_bytes,
     vkGetBufferMemoryRequirements(impl_->device, shared_buf, &bmr);
     const VkDeviceSize alloc_sz = std::max(aligned_req, bmr.size);
 
-    // Prefer unified DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT so container Mesa KGSL
-    // supports both GPU FBO rendering and CPU mmap fallback seamlessly.
     uint32_t mt = find_memory_type(
         impl_->mem_props, bmr.memoryTypeBits,
         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
@@ -1086,13 +1749,36 @@ bool EglRenderer::export_shared_dmabuf(uint64_t min_bytes,
 std::vector<FormatModifier> EglRenderer::query_dmabuf_formats() const noexcept {
     constexpr uint64_t kModLinear = 0ULL;
     constexpr uint64_t kModInvalid = 0x00ffffffffffffffULL;
-    constexpr uint32_t kFormats[] = {
-        0x34324241u,  // ABGR8888 (native RGBA)
-        0x34324258u,  // XBGR8888 (native RGBX)
+#ifdef __ANDROID__
+    // Advertise 8-bit RGBA/RGBX and BGRA/BGRX in SDR mode (Turnip Vulkan Wayland
+    // WSI mandates ARGB8888/XRGB8888 for surface support); include 10-bit
+    // ABGR2101010/XBGR2101010 in HDR10 mode matching R10G10B10A2_UNORM.
+    std::vector<FormatModifier> out;
+    if (impl_ != nullptr && impl_->hdr_enabled) {
+        out.push_back(FormatModifier{0x30334241u, kModLinear});
+        out.push_back(FormatModifier{0x30334241u, kModInvalid});
+        out.push_back(FormatModifier{0x30334258u, kModLinear});
+        out.push_back(FormatModifier{0x30334258u, kModInvalid});
+    }
+    constexpr uint32_t kSdrFormats[] = {
+        0x34324241u,  // ABGR8888
+        0x34324258u,  // XBGR8888
         0x34325241u,  // ARGB8888
         0x34325258u,  // XRGB8888
-        0x30334241u,  // ABGR2101010 (HDR10)
-        0x30334258u,  // XBGR2101010 (HDR10)
+    };
+    for (uint32_t fmt : kSdrFormats) {
+        out.push_back(FormatModifier{fmt, kModLinear});
+        out.push_back(FormatModifier{fmt, kModInvalid});
+    }
+    return out;
+#else
+    constexpr uint32_t kFormats[] = {
+        0x34324241u,  // ABGR8888
+        0x34324258u,  // XBGR8888
+        0x34325241u,  // ARGB8888
+        0x34325258u,  // XRGB8888
+        0x30334241u,  // ABGR2101010
+        0x30334258u,  // XBGR2101010
         0x30335241u,  // ARGB2101010
         0x30335258u,  // XRGB2101010
     };
@@ -1103,56 +1789,373 @@ std::vector<FormatModifier> EglRenderer::query_dmabuf_formats() const noexcept {
         out.push_back(FormatModifier{fmt, kModInvalid});
     }
     return out;
+#endif
 }
 
 wc_status_t EglRenderer::set_window(ANativeWindow* window,
                                     uint32_t width,
                                     uint32_t height) noexcept {
-    vk_log("set_window(%p, %u, %u)", static_cast<void*>(window), width, height);
-    if (impl_ == nullptr || impl_->device == VK_NULL_HANDLE) {
-        return window == nullptr ? WC_OK : WC_ERR_EGL;
+    bool inferred_hdr = false;
+#ifdef __ANDROID__
+    if (window != nullptr) {
+        inferred_hdr =
+            (ANativeWindow_getFormat(window) == AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM);
     }
-    impl_->destroy_swapchain();
-    if (window == nullptr) {
+#endif
+    return set_surface_control(nullptr, window, width, height, width, height, 0U, inferred_hdr);
+}
+
+wc_status_t EglRenderer::set_surface_control(ASurfaceControl* surface_control,
+                                             ANativeWindow* window,
+                                             uint32_t width,
+                                             uint32_t height,
+                                             uint32_t dst_width,
+                                             uint32_t dst_height,
+                                             uint32_t refresh_mhz,
+                                             bool hdr_enabled) noexcept {
+    vk_log("set_surface_control(sc=%p, win=%p, %ux%u -> %ux%u, hz=%u, hdr=%d)",
+           static_cast<void*>(surface_control), static_cast<void*>(window),
+           width, height, dst_width, dst_height, refresh_mhz, hdr_enabled ? 1 : 0);
+    if (impl_ == nullptr || impl_->device == VK_NULL_HANDLE) {
+        return (surface_control == nullptr && window == nullptr) ? WC_OK : WC_ERR_EGL;
+    }
+
+#ifdef __ANDROID__
+    impl_->retire_scanout_layer();
+#endif
+    impl_->destroy_vk_surface_and_swapchain();
+    impl_->release_window_ref();
+    impl_->parent_sc = nullptr;
+
+    if (surface_control == nullptr && window == nullptr) {
         return WC_OK;
     }
 
-    impl_->current_window = window;
-    impl_->desired_width = width;
-    impl_->desired_height = height;
-
 #ifdef __ANDROID__
-    VkAndroidSurfaceCreateInfoKHR surf_info{};
-    surf_info.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
-    surf_info.window = window;
-    VkResult surf_res = vkCreateAndroidSurfaceKHR(
-        impl_->instance, &surf_info, nullptr, &impl_->surface);
-    if (surf_res != VK_SUCCESS) {
-        impl_->current_window = nullptr;
-        vk_log("vkCreateAndroidSurfaceKHR failed: %d", static_cast<int>(surf_res));
-        __android_log_print(ANDROID_LOG_WARN, "wayland_core",
-                            "vkCreateAndroidSurfaceKHR failed: %d", static_cast<int>(surf_res));
-        return WC_ERR_EGL;
+    if (window != nullptr) {
+        ANativeWindow_acquire(window);
     }
 #endif
-
-    if (!impl_->build_swapchain(width, height)) {
-        impl_->destroy_swapchain();
-        return WC_ERR_EGL;
+    impl_->current_window = window;
+    impl_->parent_sc = surface_control;
+    if (width > 0U && height > 0U) {
+        impl_->desired_width = width;
+        impl_->desired_height = height;
     }
+    impl_->dst_width = (dst_width > 0U) ? dst_width : impl_->desired_width;
+    impl_->dst_height = (dst_height > 0U) ? dst_height : impl_->desired_height;
+    if (refresh_mhz > 0U) {
+        impl_->desired_refresh_mhz = refresh_mhz;
+    }
+    impl_->hdr_enabled = hdr_enabled;
+
+#ifdef __ANDROID__
+    __android_log_print(
+        ANDROID_LOG_INFO, "wayland_core",
+        "set_surface_control OK sc=%p win=%p buf=%ux%u dst=%ux%u hz=%u hdr=%d",
+        static_cast<void*>(surface_control), static_cast<void*>(window),
+        impl_->desired_width, impl_->desired_height,
+        impl_->dst_width, impl_->dst_height,
+        impl_->desired_refresh_mhz, hdr_enabled ? 1 : 0);
     return WC_OK;
+#else
+    return impl_->ensure_swapchain_ready() ? WC_OK : WC_ERR_EGL;
+#endif
 }
 
-void EglRenderer::notify_output_resize(uint32_t width, uint32_t height) noexcept {
+void EglRenderer::notify_output_resize(uint32_t width,
+                                       uint32_t height,
+                                       uint32_t refresh_mhz) noexcept {
     if (impl_ == nullptr || width == 0u || height == 0u) {
         return;
     }
+    const bool tracked_native_size =
+        (impl_->dst_width == impl_->desired_width &&
+         impl_->dst_height == impl_->desired_height) ||
+        impl_->dst_width == 0U || impl_->dst_height == 0U;
+
     impl_->desired_width = width;
     impl_->desired_height = height;
+    if (tracked_native_size) {
+        impl_->dst_width = width;
+        impl_->dst_height = height;
+    }
+    if (refresh_mhz > 0U) {
+        impl_->desired_refresh_mhz = refresh_mhz;
+    }
+#ifdef __ANDROID__
+    impl_->sc_geo_valid = false;
+#endif
     if (impl_->swapchain != VK_NULL_HANDLE &&
         (impl_->swapchain_width != width || impl_->swapchain_height != height)) {
         impl_->swapchain_dirty = true;
     }
+}
+
+void EglRenderer::register_dmabuf_uid(uint64_t uid, int dmabuf_fd) noexcept {
+#ifdef __ANDROID__
+    if (impl_ == nullptr || uid == 0ULL || dmabuf_fd < 0) {
+        return;
+    }
+    struct stat st{};
+    if (::fstat(dmabuf_fd, &st) != 0) {
+        return;
+    }
+    size_t slot_idx = 0;
+    if (!impl_->find_ahb_slot_by_stat(st, slot_idx)) {
+        return;
+    }
+    for (auto& binding : impl_->uid_bindings) {
+        if (!binding.occupied) {
+            binding.occupied = true;
+            binding.uid = uid;
+            binding.slot_index = slot_idx;
+            impl_->ahb_pool[slot_idx].wl_refs += 1U;
+            impl_->ahb_pool[slot_idx].had_wl_binding = true;
+            impl_->ahb_pool[slot_idx].last_used = ++impl_->use_counter;
+            return;
+        }
+    }
+#else
+    (void)uid;
+    (void)dmabuf_fd;
+#endif
+}
+
+bool EglRenderer::try_direct_scanout(PendingCommit& commit) noexcept {
+#ifdef __ANDROID__
+    if (impl_ == nullptr || commit.dmabuf == nullptr) {
+        return false;
+    }
+    if (impl_->parent_sc == nullptr && impl_->current_window == nullptr) {
+        return false;
+    }
+    const DmabufDesc& buf = *commit.dmabuf;
+    vk_log("try_direct_scanout: uid=%llu %ux%u fmt=0x%x mod=0x%llx planes=%u off=%u stride=%u y_inv=%d",
+           static_cast<unsigned long long>(buf.uid),
+           buf.width, buf.height, buf.format,
+           static_cast<unsigned long long>(buf.modifier),
+           buf.num_planes, buf.planes[0].offset, buf.planes[0].stride,
+           buf.y_invert ? 1 : 0);
+    if (buf.num_planes != 1U || !buf.planes[0].fd.valid() ||
+        buf.planes[0].offset != 0U || buf.y_invert ||
+        buf.width == 0U || buf.height == 0U) {
+        return false;
+    }
+
+    // Fast path: check uid_bindings first, fallback to fstat inode lookup
+    size_t slot_idx = SIZE_MAX;
+    for (const auto& binding : impl_->uid_bindings) {
+        if (binding.occupied && binding.uid == buf.uid &&
+            binding.slot_index < impl_->ahb_pool.size() &&
+            impl_->ahb_pool[binding.slot_index].occupied) {
+            slot_idx = binding.slot_index;
+            break;
+        }
+    }
+    if (slot_idx == SIZE_MAX) {
+        struct stat st{};
+        if (::fstat(buf.planes[0].fd.get(), &st) != 0 ||
+            !impl_->find_ahb_slot_by_stat(st, slot_idx)) {
+            return false;
+        }
+    }
+
+    auto& slot = impl_->ahb_pool[slot_idx];
+    if (slot.ahb == nullptr ||
+        buf.width != slot.width ||
+        buf.height == 0U ||
+        buf.height > slot.alloc_height ||
+        buf.planes[0].stride != slot.stride_bytes) {
+        if ((impl_->vk_frames % 120U) == 0U) {
+            __android_log_print(
+                ANDROID_LOG_INFO, "wayland_core",
+                "direct scanout miss uid=%llu: dmabuf(%ux%u stride=%u) vs AHB(%ux%u stride=%u) -> Vulkan fallback",
+                static_cast<unsigned long long>(buf.uid),
+                buf.width, buf.height, buf.planes[0].stride,
+                slot.width, slot.height, slot.stride_bytes);
+        }
+        return false;
+    }
+
+    bool is_hdr10 = false;
+    if (!is_direct_format_match(buf.format, slot.ahb_format, is_hdr10)) {
+        if (!impl_->hdr_enabled) {
+            if (buf.format == 0x34324241u || buf.format == 0x34324258u) {
+                impl_->preferred_sdr_ahb_fmt = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
+            } else if (buf.format == 0x34325241u || buf.format == 0x34325258u) {
+                impl_->preferred_sdr_ahb_fmt = kAhbFormatBgra8888;
+            }
+        }
+        return false;
+    }
+
+    if (!impl_->ensure_scanout_layer()) {
+        return false;
+    }
+
+    // Disconnect lazy Vulkan fallback surface if it was previously active so
+    // BLASTBufferQueue holds 0 buffers and never competes with sc_layer.
+    if (impl_->surface != VK_NULL_HANDLE || impl_->swapchain != VK_NULL_HANDLE) {
+        impl_->destroy_vk_surface_and_swapchain();
+    }
+
+    auto* new_node = new (std::nothrow) ScanoutHoldNode();
+    if (new_node == nullptr) {
+        return false;
+    }
+
+    ASurfaceTransaction* txn = ASurfaceTransaction_create();
+    if (txn == nullptr) {
+        delete new_node;
+        return false;
+    }
+
+    if (!impl_->sc_visible) {
+        ASurfaceTransaction_setZOrder(txn, impl_->sc_layer, 1);
+        ASurfaceTransaction_setVisibility(
+            txn, impl_->sc_layer, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
+        ASurfaceTransaction_setBufferTransparency(
+            txn, impl_->sc_layer, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
+        impl_->sc_visible = true;
+    }
+
+    const ADataSpace target_ds = is_hdr10 ? ADATASPACE_BT2020_PQ : ADATASPACE_SRGB;
+    if (impl_->sc_last_dataspace != target_ds) {
+        ASurfaceTransaction_setBufferDataSpace(txn, impl_->sc_layer, target_ds);
+        impl_->sc_last_dataspace = target_ds;
+    }
+
+    const uint32_t target_dst_w = (impl_->dst_width > 0U) ? impl_->dst_width : buf.width;
+    const uint32_t target_dst_h = (impl_->dst_height > 0U) ? impl_->dst_height : buf.height;
+    if (!impl_->sc_geo_valid ||
+        impl_->sc_last_src_w != buf.width ||
+        impl_->sc_last_src_h != buf.height ||
+        impl_->sc_last_dst_w != target_dst_w ||
+        impl_->sc_last_dst_h != target_dst_h) {
+        ARect src_rect{0, 0, static_cast<int32_t>(buf.width), static_cast<int32_t>(buf.height)};
+        ARect dst_rect{0, 0, static_cast<int32_t>(target_dst_w), static_cast<int32_t>(target_dst_h)};
+        ASurfaceTransaction_setGeometry(
+            txn, impl_->sc_layer, src_rect, dst_rect, ANATIVEWINDOW_TRANSFORM_IDENTITY);
+        impl_->sc_geo_valid = true;
+        impl_->sc_last_src_w = buf.width;
+        impl_->sc_last_src_h = buf.height;
+        impl_->sc_last_dst_w = target_dst_w;
+        impl_->sc_last_dst_h = target_dst_h;
+    }
+
+    if (impl_->desired_refresh_mhz > 0U &&
+        impl_->sc_last_refresh_mhz != impl_->desired_refresh_mhz) {
+        const float hz = static_cast<float>(impl_->desired_refresh_mhz) / 1000.0f;
+        ASurfaceTransaction_setFrameRate(
+            txn, impl_->sc_layer, hz, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT);
+        impl_->sc_last_refresh_mhz = impl_->desired_refresh_mhz;
+    }
+
+    ARect dmg_rect{0, 0, static_cast<int32_t>(buf.width), static_cast<int32_t>(buf.height)};
+    if (!commit.full_damage && commit.damage_w > 0 && commit.damage_h > 0) {
+        const int32_t bw = static_cast<int32_t>(buf.width);
+        const int32_t bh = static_cast<int32_t>(buf.height);
+        const int32_t x0 = std::clamp(commit.damage_x, 0, bw);
+        const int32_t y0 = std::clamp(commit.damage_y, 0, bh);
+        const int32_t x1 = std::clamp(commit.damage_x + commit.damage_w, x0, bw);
+        const int32_t y1 = std::clamp(commit.damage_y + commit.damage_h, y0, bh);
+        if (x1 > x0 && y1 > y0) {
+            dmg_rect = ARect{x0, y0, x1, y1};
+        }
+    }
+    ASurfaceTransaction_setDamageRegion(txn, impl_->sc_layer, &dmg_rect, 1U);
+
+    const int acquire_fd = commit.acquire_fence.valid() ? commit.acquire_fence.release() : -1;
+    ASurfaceTransaction_setBuffer(txn, impl_->sc_layer, slot.ahb, acquire_fd);
+
+    // Park the previous latched buffer so its release fence is harvested in OnComplete
+    impl_->park_latched_for_retirement(txn);
+
+    AHardwareBuffer_acquire(slot.ahb);
+    slot.sf_refs += 1U;
+    slot.last_used = ++impl_->use_counter;
+
+    new_node->buffer_uid = commit.buffer_uid;
+    new_node->ahb_slot_index = slot_idx;
+    new_node->ahb = slot.ahb;
+    new_node->attach_resources(commit.buffer_res, commit.release_res);
+    commit.buffer_res = nullptr;
+    commit.release_res = nullptr;
+    impl_->latched_node = new_node;
+
+    ASurfaceTransaction_apply(txn);
+    ASurfaceTransaction_delete(txn);
+
+    if ((impl_->sc_frames++ % 120U) == 0U) {
+        vk_log("sc direct zero-copy present pool[%zu] %ux%u->%ux%u hdr=%d",
+               slot_idx, buf.width, buf.height, target_dst_w, target_dst_h, is_hdr10 ? 1 : 0);
+        __android_log_print(
+            ANDROID_LOG_INFO, "wayland_core",
+            "sc ZERO-COPY scanout pool[%zu] (%ux%u -> %ux%u stride=%u hdr=%d)",
+            slot_idx, buf.width, buf.height, target_dst_w, target_dst_h,
+            slot.stride_bytes, is_hdr10 ? 1 : 0);
+    }
+    return true;
+#else
+    (void)commit;
+    return false;
+#endif
+}
+
+void EglRenderer::drain_scanout_releases(ExplicitSyncManager* sync_mgr) noexcept {
+#ifdef __ANDROID__
+    if (impl_ == nullptr || impl_->sc_bridge == nullptr) {
+        return;
+    }
+    std::vector<CompletedScanoutItem> batch{};
+    {
+        std::lock_guard<std::mutex> lock(impl_->sc_bridge->mtx);
+        if (impl_->sc_bridge->completed.empty()) {
+            return;
+        }
+        batch.swap(impl_->sc_bridge->completed);
+    }
+
+    for (auto& item : batch) {
+        ScanoutHoldNode* matched = nullptr;
+        for (auto it = impl_->retiring_nodes.begin(); it != impl_->retiring_nodes.end(); ++it) {
+            if (*it != nullptr && (*it)->ticket_id == item.ticket_id) {
+                matched = *it;
+                impl_->retiring_nodes.erase(it);
+                break;
+            }
+        }
+        if (matched == nullptr) {
+            continue;
+        }
+        if (matched->ahb != nullptr) {
+            AHardwareBuffer_release(matched->ahb);
+            matched->ahb = nullptr;
+        }
+        if (matched->ahb_slot_index < impl_->ahb_pool.size()) {
+            auto& slot = impl_->ahb_pool[matched->ahb_slot_index];
+            if (slot.sf_refs > 0U) {
+                --slot.sf_refs;
+            }
+            if (slot.occupied && slot.sf_refs == 0U &&
+                slot.wl_refs == 0U && slot.had_wl_binding) {
+                impl_->destroy_ahb_slot(slot);
+            }
+        }
+
+        wl_resource* buf_res = matched->buffer_res;
+        wl_resource* rel_res = matched->release_res;
+        matched->detach_listeners();
+        delete matched;
+
+        if (sync_mgr != nullptr) {
+            sync_mgr->complete_buffer_release(buf_res, rel_res, std::move(item.release_fence));
+        }
+    }
+#else
+    (void)sync_mgr;
+#endif
 }
 
 bool EglRenderer::render_frame(const DmabufDesc& buf,
@@ -1163,13 +2166,17 @@ bool EglRenderer::render_frame(const DmabufDesc& buf,
                                bool /*full_damage*/,
                                UniqueFd& out_release_fence) noexcept {
     out_release_fence.reset();
-    if (impl_ == nullptr || impl_->device == VK_NULL_HANDLE ||
-        impl_->swapchain == VK_NULL_HANDLE) {
+    if (impl_ == nullptr || impl_->device == VK_NULL_HANDLE) {
         return false;
     }
 
-    if (impl_->swapchain_dirty) {
-        (void)impl_->build_swapchain(impl_->desired_width, impl_->desired_height);
+#ifdef __ANDROID__
+    if (impl_->sc_layer != nullptr) {
+        impl_->retire_scanout_layer();
+    }
+#endif
+    if (!impl_->ensure_swapchain_ready()) {
+        return false;
     }
 
     VkImageCacheEntry* src = impl_->get_or_import_entry(buf);
@@ -1177,7 +2184,6 @@ bool EglRenderer::render_frame(const DmabufDesc& buf,
         return false;
     }
 
-    // Wait for previous submission before touching staging_buf or command buffer
     vkWaitForFences(impl_->device, 1, &impl_->fence, VK_TRUE, UINT64_MAX);
 
     if (src->kind == CacheEntryKind::kMmapFallback) {
@@ -1416,11 +2422,11 @@ bool EglRenderer::render_frame(const DmabufDesc& buf,
         impl_->swapchain_dirty = true;
     }
     if ((impl_->vk_frames++ % 120u) == 0u || (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR)) {
-        vk_log("vk present res=%d kind=%u (%ux%u)",
+        vk_log("vk fallback present res=%d kind=%u (%ux%u)",
                static_cast<int>(res), static_cast<unsigned>(src->kind), src->width, src->height);
 #ifdef __ANDROID__
         __android_log_print(ANDROID_LOG_INFO, "wayland_core",
-                            "vk present res=%d kind=%u (%ux%u)",
+                            "vk fallback present res=%d kind=%u (%ux%u)",
                             static_cast<int>(res), static_cast<unsigned>(src->kind),
                             src->width, src->height);
 #endif
@@ -1433,14 +2439,18 @@ bool EglRenderer::render_shm_frame(const uint8_t* data,
                                    uint32_t height,
                                    uint32_t stride,
                                    uint32_t format) noexcept {
-    if (impl_ == nullptr || impl_->device == VK_NULL_HANDLE ||
-        impl_->swapchain == VK_NULL_HANDLE || data == nullptr ||
+    if (impl_ == nullptr || impl_->device == VK_NULL_HANDLE || data == nullptr ||
         width == 0u || height == 0u || stride < width * 4u) {
         return false;
     }
 
-    if (impl_->swapchain_dirty) {
-        (void)impl_->build_swapchain(impl_->desired_width, impl_->desired_height);
+#ifdef __ANDROID__
+    if (impl_->sc_layer != nullptr) {
+        impl_->retire_scanout_layer();
+    }
+#endif
+    if (!impl_->ensure_swapchain_ready()) {
+        return false;
     }
 
     vkWaitForFences(impl_->device, 1, &impl_->fence, VK_TRUE, UINT64_MAX);
@@ -1453,8 +2463,6 @@ bool EglRenderer::render_shm_frame(const uint8_t* data,
         return false;
     }
 
-    // WL_SHM_FORMAT_ARGB8888 (0) and WL_SHM_FORMAT_XRGB8888 (1) are BGRA in little-endian memory;
-    // swapchain is VK_FORMAT_R8G8B8A8_UNORM (RGBA in memory).
     const bool is_bgra = (format == 0u || format == 1u);
     const bool force_opaque = (format == 1u);
     auto* dst_bytes = static_cast<uint8_t*>(impl_->staging_mapped);
@@ -1570,10 +2578,38 @@ void EglRenderer::purge_buffer_uid(uint64_t uid) noexcept {
     if (impl_ == nullptr || impl_->device == VK_NULL_HANDLE) {
         return;
     }
-    vkDeviceWaitIdle(impl_->device);
-    for (auto& entry : impl_->cache) {
+#ifdef __ANDROID__
+    for (auto& binding : impl_->uid_bindings) {
+        if (binding.occupied && binding.uid == uid) {
+            const size_t slot_idx = binding.slot_index;
+            binding.occupied = false;
+            binding.uid = 0;
+            binding.slot_index = 0;
+            if (slot_idx < impl_->ahb_pool.size()) {
+                auto& slot = impl_->ahb_pool[slot_idx];
+                if (slot.wl_refs > 0U) {
+                    --slot.wl_refs;
+                }
+                if (slot.occupied && slot.wl_refs == 0U && slot.sf_refs == 0U) {
+                    impl_->destroy_ahb_slot(slot);
+                }
+            }
+        }
+    }
+#endif
+    bool found_vk_cache = false;
+    for (const auto& entry : impl_->cache) {
         if (entry.occupied && entry.uid == uid) {
-            impl_->destroy_cache_entry(entry, true);
+            found_vk_cache = true;
+            break;
+        }
+    }
+    if (found_vk_cache) {
+        vkDeviceWaitIdle(impl_->device);
+        for (auto& entry : impl_->cache) {
+            if (entry.occupied && entry.uid == uid) {
+                impl_->destroy_cache_entry(entry, true);
+            }
         }
     }
 }
@@ -1593,6 +2629,42 @@ void EglRenderer::purge_all_images() noexcept {
             impl_->destroy_export_slot(slot);
         }
     }
+#ifdef __ANDROID__
+    for (auto& binding : impl_->uid_bindings) {
+        binding = UidAhbBinding{};
+    }
+    for (auto& slot : impl_->ahb_pool) {
+        if (slot.occupied) {
+            slot.wl_refs = 0U;
+            if (slot.sf_refs == 0U) {
+                impl_->destroy_ahb_slot(slot);
+            } else {
+                slot.had_wl_binding = true;
+            }
+        }
+    }
+#endif
+}
+
+void EglRenderer::on_client_disconnected() noexcept {
+#ifdef __ANDROID__
+    if (impl_ == nullptr) {
+        return;
+    }
+    if (impl_->latched_node != nullptr) {
+        impl_->latched_node->detach_listeners();
+        impl_->latched_node->buffer_res = nullptr;
+        impl_->latched_node->release_res = nullptr;
+    }
+    for (ScanoutHoldNode* node : impl_->retiring_nodes) {
+        if (node != nullptr) {
+            node->detach_listeners();
+            node->buffer_res = nullptr;
+            node->release_res = nullptr;
+        }
+    }
+    impl_->retire_scanout_layer();
+#endif
 }
 
 }  // namespace wc
@@ -1606,6 +2678,8 @@ EglRenderer::~EglRenderer() noexcept {
     impl_ = nullptr;
 }
 bool EglRenderer::init_display() noexcept { return false; }
+void EglRenderer::bind_wakeup(WakeupEventFd*) noexcept {}
+void EglRenderer::configure_target(uint32_t, uint32_t, uint32_t, bool) noexcept {}
 bool EglRenderer::is_ready() const noexcept { return false; }
 bool EglRenderer::can_export_dmabuf() const noexcept { return false; }
 bool EglRenderer::export_shared_dmabuf(uint64_t, UniqueFd& out_fd, uint64_t& out_actual_bytes) noexcept {
@@ -1617,7 +2691,15 @@ std::vector<FormatModifier> EglRenderer::query_dmabuf_formats() const noexcept {
 wc_status_t EglRenderer::set_window(ANativeWindow* window, uint32_t, uint32_t) noexcept {
     return window == nullptr ? WC_OK : WC_ERR_EGL;
 }
-void EglRenderer::notify_output_resize(uint32_t, uint32_t) noexcept {}
+wc_status_t EglRenderer::set_surface_control(ASurfaceControl* sc, ANativeWindow* window,
+                                             uint32_t, uint32_t, uint32_t, uint32_t,
+                                             uint32_t, bool) noexcept {
+    return (sc == nullptr && window == nullptr) ? WC_OK : WC_ERR_EGL;
+}
+void EglRenderer::notify_output_resize(uint32_t, uint32_t, uint32_t) noexcept {}
+void EglRenderer::register_dmabuf_uid(uint64_t, int) noexcept {}
+bool EglRenderer::try_direct_scanout(PendingCommit&) noexcept { return false; }
+void EglRenderer::drain_scanout_releases(ExplicitSyncManager*) noexcept {}
 bool EglRenderer::render_frame(const DmabufDesc&, int32_t, int32_t, int32_t, int32_t, bool,
                                UniqueFd& out_release_fence) noexcept {
     out_release_fence.reset();
@@ -1628,6 +2710,7 @@ bool EglRenderer::render_shm_frame(const uint8_t*, uint32_t, uint32_t, uint32_t,
 }
 void EglRenderer::purge_buffer_uid(uint64_t) noexcept {}
 void EglRenderer::purge_all_images() noexcept {}
+void EglRenderer::on_client_disconnected() noexcept {}
 }  // namespace wc
 
 #endif  // WC_ENABLE_VULKAN

@@ -349,6 +349,18 @@ bool EglRenderer::is_ready() const noexcept {
     return impl_ != nullptr && impl_->display != EGL_NO_DISPLAY;
 }
 
+void EglRenderer::bind_wakeup(WakeupEventFd* /*wakeup*/) noexcept {}
+
+void EglRenderer::configure_target(uint32_t width,
+                                   uint32_t height,
+                                   uint32_t /*refresh_mhz*/,
+                                   bool /*hdr_enabled*/) noexcept {
+    if (impl_ != nullptr) {
+        impl_->surface_width = width;
+        impl_->surface_height = height;
+    }
+}
+
 bool EglRenderer::can_export_dmabuf() const noexcept {
     return false;
 }
@@ -361,12 +373,22 @@ bool EglRenderer::export_shared_dmabuf(uint64_t /*min_bytes*/,
     return false;
 }
 
-void EglRenderer::notify_output_resize(uint32_t width, uint32_t height) noexcept {
+void EglRenderer::notify_output_resize(uint32_t width,
+                                       uint32_t height,
+                                       uint32_t /*refresh_mhz*/) noexcept {
     if (impl_ != nullptr) {
         impl_->surface_width = width;
         impl_->surface_height = height;
     }
 }
+
+void EglRenderer::register_dmabuf_uid(uint64_t /*uid*/, int /*dmabuf_fd*/) noexcept {}
+
+bool EglRenderer::try_direct_scanout(PendingCommit& /*commit*/) noexcept {
+    return false;
+}
+
+void EglRenderer::drain_scanout_releases(ExplicitSyncManager* /*sync_mgr*/) noexcept {}
 
 std::vector<FormatModifier> EglRenderer::query_dmabuf_formats() const noexcept {
     std::vector<FormatModifier> out;
@@ -427,6 +449,17 @@ wc_status_t EglRenderer::set_window(ANativeWindow* window,
         return WC_ERR_EGL;
     }
     return WC_OK;
+}
+
+wc_status_t EglRenderer::set_surface_control(ASurfaceControl* /*surface_control*/,
+                                             ANativeWindow* window,
+                                             uint32_t width,
+                                             uint32_t height,
+                                             uint32_t /*dst_width*/,
+                                             uint32_t /*dst_height*/,
+                                             uint32_t /*refresh_mhz*/,
+                                             bool /*hdr_enabled*/) noexcept {
+    return set_window(window, width, height);
 }
 
 bool EglRenderer::render_frame(const DmabufDesc& buf,
@@ -521,5 +554,7 @@ void EglRenderer::purge_all_images() noexcept {
         entry.uid = 0;
     }
 }
+
+void EglRenderer::on_client_disconnected() noexcept {}
 
 }  // namespace wc
