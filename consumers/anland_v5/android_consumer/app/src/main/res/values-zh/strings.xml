@@ -411,4 +411,22 @@
     <string name="hdr_content_gain_hint">调节原生 HDR 内容亮度，范围 0.5×～2.0×，默认 1.0×。SDR 桌面亮度保持不变。修改会自动保存，并在更新后的后端中即时生效。高光仍受输出峰值限制；应用绘制在同一 HDR 画面内的菜单、字幕也会一起变化。</string>
     <string name="hdr_content_gain_value">%1$.2f×</string>
     <string name="hdr_content_gain_reset">恢复 1.0×</string>
+
+    <!-- Background keep-alive and whitelist guidance -->
+    <string name="section_keepalive">后台保活与白名单引导</string>
+    <string name="keepalive_battery_status_granted">电池优化白名单：已授予</string>
+    <string name="keepalive_battery_status_denied">电池优化白名单：未授予</string>
+    <string name="keepalive_btn_battery">授予电池优化白名单</string>
+    <string name="keepalive_btn_app_details">打开应用详情（允许完全后台 / 自启动）</string>
+    <string name="keepalive_btn_guide">查看锁定后台卡片引导</string>
+    <string name="keepalive_battery_already_granted">已加入电池优化白名单</string>
+    <string name="keepalive_hint">为防止切后台或划掉卡片导致 Wayland 会话与 Niri 桌面重启：\n1. 授予电池优化白名单，并在应用详情「耗电管理」中开启「允许完全后台行为」与「允许自启动」。\n2. 在多任务最近任务界面下拉 Anland 卡片，点击右上角「锁定」。</string>
+    <string name="keepalive_dialog_title">后台保活与锁定卡片引导</string>
+    <string name="keepalive_dialog_badge_ok">✓ 已通过 Root 自动授予后台白名单</string>
+    <string name="keepalive_dialog_badge_pending">! 未检测到电池白名单（可手动授权）</string>
+    <string name="keepalive_dialog_step1_title">1. 在多任务界面锁定卡片</string>
+    <string name="keepalive_dialog_step1_desc">上滑进入最近任务界面，下拉 Anland 卡片并点击右上角「锁定」，即可防止划卡强杀导致桌面重启。</string>
+    <string name="keepalive_dialog_step2_title">2. 允许完全后台与自启动</string>
+    <string name="keepalive_dialog_step2_desc">如未授予 Root 或仍遇系统清理，可在「应用详情 → 耗电管理」中确认已开启允许完全后台行为。</string>
+    <string name="keepalive_dialog_got_it">我知道了</string>
 </resources>

@@ -270,6 +270,14 @@
     <string name="notification_title">Anland</string>
     <string name="notification_text">Tap to open Settings</string>
 
+    <!-- Foreground display session service notification -->
+    <string name="session_notification_channel_name">Anland Display Session</string>
+    <string name="session_notification_channel_desc">Keeps Wayland display, audio, and input alive in background</string>
+    <string name="session_notification_title">Anland Desktop Running</string>
+    <string name="session_notification_text">Tap to return to desktop</string>
+    <string name="session_action_hot_reload">Hot Reload</string>
+    <string name="session_action_stop">Stop Session</string>
+
     <!-- Toasts -->
     <string name="toast_no_picker">No file picker available</string>
     <string name="toast_read_failed">Could not read file</string>
@@ -427,4 +435,22 @@
     <string name="hdr_content_gain_hint">Adjust native HDR content from 0.5× to 2.0× (default 1.0×). SDR desktop brightness stays unchanged. Changes are saved and applied immediately with updated backends. Highlights remain limited by the output peak; menus or subtitles drawn inside an HDR surface also change.</string>
     <string name="hdr_content_gain_value">%1$.2f×</string>
     <string name="hdr_content_gain_reset">Restore 1.0×</string>
+
+    <!-- Background keep-alive and whitelist guidance -->
+    <string name="section_keepalive">Background Keep-Alive &amp; Whitelist</string>
+    <string name="keepalive_battery_status_granted">Battery Optimization Whitelist: Granted</string>
+    <string name="keepalive_battery_status_denied">Battery Optimization Whitelist: Not Granted</string>
+    <string name="keepalive_btn_battery">Grant Battery Whitelist</string>
+    <string name="keepalive_btn_app_details">Open App Info (Background &amp; Auto-start)</string>
+    <string name="keepalive_btn_guide">View Background Lock Guide</string>
+    <string name="keepalive_battery_already_granted">Already in battery optimization whitelist</string>
+    <string name="keepalive_hint">To prevent the system from killing the Wayland session when switching or swiping away cards:\n1. Grant battery optimization whitelist and allow unrestricted background activity in App Info.\n2. Pull down the Anland card in Recents and tap the Lock icon.</string>
+    <string name="keepalive_dialog_title">Keep Desktop Alive in Background</string>
+    <string name="keepalive_dialog_badge_ok">✓ Battery Whitelist Auto-Granted</string>
+    <string name="keepalive_dialog_badge_pending">! Battery Whitelist Pending</string>
+    <string name="keepalive_dialog_step1_title">1. Lock Card in Recents</string>
+    <string name="keepalive_dialog_step1_desc">Open Recents (multitasking), pull down the Anland card, and tap the Lock icon to prevent system force-stop on swipe.</string>
+    <string name="keepalive_dialog_step2_title">2. Auto-Start &amp; Background</string>
+    <string name="keepalive_dialog_step2_desc">If Root is unavailable or you still see restarts, enable Auto-Start and Unrestricted Background in App Info.</string>
+    <string name="keepalive_dialog_got_it">Got it</string>
 </resources>

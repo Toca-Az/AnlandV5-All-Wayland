@@ -340,6 +340,9 @@ void process_commands(wc_core* core) noexcept {
             case wc::CoreCommandType::kSetNativeWindow: {
                 wc_status_t st = core->renderer.set_window(
                     cmd.window, cmd.width, cmd.height);
+                if (st == WC_OK && cmd.window != nullptr) {
+                    core->xdg_mgr.on_window_attached();
+                }
                 if (cmd.sync != nullptr) {
                     std::lock_guard<std::mutex> lock(cmd.sync->mtx);
                     cmd.sync->status = st;
@@ -354,6 +357,10 @@ void process_commands(wc_core* core) noexcept {
                     cmd.width, cmd.height,
                     cmd.dst_width, cmd.dst_height,
                     cmd.refresh_mhz, cmd.hdr_enabled);
+                if (st == WC_OK &&
+                    (cmd.window != nullptr || cmd.surface_control != nullptr)) {
+                    core->xdg_mgr.on_window_attached();
+                }
                 if (cmd.sync != nullptr) {
                     std::lock_guard<std::mutex> lock(cmd.sync->mtx);
                     cmd.sync->status = st;
@@ -381,6 +388,12 @@ void process_commands(wc_core* core) noexcept {
             case wc::CoreCommandType::kResetInput: {
                 core->seat_mgr.reset_input_state();
                 core->tablet_mgr.reset_input_state();
+                break;
+            }
+            case wc::CoreCommandType::kDisconnectClient: {
+                if (core->active_client != nullptr) {
+                    wl_client_destroy(core->active_client);
+                }
                 break;
             }
             case wc::CoreCommandType::kStop: {
@@ -1039,6 +1052,15 @@ WC_EXPORT wc_status_t wc_reset_input_state(wc_core_t* core) {
     }
     wc::CoreCommand cmd{};
     cmd.type = wc::CoreCommandType::kResetInput;
+    return push_command(core, cmd);
+}
+
+WC_EXPORT wc_status_t wc_disconnect_client(wc_core_t* core) {
+    if (core == nullptr) {
+        return WC_ERR_INVALID_ARG;
+    }
+    wc::CoreCommand cmd{};
+    cmd.type = wc::CoreCommandType::kDisconnectClient;
     return push_command(core, cmd);
 }
 

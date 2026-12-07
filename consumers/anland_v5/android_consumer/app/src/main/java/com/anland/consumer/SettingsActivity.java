@@ -14,6 +14,8 @@ import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.os.Bundle;
 import android.os.CountDownTimer;
+import android.os.PowerManager;
+import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
@@ -359,6 +361,7 @@ public class SettingsActivity extends Activity {
         LinearLayout root = newPage(R.string.cat_general_title);
         buildOrientationSection(root);
         buildNotificationSection(root);
+        buildKeepaliveSection(root);
         setContent(root);
     }
 
@@ -1191,6 +1194,114 @@ public class SettingsActivity extends Activity {
         notificationHint.setTextColor(Color.GRAY);
         notificationHint.setPadding(0, dp(4), 0, dp(8));
         root.addView(notificationHint);
+    }
+
+    private void buildKeepaliveSection(LinearLayout root) {
+        TextView header = new TextView(this);
+        header.setText(R.string.section_keepalive);
+        header.setTextSize(16);
+        header.setTypeface(null, Typeface.BOLD);
+        header.setPadding(0, dp(16), 0, dp(8));
+        root.addView(header);
+
+        PowerManager pm = getSystemService(PowerManager.class);
+        boolean ignoring = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+
+        TextView status = new TextView(this);
+        status.setText(ignoring ? R.string.keepalive_battery_status_granted
+                                : R.string.keepalive_battery_status_denied);
+        status.setTextSize(13);
+        status.setTextColor(ignoring ? Color.parseColor("#2E7D32") : Color.parseColor("#C62828"));
+        status.setPadding(0, 0, 0, dp(8));
+        root.addView(status);
+
+        Button batteryBtn = new Button(this);
+        batteryBtn.setText(R.string.keepalive_btn_battery);
+        batteryBtn.setOnClickListener(v -> {
+            PowerManager powerMgr = getSystemService(PowerManager.class);
+            if (powerMgr != null && powerMgr.isIgnoringBatteryOptimizations(getPackageName())) {
+                Toast.makeText(this, R.string.keepalive_battery_already_granted,
+                        Toast.LENGTH_SHORT).show();
+                status.setText(R.string.keepalive_battery_status_granted);
+                status.setTextColor(Color.parseColor("#2E7D32"));
+                return;
+            }
+            try {
+                Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                intent.setData(Uri.parse("package:" + getPackageName()));
+                startActivity(intent);
+            } catch (Exception e) {
+                Intent fallback = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                startActivity(fallback);
+            }
+        });
+        root.addView(batteryBtn);
+
+        Button detailsBtn = new Button(this);
+        detailsBtn.setText(R.string.keepalive_btn_app_details);
+        detailsBtn.setOnClickListener(v -> {
+            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            intent.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(intent);
+        });
+        root.addView(detailsBtn);
+
+        Button guideBtn = new Button(this);
+        guideBtn.setText(R.string.keepalive_btn_guide);
+        guideBtn.setOnClickListener(v -> showKeepaliveGuideDialog(this, null));
+        root.addView(guideBtn);
+
+        TextView hint = new TextView(this);
+        hint.setText(R.string.keepalive_hint);
+        hint.setTextSize(12);
+        hint.setTextColor(Color.GRAY);
+        hint.setPadding(0, dp(8), 0, dp(8));
+        root.addView(hint);
+    }
+
+    static void showKeepaliveGuideDialog(Activity activity, Runnable onDone) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+        PowerManager pm = activity.getSystemService(PowerManager.class);
+        boolean ignoringBattery =
+                pm != null && pm.isIgnoringBatteryOptimizations(activity.getPackageName());
+
+        String statusLine = activity.getString(ignoringBattery
+                ? R.string.keepalive_battery_status_granted
+                : R.string.keepalive_battery_status_denied);
+        String msg = statusLine + "\n\n" + activity.getString(R.string.keepalive_hint);
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(
+                activity, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+                .setTitle(R.string.keepalive_dialog_title)
+                .setMessage(msg)
+                .setPositiveButton(R.string.keepalive_dialog_got_it, (d, w) -> {
+                    if (onDone != null) onDone.run();
+                });
+
+        if (!ignoringBattery) {
+            builder.setNeutralButton(R.string.keepalive_btn_battery, (d, w) -> {
+                if (onDone != null) onDone.run();
+                try {
+                    Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                    intent.setData(Uri.parse("package:" + activity.getPackageName()));
+                    activity.startActivity(intent);
+                } catch (Exception ignored) {
+                }
+            });
+        } else {
+            builder.setNeutralButton(R.string.keepalive_btn_app_details, (d, w) -> {
+                if (onDone != null) onDone.run();
+                Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                intent.setData(Uri.parse("package:" + activity.getPackageName()));
+                activity.startActivity(intent);
+            });
+        }
+        builder.setOnCancelListener(d -> {
+            if (onDone != null) onDone.run();
+        });
+        builder.show();
     }
 
     // ============================================================

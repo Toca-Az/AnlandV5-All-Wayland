@@ -1,11 +1,11 @@
 #!/bin/bash
-set -e
-while [ ! -S /run/user/1000/wayland-0 ]; do
-    sleep 1
-done
-if [ ! -S /tmp/dbus-anland ]; then
-    /usr/bin/dbus-daemon --session --fork --address=unix:path=/tmp/dbus-anland
+set -u
+
+exec 9>/tmp/anland-niri-supervisor.lock
+if ! flock -n 9; then
+    exit 0
 fi
+
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/root
 export SHELL=/bin/bash
@@ -16,29 +16,77 @@ export MESA_LOADER_DRIVER_OVERRIDE=kgsl
 export FD_KGSL_ENABLE_DMABUF=1
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/dbus-anland
 
-mkdir -p -m 0700 /tmp/pw-runtime
-if ! pgrep -x pipewire >/dev/null 2>&1; then
-    /usr/bin/pipewire </dev/null >/tmp/pipewire.log 2>&1 &
-    sleep 0.3
-    /usr/bin/wireplumber </dev/null >/tmp/wireplumber.log 2>&1 &
-    /usr/bin/pipewire-pulse </dev/null >/tmp/pipewire-pulse.log 2>&1 &
-fi
-/usr/local/bin/anland-wayland-bridge --runtime-dir /run/user/1000 </dev/null >/tmp/anland-bridge.log 2>&1 &
+NIRI_PID=""
+STOP_REQUESTED=0
 
-SOCK_INO=$(stat -c %i /run/user/1000/wayland-0 2>/dev/null || echo "")
-if [ -f /usr/local/lib/libanland_dmabuf_preload.so ]; then
-    ANLAND_PRELOAD_ONCE=1 LD_PRELOAD=/usr/local/lib/libanland_dmabuf_preload.so /usr/local/bin/niri >/tmp/niri.log 2>&1 &
-else
-    /usr/local/bin/niri >/tmp/niri.log 2>&1 &
-fi
-NIRI_PID=$!
-
-while kill -0 "$NIRI_PID" 2>/dev/null; do
-    sleep 1
-    CUR_INO=$(stat -c %i /run/user/1000/wayland-0 2>/dev/null || echo "")
-    if [ -z "$CUR_INO" ] || [ "$CUR_INO" != "$SOCK_INO" ]; then
+cleanup() {
+    STOP_REQUESTED=1
+    if [ -n "$NIRI_PID" ] && kill -0 "$NIRI_PID" 2>/dev/null; then
         kill "$NIRI_PID" 2>/dev/null || true
         wait "$NIRI_PID" 2>/dev/null || true
-        exit 0
+    fi
+    exit 0
+}
+trap cleanup TERM INT
+
+ensure_session_services() {
+    if [ ! -S /tmp/dbus-anland ]; then
+        /usr/bin/dbus-daemon --session --fork --address=unix:path=/tmp/dbus-anland || true
+    fi
+    mkdir -p -m 0700 /tmp/pw-runtime
+    if ! pgrep -x pipewire >/dev/null 2>&1; then
+        /usr/bin/pipewire </dev/null >/tmp/pipewire.log 2>&1 &
+        sleep 0.2
+        /usr/bin/wireplumber </dev/null >/tmp/wireplumber.log 2>&1 &
+        /usr/bin/pipewire-pulse </dev/null >/tmp/pipewire-pulse.log 2>&1 &
+    fi
+    if ! pgrep -x anland-wayland-bridge >/dev/null 2>&1; then
+        /usr/local/bin/anland-wayland-bridge --runtime-dir /run/user/1000 </dev/null >/tmp/anland-bridge.log 2>&1 &
+    fi
+}
+
+RAPID_FAILS=0
+
+while [ "$STOP_REQUESTED" -eq 0 ]; do
+    while [ ! -S /run/user/1000/wayland-0 ]; do
+        [ "$STOP_REQUESTED" -eq 1 ] && exit 0
+        sleep 0.2
+    done
+
+    ensure_session_services
+
+    SOCK_INO=$(stat -c %i /run/user/1000/wayland-0 2>/dev/null || echo "")
+    START_TS=$(date +%s)
+
+    if [ -f /usr/local/lib/libanland_dmabuf_preload.so ]; then
+        ANLAND_PRELOAD_ONCE=1 LD_PRELOAD=/usr/local/lib/libanland_dmabuf_preload.so /usr/local/bin/niri >/tmp/niri.log 2>&1 &
+    else
+        /usr/local/bin/niri >/tmp/niri.log 2>&1 &
+    fi
+    NIRI_PID=$!
+
+    while kill -0 "$NIRI_PID" 2>/dev/null; do
+        sleep 0.5
+        CUR_INO=$(stat -c %i /run/user/1000/wayland-0 2>/dev/null || echo "")
+        if [ -z "$CUR_INO" ] || [ "$CUR_INO" != "$SOCK_INO" ]; then
+            kill "$NIRI_PID" 2>/dev/null || true
+            break
+        fi
+    done
+
+    wait "$NIRI_PID" 2>/dev/null || true
+    NIRI_PID=""
+
+    END_TS=$(date +%s)
+    if [ $((END_TS - START_TS)) -lt 2 ]; then
+        RAPID_FAILS=$((RAPID_FAILS + 1))
+    else
+        RAPID_FAILS=0
+    fi
+
+    if [ "$RAPID_FAILS" -ge 5 ]; then
+        sleep 1
+    else
+        sleep 0.1
     fi
 done

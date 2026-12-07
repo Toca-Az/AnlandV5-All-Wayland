@@ -349,6 +349,10 @@ bool EglRenderer::is_ready() const noexcept {
     return impl_ != nullptr && impl_->display != EGL_NO_DISPLAY;
 }
 
+bool EglRenderer::has_window() const noexcept {
+    return impl_ != nullptr && impl_->surface != EGL_NO_SURFACE;
+}
+
 void EglRenderer::bind_wakeup(WakeupEventFd* /*wakeup*/) noexcept {}
 
 void EglRenderer::configure_target(uint32_t width,

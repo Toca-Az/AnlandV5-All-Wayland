@@ -93,8 +93,40 @@ public class MainActivity extends Activity
     // starts MainActivity with none, i.e. the default socket and window name "anland".
     static final String EXTRA_SOCKET_PATH = "socket_path";
     static final String EXTRA_WINDOW_NAME = "window_name";
-    // This window's own native transport instance (its own consumer_state handle).
+    // This window's own native transport instance (hosted by DisplaySessionService).
     private Native mNative;
+    private DisplaySessionService mSessionService;
+    private boolean mSessionBound = false;
+    private final android.content.ServiceConnection mSessionConnection =
+            new android.content.ServiceConnection() {
+                @Override
+                public void onServiceConnected(android.content.ComponentName name,
+                                               android.os.IBinder service) {
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
+                    mSessionService = ((DisplaySessionService.LocalBinder) service).getService();
+                    DisplaySessionService.SessionEntry entry =
+                            mSessionService.acquireSession(resolveSocketPath());
+                    mNative = entry.nativeHandle;
+                    clipboard = entry.clipboard;
+                    if (systemIme != null) {
+                        systemIme.setNative(mNative);
+                    }
+                    applyHdrBrightness(getSharedPreferences(PREFS_NAME, MODE_PRIVATE));
+                    if (surfaceReady && surfaceView != null) {
+                        if (viewWidth > 0 && viewHeight > 0) {
+                            mNative.setScreenSize(viewWidth, viewHeight);
+                        }
+                        scheduleReconnect(surfaceView.getHolder());
+                    }
+                }
+
+                @Override
+                public void onServiceDisconnected(android.content.ComponentName name) {
+                    mSessionService = null;
+                }
+            };
     // Keep the listener strongly referenced for this window's entire lifetime.
     // Paused HDR windows must also receive changes made from Settings.
     private final SharedPreferences.OnSharedPreferenceChangeListener hdrBrightnessListener =
@@ -172,6 +204,7 @@ public class MainActivity extends Activity
     private boolean mKeyboardFloating = false;
     // Persistent "tap to open Settings" notification, toggleable in Settings > General.
     private static final String KEY_NOTIFICATION_ENABLED = "settings_notification";
+    private static final String KEY_KEEPALIVE_GUIDE_SHOWN = "keepalive_guide_shown";
     private static final String KEY_AUTO_STRETCH = "auto_stretch";
     private boolean autoStretch = true;
     private float surfaceOffsetX = 0f;
@@ -515,6 +548,17 @@ public class MainActivity extends Activity
         }
     }
 
+    private void detachNativeSurface() {
+        tabletInput.cancelAll(SystemClock.uptimeMillis());
+        cancelOverlayTouches();
+        cancelPendingReconnect();
+        if (mNative != null)
+            mNative.detachSurface();
+        resetTabletIdentitySession();
+        connectedW = 0;
+        connectedH = 0;
+    }
+
     private void stopNativePipeline() {
         tabletInput.cancelAll(SystemClock.uptimeMillis());
         cancelOverlayTouches();
@@ -527,7 +571,7 @@ public class MainActivity extends Activity
     }
 
     private void scheduleReconnect(SurfaceHolder holder) {
-        if (displayFailed)
+        if (displayFailed || mNative == null)
             return;
         final android.view.Surface surface = holder.getSurface();
         if (surface == null || !surface.isValid())
@@ -817,14 +861,14 @@ public class MainActivity extends Activity
 
         sInstance = this;
 
-        // Each window owns its own native pipeline.
-        mNative = new Native();
+        // Bind to DisplaySessionService (ForegroundService) which owns wc_core across
+        // Activity lifecycle transitions and Recents swipe-aways.
+        Intent sessionIntent = new Intent(this, DisplaySessionService.class);
+        startForegroundService(sessionIntent);
+        mSessionBound = bindService(sessionIntent, mSessionConnection, BIND_AUTO_CREATE);
         SharedPreferences hdrPrefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         hdrPrefs.registerOnSharedPreferenceChangeListener(hdrBrightnessListener);
-        applyHdrBrightness(hdrPrefs);
         setTaskDescription(new ActivityManager.TaskDescription(mWindowName));
-
-        clipboard = new Clipboard(this, mNative);
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
@@ -1063,6 +1107,39 @@ public class MainActivity extends Activity
         root.post(this::syncPointerCapture);
 
         registerWindow();
+        ensureBackgroundWhitelistAndGuide();
+    }
+
+    private void ensureBackgroundWhitelistAndGuide() {
+        final String pkg = getPackageName();
+        Thread worker = new Thread(() -> {
+            String quotedPkg = SuCommand.shellQuote(pkg);
+            String cmd = "dumpsys deviceidle whitelist +" + quotedPkg
+                    + "; cmd appops set " + quotedPkg + " RUN_ANY_IN_BACKGROUND allow"
+                    + "; cmd appops set " + quotedPkg + " RUN_IN_BACKGROUND allow";
+            SuCommand.CommandResult res = new SuCommand.SuRunner().run(cmd, 4000L);
+            if (res.unavailable || res.timedOut || res.exitCode != 0) {
+                Log.w(TAG, "su background whitelist failed: exit=" + res.exitCode
+                        + " unavail=" + res.unavailable + " err=" + res.stderr);
+            } else {
+                Log.i(TAG, "su background whitelist applied for " + pkg);
+            }
+            lifecycleHandler.post(this::maybeShowKeepaliveGuide);
+        }, "anland-su-whitelist");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private void maybeShowKeepaliveGuide() {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        if (prefs.getBoolean(KEY_KEEPALIVE_GUIDE_SHOWN, false)) {
+            return;
+        }
+        SettingsActivity.showKeepaliveGuideDialog(this, () ->
+                prefs.edit().putBoolean(KEY_KEEPALIVE_GUIDE_SHOWN, true).apply());
     }
 
     private static final String NOTIFICATION_CHANNEL = "anland_channel";
@@ -2099,7 +2176,7 @@ public class MainActivity extends Activity
         DisplayManager dm = getSystemService(DisplayManager.class);
         if (dm != null)
             dm.unregisterDisplayListener(displayListener);
-        stopNativePipeline();
+        detachNativeSurface();
         abandonMediaAudioFocus();
     }
 
@@ -2134,14 +2211,21 @@ public class MainActivity extends Activity
         }
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm != null) nm.cancel(NOTIFICATION_ID);
-        // Release only THIS window's native pipeline (its consumer_state, audio bridge
-        // and camera client). The camera service itself is a process-global shared by
-        // every window, so it is intentionally not torn down here -- destroying it
-        // would cut the camera for the other open windows.
+        // Detach only this Activity's callback reference; wc_core, audio, and camera
+        // remain alive in DisplaySessionService for instant hot-restore.
         if (mNative != null) {
-            mNative.destroy();
+            mNative.setActivityTarget(null);
             mNative = null;
         }
+        clipboard = null;
+        if (systemIme != null) {
+            systemIme.setNative(null);
+        }
+        if (mSessionBound) {
+            unbindService(mSessionConnection);
+            mSessionBound = false;
+        }
+        mSessionService = null;
         cameraInited = false;
         super.onDestroy();
     }
@@ -2238,7 +2322,7 @@ public class MainActivity extends Activity
         lifecycleHandler.removeCallbacks(delayedSurfaceStop);
         viewWidth = width;
         viewHeight = height;
-        if (width > 0 && height > 0)
+        if (width > 0 && height > 0 && mNative != null)
             mNative.setScreenSize(width, height);
         updateDisplayRotation();
         ensurePointerPosition();
@@ -2268,7 +2352,7 @@ public class MainActivity extends Activity
             releaseScreenTouches();
         }
         releasePointerCapture(false);
-        stopNativePipeline();
+        detachNativeSurface();
     }
 
     @Override

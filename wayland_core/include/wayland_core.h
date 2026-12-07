@@ -157,6 +157,7 @@ wc_status_t wc_post_input(wc_core_t *core, const wc_input_event_t *ev);
 wc_status_t wc_post_text_utf8(wc_core_t *core, const char *utf8, size_t len);
 wc_status_t wc_post_clipboard_utf8(wc_core_t *core, const char *utf8, size_t len);
 wc_status_t wc_reset_input_state(wc_core_t *core);
+wc_status_t wc_disconnect_client(wc_core_t *core);
 int32_t wc_get_client_pid(const wc_core_t *core);
 
 wc_fd_watch_t *wc_watch_fd(wc_core_t *core, int fd, uint32_t mask,

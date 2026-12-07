@@ -57,7 +57,7 @@ public final class SystemIME {
 
     private final Activity activity;
     private final Host host;
-    private final Native mNative;
+    private Native mNative;
     private InputMethodManager imm;
     private EditText hiddenInput;
     /** Incremented whenever a pending show becomes obsolete (for example, hide). */
@@ -68,6 +68,10 @@ public final class SystemIME {
         this.host = host;
         this.mNative = n;
         initHiddenInput();
+    }
+
+    public void setNative(Native n) {
+        this.mNative = n;
     }
 
     /** The 1x1 hidden input the host adds to its content root. */
@@ -125,12 +129,16 @@ public final class SystemIME {
         if (mMirror.length() > MIRROR_CAP) {
             mMirror.delete(0, mMirror.length() - MIRROR_CAP);
         }
-        mNative.sendTextInput(text.getBytes(StandardCharsets.UTF_8));
+        if (mNative != null) {
+            mNative.sendTextInput(text.getBytes(StandardCharsets.UTF_8));
+        }
     }
 
     private void tapKey(int evdevCode) {
-        mNative.sendKey(0, evdevCode);
-        mNative.sendKey(1, evdevCode);
+        if (mNative != null) {
+            mNative.sendKey(0, evdevCode);
+            mNative.sendKey(1, evdevCode);
+        }
     }
 
     // Maps soft-keyboard characters to Android key codes so a bar modifier can be
@@ -302,9 +310,9 @@ public final class SystemIME {
                 return super.sendKeyEvent(event);
             }
             if (event.getAction() == KeyEvent.ACTION_DOWN) {
-                mNative.sendKey(0, evdev);
+                if (mNative != null) mNative.sendKey(0, evdev);
             } else if (event.getAction() == KeyEvent.ACTION_UP) {
-                mNative.sendKey(1, evdev);
+                if (mNative != null) mNative.sendKey(1, evdev);
                 // Keep the mirror consistent with a raw key edit. A backspace pops the
                 // tail; anything else (Enter, Tab, arrows, ...) moves the cursor or
                 // inserts content our tail-only model can't track, so drop the mirror

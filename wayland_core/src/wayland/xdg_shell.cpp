@@ -2,6 +2,7 @@
 #include "xdg-shell-server-protocol.h"
 
 #include <cstring>
+#include <ctime>
 #include <new>
 #include <utility>
 
@@ -43,6 +44,54 @@ struct XdgShellManager::Impl {
 
     wl_list pending_callbacks{};
     wl_list active_callbacks{};
+    wl_event_source* headless_frame_timer{nullptr};
+    bool headless_timer_armed{false};
+
+    static constexpr int kHeadlessFrameIntervalMs = 50;
+
+    static uint32_t monotonic_msec() noexcept {
+        struct timespec ts{};
+        if (::clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+            return 0U;
+        }
+        return static_cast<uint32_t>(
+            static_cast<uint64_t>(ts.tv_sec) * 1000ULL +
+            static_cast<uint64_t>(ts.tv_nsec) / 1000000ULL);
+    }
+
+    void disarm_headless_timer() noexcept {
+        if (headless_frame_timer != nullptr && headless_timer_armed) {
+            (void)wl_event_source_timer_update(headless_frame_timer, 0);
+            headless_timer_armed = false;
+        }
+    }
+
+    void flush_active_callbacks(uint32_t time_msec) noexcept {
+        const uint32_t ts = time_msec != 0U ? time_msec : monotonic_msec();
+        FrameCallbackNode* node = nullptr;
+        FrameCallbackNode* tmp = nullptr;
+        wl_list_for_each_safe(node, tmp, &active_callbacks, link) {
+            wl_list_remove(&node->link);
+            wl_resource* res = node->resource;
+            node->resource = nullptr;
+            if (res != nullptr) {
+                wl_resource_set_user_data(res, nullptr);
+                wl_callback_send_done(res, ts);
+                wl_resource_destroy(res);
+            }
+            delete node;
+        }
+    }
+
+    static int on_headless_frame_timer(void* data) noexcept {
+        auto* impl = static_cast<Impl*>(data);
+        if (impl == nullptr) {
+            return 0;
+        }
+        impl->headless_timer_armed = false;
+        impl->flush_active_callbacks(monotonic_msec());
+        return 0;
+    }
 
     Impl() noexcept {
         wl_list_init(&pending_callbacks);
@@ -561,6 +610,11 @@ void XdgShellManager::Impl::wm_base_get_xdg_surface(wl_client* client,
 
 XdgShellManager::~XdgShellManager() noexcept {
     if (impl_ != nullptr) {
+        if (impl_->headless_frame_timer != nullptr) {
+            wl_event_source_remove(impl_->headless_frame_timer);
+            impl_->headless_frame_timer = nullptr;
+            impl_->headless_timer_armed = false;
+        }
         impl_->clear_callback_list(&impl_->pending_callbacks);
         impl_->clear_callback_list(&impl_->active_callbacks);
         if (impl_->wm_base_global != nullptr) {
@@ -626,19 +680,39 @@ void XdgShellManager::notify_frame_presented(uint32_t time_msec) noexcept {
     if (impl_ == nullptr) {
         return;
     }
-    FrameCallbackNode* node = nullptr;
-    FrameCallbackNode* tmp = nullptr;
-    wl_list_for_each_safe(node, tmp, &impl_->active_callbacks, link) {
-        wl_list_remove(&node->link);
-        wl_resource* res = node->resource;
-        node->resource = nullptr;
-        if (res != nullptr) {
-            wl_resource_set_user_data(res, nullptr);
-            wl_callback_send_done(res, time_msec);
-            wl_resource_destroy(res);
+    const bool headless =
+        (impl_->core != nullptr && !impl_->core->renderer.has_window());
+    if (headless) {
+        if (wl_list_empty(&impl_->active_callbacks) != 0) {
+            return;
         }
-        delete node;
+        if (impl_->headless_timer_armed) {
+            return;
+        }
+        if (impl_->headless_frame_timer == nullptr && impl_->display != nullptr) {
+            wl_event_loop* loop = wl_display_get_event_loop(impl_->display);
+            if (loop != nullptr) {
+                impl_->headless_frame_timer = wl_event_loop_add_timer(
+                    loop, Impl::on_headless_frame_timer, impl_);
+            }
+        }
+        if (impl_->headless_frame_timer != nullptr &&
+            wl_event_source_timer_update(
+                impl_->headless_frame_timer, Impl::kHeadlessFrameIntervalMs) == 0) {
+            impl_->headless_timer_armed = true;
+            return;
+        }
     }
+    impl_->disarm_headless_timer();
+    impl_->flush_active_callbacks(time_msec);
+}
+
+void XdgShellManager::on_window_attached() noexcept {
+    if (impl_ == nullptr) {
+        return;
+    }
+    impl_->disarm_headless_timer();
+    impl_->flush_active_callbacks(Impl::monotonic_msec());
 }
 
 wl_resource* XdgShellManager::active_surface() const noexcept {
@@ -649,6 +723,8 @@ void XdgShellManager::on_client_disconnected() noexcept {
     if (impl_ == nullptr) {
         return;
     }
+    impl_->disarm_headless_timer();
+    impl_->detach_pending_buffer_listener();
     impl_->clear_callback_list(&impl_->pending_callbacks);
     impl_->clear_callback_list(&impl_->active_callbacks);
     impl_->surface_res = nullptr;

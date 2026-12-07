@@ -53,6 +53,15 @@ public final class Native {
         nativeStart(handle, surface, surfaceControl, clipboardTarget, activityTarget);
     }
     public void stop() { nativeStop(handle); }
+    public void detachSurface() {
+        if (handle != 0) nativeDetachSurface(handle);
+    }
+    public void setActivityTarget(Object activityTarget) {
+        if (handle != 0) nativeSetActivityTarget(handle, activityTarget);
+    }
+    public void disconnectClient() {
+        if (handle != 0) nativeDisconnectClient(handle);
+    }
     /** Mark this instance focused: its camera client receives real frames, others blank. */
     public void setFocused(boolean focused) { nativeSetFocused(handle, focused); }
     public void setCustomResolution(int width, int height) { nativeSetCustomResolution(handle, width, height); }
@@ -101,6 +110,9 @@ public final class Native {
                                            Object clipboardTarget,
                                            Object activityTarget);
     private static native void nativeStop(long handle);
+    private static native void nativeDetachSurface(long handle);
+    private static native void nativeSetActivityTarget(long handle, Object activityTarget);
+    private static native void nativeDisconnectClient(long handle);
     private static native void nativeSetCustomResolution(long handle, int width, int height);
     private static native void nativeSetScreenSize(long handle, int width, int height);
     private static native void nativeSetHdrSdrWhiteNits(long handle, int nits);

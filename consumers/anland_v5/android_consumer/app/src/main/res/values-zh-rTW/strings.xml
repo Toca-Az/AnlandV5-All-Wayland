@@ -400,4 +400,30 @@
     <string name="hdr_content_gain_hint">調整原生 HDR 內容亮度，範圍 0.5×～2.0×，預設 1.0×。SDR 桌面亮度保持不變。修改會自動儲存，並在更新後的後端中即時生效。高光仍受輸出峰值限制；應用程式繪製在同一 HDR 畫面內的選單、字幕也會一起變化。</string>
     <string name="hdr_content_gain_value">%1$.2f×</string>
     <string name="hdr_content_gain_reset">恢復 1.0×</string>
+
+    <!-- Foreground display session service notification -->
+    <string name="session_notification_channel_name">Anland 顯示工作階段</string>
+    <string name="session_notification_channel_desc">在背景保持 Wayland 顯示、音訊與輸入連線</string>
+    <string name="session_notification_title">Anland 桌面執行中</string>
+    <string name="session_notification_text">點擊返回桌面</string>
+    <string name="session_action_hot_reload">重啟桌面</string>
+    <string name="session_action_stop">停止工作階段</string>
+
+    <!-- Background keep-alive and whitelist guidance -->
+    <string name="section_keepalive">背景保活與白名單引導</string>
+    <string name="keepalive_battery_status_granted">電池最佳化白名單：已授予</string>
+    <string name="keepalive_battery_status_denied">電池最佳化白名單：未授予</string>
+    <string name="keepalive_btn_battery">授予電池最佳化白名單</string>
+    <string name="keepalive_btn_app_details">開啟應用程式詳情（允許背景 / 自啟動）</string>
+    <string name="keepalive_btn_guide">檢視鎖定背景卡片引導</string>
+    <string name="keepalive_battery_already_granted">已加入電池最佳化白名單</string>
+    <string name="keepalive_hint">為防止切換背景或滑掉卡片導致 Wayland 工作階段與 Niri 桌面重啟：\n1. 授予電池最佳化白名單，並在應用程式詳情「耗電管理」中開啟「允許完全背景行為」與「允許自啟動」。\n2. 在多工最近任務介面下拉 Anland 卡片，點擊右上角「鎖定」。</string>
+    <string name="keepalive_dialog_title">背景保活與鎖定卡片引導</string>
+    <string name="keepalive_dialog_badge_ok">✓ 已透過 Root 自動授予背景白名單</string>
+    <string name="keepalive_dialog_badge_pending">! 未偵測到電池白名單（可手動授權）</string>
+    <string name="keepalive_dialog_step1_title">1. 在多工介面鎖定卡片</string>
+    <string name="keepalive_dialog_step1_desc">上滑進入最近任務介面，下拉 Anland 卡片並點擊右上角「鎖定」，即可防止滑卡強殺導致桌面重啟。</string>
+    <string name="keepalive_dialog_step2_title">2. 允許完全背景與自啟動</string>
+    <string name="keepalive_dialog_step2_desc">如未授予 Root 或仍遇系統清理，可在「應用程式詳情 → 耗電管理」中確認已開啟允許完全背景行為。</string>
+    <string name="keepalive_dialog_got_it">我知道了</string>
 </resources>

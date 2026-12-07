@@ -130,7 +130,8 @@ enum class CoreCommandType : uint8_t {
     kSetSurfaceControl = 6,
     kWatchFd = 7,
     kUpdateWatchFd = 8,
-    kUnwatchFd = 9
+    kUnwatchFd = 9,
+    kDisconnectClient = 10
 };
 
 /* 必须保持 TriviallyCopyable 以存入无锁 SpscRing */
@@ -166,6 +167,7 @@ public:
                           uint32_t refresh_mhz,
                           bool hdr_enabled = false) noexcept;
     [[nodiscard]] bool is_ready() const noexcept;
+    [[nodiscard]] bool has_window() const noexcept;
     [[nodiscard]] bool can_export_dmabuf() const noexcept;
     [[nodiscard]] bool export_shared_dmabuf(uint64_t min_bytes,
                                             UniqueFd& out_fd,
@@ -273,6 +275,7 @@ public:
                             uint32_t height) noexcept;
     void request_resize(uint32_t width, uint32_t height) noexcept;
     void notify_frame_presented(uint32_t time_msec) noexcept;
+    void on_window_attached() noexcept;
     [[nodiscard]] wl_resource* active_surface() const noexcept;
     void on_client_disconnected() noexcept;
 

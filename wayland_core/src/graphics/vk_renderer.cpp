@@ -1581,6 +1581,11 @@ bool EglRenderer::is_ready() const noexcept {
     return impl_ != nullptr && impl_->device != VK_NULL_HANDLE;
 }
 
+bool EglRenderer::has_window() const noexcept {
+    return impl_ != nullptr &&
+           (impl_->current_window != nullptr || impl_->parent_sc != nullptr);
+}
+
 bool EglRenderer::can_export_dmabuf() const noexcept {
     if (impl_ == nullptr) {
         return false;
@@ -2681,6 +2686,7 @@ bool EglRenderer::init_display() noexcept { return false; }
 void EglRenderer::bind_wakeup(WakeupEventFd*) noexcept {}
 void EglRenderer::configure_target(uint32_t, uint32_t, uint32_t, bool) noexcept {}
 bool EglRenderer::is_ready() const noexcept { return false; }
+bool EglRenderer::has_window() const noexcept { return false; }
 bool EglRenderer::can_export_dmabuf() const noexcept { return false; }
 bool EglRenderer::export_shared_dmabuf(uint64_t, UniqueFd& out_fd, uint64_t& out_actual_bytes) noexcept {
     out_fd.reset();
