@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.18)
 project(anland_consumer C CXX)
 
-set(LIBDISPLAY_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../..)
+set(ANLAND_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../..)
 
 # ---------- Tracy profiler (https://github.com/wolfpld/tracy) ----------
 # Client is fetched at configure time and linked in as a static C++ library;
@@ -31,15 +31,11 @@ add_library(anland_consumer SHARED
     native_consumer.c
     native_audio.c
     camera_service.c
-    ${LIBDISPLAY_DIR}/libdisplay_consumer/display_consumer.c
-    ${LIBDISPLAY_DIR}/common/socket_utils.c
 )
 
 target_include_directories(anland_consumer PRIVATE
-    ${LIBDISPLAY_DIR}/libdisplay_consumer
-    ${LIBDISPLAY_DIR}/common
-    ${LIBDISPLAY_DIR}/libdisplay_producer
-    ${LIBDISPLAY_DIR}/wayland_core/include
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${ANLAND_ROOT}/wayland_core/include
 )
 
 target_compile_options(anland_consumer PRIVATE -O3 -flto)
@@ -55,44 +51,51 @@ target_link_libraries(anland_consumer
     mediandk
 )
 
-set(WAYLAND_CORE_SO "")
-foreach(_wc_candidate
-    "${LIBDISPLAY_DIR}/build_daemon_android/wayland_core/libwayland_core.so"
-    "${LIBDISPLAY_DIR}/../../build_daemon_android/wayland_core/libwayland_core.so"
-)
-    if(EXISTS "${_wc_candidate}")
-        set(WAYLAND_CORE_SO "${_wc_candidate}")
-        break()
-    endif()
-endforeach()
-
+set(WAYLAND_CORE_SO "" CACHE FILEPATH "Optional path to prebuilt libwayland_core.so")
 if(NOT WAYLAND_CORE_SO)
-    message(FATAL_ERROR
-        "Prebuilt libwayland_core.so not found at ${LIBDISPLAY_DIR}/build_daemon_android/wayland_core/libwayland_core.so. "
-        "Run ./build_daemon_android.sh first.")
+    foreach(_wc_candidate
+        "${ANLAND_ROOT}/build_wayland_android/wayland_core/libwayland_core.so"
+        "${ANLAND_ROOT}/build_android/wayland_core/libwayland_core.so"
+    )
+        if(EXISTS "${_wc_candidate}")
+            set(WAYLAND_CORE_SO "${_wc_candidate}")
+            break()
+        endif()
+    endforeach()
 endif()
 
-add_library(wayland_core_prebuilt SHARED IMPORTED)
-set_target_properties(wayland_core_prebuilt PROPERTIES
-    IMPORTED_LOCATION "${WAYLAND_CORE_SO}"
-)
-target_link_libraries(anland_consumer wayland_core_prebuilt)
+if(WAYLAND_CORE_SO AND EXISTS "${WAYLAND_CORE_SO}")
+    add_library(wayland_core_prebuilt SHARED IMPORTED)
+    set_target_properties(wayland_core_prebuilt PROPERTIES
+        IMPORTED_LOCATION "${WAYLAND_CORE_SO}"
+    )
+    target_link_libraries(anland_consumer wayland_core_prebuilt)
+else()
+    find_program(_wc_wayland_scanner wayland-scanner)
+    if(_wc_wayland_scanner AND EXISTS "${ANLAND_ROOT}/third_party/prebuilt/android-arm64/lib/libwayland-server.a")
+        set(WAYLAND_ROOT "${ANLAND_ROOT}/third_party/prebuilt/android-arm64" CACHE PATH "" FORCE)
+        set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+        add_subdirectory(${ANLAND_ROOT}/wayland_core wayland_core_build)
+        target_link_libraries(anland_consumer wayland_core)
+    else()
+        message(FATAL_ERROR
+            "Prebuilt libwayland_core.so not found at ${ANLAND_ROOT}/build_wayland_android/wayland_core/libwayland_core.so "
+            "and host wayland-scanner is unavailable. Run scripts/build_wayland_android.sh first.")
+    endif()
+endif()
 
 if(ANLAND_TRACY AND _wc_git_exe)
     target_link_libraries(anland_consumer tracy_client)
 endif()
 
-# Root helper for "connect with root" mode. Built as an executable but named
-# lib*.so so the Android packager extracts it into the app's nativeLibraryDir
-# with execute permission (requires useLegacyPackaging=true). Launched by the
-# app via `su -c` to connect the daemon socket and pass the fd back.
+# Root helper bundled as libfdhelper.so for legacy socket stat probes.
 add_executable(fdhelper
     fd_helper.c
-    ${LIBDISPLAY_DIR}/common/socket_utils.c
+    socket_utils.c
 )
 
 target_include_directories(fdhelper PRIVATE
-    ${LIBDISPLAY_DIR}/common
+    ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
 set_target_properties(fdhelper PROPERTIES
@@ -109,11 +112,11 @@ target_link_libraries(fdhelper log)
 # untrusted_app cannot read /dev/input itself.
 add_executable(inputgrab
     input_grab.c
-    ${LIBDISPLAY_DIR}/common/socket_utils.c
+    socket_utils.c
 )
 
 target_include_directories(inputgrab PRIVATE
-    ${LIBDISPLAY_DIR}/common
+    ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
 set_target_properties(inputgrab PROPERTIES
@@ -124,11 +127,7 @@ set_target_properties(inputgrab PROPERTIES
 
 target_link_libraries(inputgrab log)
 
-# Persistent root helper for foreground scheduling. It resolves the producer
-# with UNIX_DIAG, then either tracks KWin plus the active application's systemd
-# scope subtree and descendants or promotes the whole desktop session tree. It
-# restores every promoted process on focus changes (mode 1), fallback, EOF, or
-# shutdown.
+# Persistent root helper for foreground scheduling.
 # Same lib*.so packaging trick so it lands in nativeLibraryDir executable.
 add_executable(settopapp
     settopapp.c

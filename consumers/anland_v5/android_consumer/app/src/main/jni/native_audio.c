@@ -1,6 +1,5 @@
 #define _GNU_SOURCE
 #include "native_audio.h"
-#include "protocol.h"
 #include "tracy_zones.h"
 
 #include <aaudio/AAudio.h>
@@ -48,12 +47,7 @@ struct audio_bridge {
     volatile bool mic_enabled;
     volatile bool mic_active;
 
-    /* The live connection. Set by audio_set_ctx() from the render thread, read by
-     * the audio threads -- same lightweight convention as the event thread's
-     * s->ctx. get_audio_fd() returns -1 in fallback, so a stale-but-valid ctx just
-     * yields no fd rather than misbehaving. */
-    display_ctx *volatile ctx;
-
+    /* Zero-polling event loop & independent AF_UNIX SEQPACKET listener */
     pthread_t play_thread;
     pthread_t cap_thread;
 
@@ -166,10 +160,7 @@ static int audio_open_listener(const char *path)
 
 static int current_fd(struct audio_bridge *b)
 {
-    if (b->client_fd >= 0)
-        return b->client_fd;
-    display_ctx *ctx = b->ctx;
-    return ctx ? get_audio_fd(ctx) : -1;
+    return b ? b->client_fd : -1;
 }
 
 /* ---- playback ring helpers ---- */
@@ -971,16 +962,7 @@ void audio_stop(audio_bridge *b)
     b->play_ring_size = 0;
     play_ring_reset_locked(b);
     pthread_mutex_unlock(&b->play_lock);
-    b->ctx = NULL;
     LOGI("audio bridge stopped");
-}
-
-void audio_set_ctx(audio_bridge *b, display_ctx *ctx)
-{
-    if (b) {
-        b->ctx = ctx;
-        audio_wake(b);
-    }
 }
 
 void audio_set_mic_enabled(audio_bridge *b, int enabled)

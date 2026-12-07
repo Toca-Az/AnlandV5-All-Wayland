@@ -24,7 +24,6 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "protocol.h"
 #include "tracy_zones.h"
 
 #define TAG "AnlandCam"
@@ -972,56 +971,6 @@ static struct camera_client *camera_client_create_ex(void *owner, bool standalon
     LOGI("camera client %p created (%d cameras, standalone=%d)",
          c->owner, g_cam.num_cameras, standalone ? 1 : 0);
     return c;
-}
-
-static struct camera_client *camera_client_create(void *owner)
-{
-    return camera_client_create_ex(owner, false);
-}
-
-/* --- service_info callbacks (per instance via userdata = owner token) --- */
-
-struct resources camera_allocate_resource(uint32_t *args, void *userdata)
-{
-    (void)args;
-    struct resources res = { .service_type = SERVICE_TYPE_CAMERA, .type = -1, .num = 0, .fds = NULL };
-    if (!g_cam.ready)
-        return res;
-
-    pthread_mutex_lock(&g_cam.clients_lock);
-    struct camera_client *c = registry_find_locked(userdata);
-    pthread_mutex_unlock(&g_cam.clients_lock);
-    if (!c)
-        c = camera_client_create(userdata);   /* first allocate: create the channels */
-    if (!c)
-        return res;
-
-    res.type = 0;
-    res.num = (uint32_t)(1 + g_cam.num_cameras);
-    res.fds = c->alloc_fds;
-    LOGI("allocate_resource(owner=%p): %u fds", userdata, res.num);
-    return res;
-}
-
-void camera_free_resource(struct resources res, void *userdata)
-{
-    (void)res;
-    if (!g_cam.ready)
-        return;
-    /* Producer gone: only drop this client from the recording lists -- its channels
-     * (fds) stay alive for the window's lifetime. */
-    pthread_mutex_lock(&g_cam.clients_lock);
-    struct camera_client *c = registry_find_locked(userdata);
-    if (c) c->busy++;
-    pthread_mutex_unlock(&g_cam.clients_lock);
-    if (!c)
-        return;
-    LOGI("free_resource(owner=%p): stopping recording", userdata);
-    client_stop_all(c);
-    pthread_mutex_lock(&g_cam.clients_lock);
-    c->busy--;
-    pthread_cond_broadcast(&g_cam.clients_cond);
-    pthread_mutex_unlock(&g_cam.clients_lock);
 }
 
 /* Focus no longer affects frame delivery -- every recorder gets the real frame from

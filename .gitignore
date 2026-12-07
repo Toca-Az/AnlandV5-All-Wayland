@@ -64,9 +64,8 @@ repo-context.xml
 third_party/
 
 # Build outputs & Magisk package artifacts
-build_daemon_android/
-anland-daemon.zip
-magisk_module/display_daemon
+build_wayland_android/
+anland-*.zip
 magisk_module/libwayland_core.so
 
 # Local agent instructions & handoff notes

@@ -1,6 +1,6 @@
-id=anland-daemon
-name=Anland Daemon
+id=anland-wayland-sepolicy
+name=Anland Wayland SELinux Policy
 version=1.0
 versionCode=1
 author=anland
-description=Display daemon for Anland buffer sharing
+description=SELinux and socket permission rules for Anland All-Wayland

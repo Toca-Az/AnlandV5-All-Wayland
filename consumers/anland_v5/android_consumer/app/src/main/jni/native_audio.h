@@ -1,7 +1,30 @@
 #ifndef NATIVE_AUDIO_H
 #define NATIVE_AUDIO_H
 
-#include "display_consumer.h"
+#include <stdint.h>
+
+#define AUDIO_MSG_FORMAT    1
+#define AUDIO_MSG_PCM       2
+#define AUDIO_MSG_MIC_START 5
+#define AUDIO_MSG_MIC_STOP  6
+
+#define AUDIO_FORMAT_S16LE  0
+
+#define AUDIO_ROLE_PLAYBACK 0
+#define AUDIO_ROLE_CAPTURE  1
+
+struct audio_format {
+    uint32_t rate;
+    uint32_t channels;
+    uint32_t format;
+    uint32_t role;
+    uint32_t quantum;
+} __attribute__((packed));
+
+struct audio_msg {
+    uint32_t type;
+    uint32_t size;
+} __attribute__((packed));
 
 /*
  * Consumer-side audio bridge over the display library's audio socket.
@@ -34,13 +57,9 @@ void audio_destroy(audio_bridge *b);
 void audio_start(audio_bridge *b);
 void audio_stop(audio_bridge *b);
 
-/* Point the bridge at the current connection (its audio fd is fetched live via
- * get_audio_fd), or NULL to detach. Mirrors the event thread's use of s->ctx. */
-void audio_set_ctx(audio_bridge *b, display_ctx *ctx);
-
 /* Configure an independent AF_UNIX SOCK_SEQPACKET listener path (e.g.
- * <cacheDir>/anland-audio.sock) for direct All-Wayland container audio without
- * display_daemon. Must be called before audio_start(). */
+ * <cacheDir>/anland-audio.sock) for direct All-Wayland container audio.
+ * Must be called before audio_start(). */
 void audio_set_socket_path(audio_bridge *b, const char *path);
 
 /* Enable/disable microphone capture (the up path). Off by default; the Java layer

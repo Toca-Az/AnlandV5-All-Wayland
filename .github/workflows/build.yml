@@ -1,4 +1,4 @@
-name: Build APK and Daemon
+name: Build APK and Wayland Core
 
 on:
   push:
@@ -7,13 +7,23 @@ on:
   workflow_call:
 
 jobs:
+  wayland-core-host-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install host Wayland build tools
+        run: sudo apt-get update && sudo apt-get install -y libwayland-dev wayland-protocols libegl-dev libgles-dev
+
+      - name: Configure, build, and test wayland_core
+        run: |
+          cmake -S . -B build_wc_check -DCMAKE_BUILD_TYPE=Release
+          cmake --build build_wc_check -j$(nproc)
+          ctest --test-dir build_wc_check --output-on-failure
+
   build-apk:
     runs-on: ubuntu-latest
     strategy:
-      # One plain APK and one with the Tracy client enabled for profiling
-      # (product flavors in app/build.gradle; the tracy flavor also adds the
-      # INTERNET permission the Tracy listener needs). Tracy build clones the
-      # tag pinned in jni/CMakeLists.txt at configure time.
       fail-fast: false
       matrix:
         include:
@@ -26,9 +36,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # Full history so `git rev-list --count HEAD` yields the real commit
-          # count for versionCode (shallow checkout would make it always 1).
           fetch-depth: 0
+
+      - name: Install wayland-scanner
+        run: sudo apt-get update && sudo apt-get install -y libwayland-bin
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -64,9 +75,6 @@ jobs:
         working-directory: consumers/anland_v5/android_consumer
         run: |
           chmod +x gradlew
-          # Pass debug signing as project properties on the command line instead of
-          # appending to the tracked gradle.properties, which would dirty the working
-          # tree and make the git-derived versionName ("...-dirty") wrong on CI.
           ./gradlew ${{ matrix.task }} \
             -Pandroid.injected.signing.store.file="$HOME/.android/debug.keystore" \
             -Pandroid.injected.signing.store.password=android \
@@ -80,41 +88,3 @@ jobs:
         with:
           name: ${{ matrix.name }}
           path: consumers/anland_v5/android_consumer/app/build/outputs/apk/${{ matrix.name }}.apk
-
-  build-daemon:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: Setup Android SDK and NDK
-        uses: android-actions/setup-android@v4
-        with:
-          packages: "platform-tools build-tools;34.0.0 ndk;29.0.13113456"
-          accept-android-sdk-licenses: true
-
-      - name: Set NDK_DIR environment variable
-        run: echo "NDK_DIR=$ANDROID_HOME/ndk/29.0.13113456" >> $GITHUB_ENV
-
-      - name: Configure CMake for Android
-        run: |
-          cmake -S . -B build_daemon_android \
-            -DCMAKE_TOOLCHAIN_FILE="$NDK_DIR/build/cmake/android.toolchain.cmake" \
-            -DANDROID_ABI=arm64-v8a \
-            -DANDROID_PLATFORM=android-30 \
-            -DCMAKE_BUILD_TYPE=Release
-
-      - name: Build display_daemon
-        run: cmake --build build_daemon_android --target display_daemon -j$(nproc)
-
-      - name: Copy daemon to magisk_module directory
-        run: |
-          cp build_daemon_android/display_daemon magisk_module/
-          chmod 755 magisk_module/display_daemon
-
-      - name: Upload Magisk module
-        uses: actions/upload-artifact@v7
-        with:
-          name: anland-daemon
-          path: magisk_module/

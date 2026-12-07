@@ -5,8 +5,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "display_consumer.h"
-
 #define MAX_CAMERAS 8
 
 /*
@@ -81,23 +79,6 @@ struct cam_stream_msg {
 #define CAM_FMT_I420 0  /* planar:       Y plane, then U plane, then V plane      */
 #define CAM_FMT_NV12 1  /* semi-planar:  Y plane, then interleaved U,V            */
 #define CAM_FMT_NV21 2  /* semi-planar:  Y plane, then interleaved V,U            */
-
-/* ---- service_info callbacks (wired into do_connect via allocate_services) ----
- *
- * Multi-instance: one physical camera is captured once and its frames are fanned
- * out to every connected window (a "camera client"). Each window is one-to-one with
- * its producer and owns its own ctrl/stream channels; `userdata` is the instance token
- * (consumer_state*) that tells clients apart. The FRAME BUFFER, however, is shared: all
- * recorders of a camera map the one per-camera ashmem region and every recorder gets
- * the real frame (there is no blank/focus fast-path).
- *
- * Because the buffer is shared, the reader packs each frame once and then blocks before
- * overwriting a slot until every producer that received the previous frame in it has
- * DONE'd (concurrent reads are safe, overwrites are not). The wait is bounded (1s) so a
- * stuck producer can't freeze capture. */
-
-struct resources camera_allocate_resource(uint32_t *args, void *userdata);
-void             camera_free_resource(struct resources res, void *userdata);
 
 /* Retained no-op: focus no longer affects frame delivery (all recorders get the real
  * frame from the shared buffer). Still called from JNI on window focus change. */
