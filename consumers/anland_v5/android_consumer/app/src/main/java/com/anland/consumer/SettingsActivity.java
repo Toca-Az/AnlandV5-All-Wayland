@@ -73,6 +73,8 @@ public class SettingsActivity extends Activity {
     private static final String KEY_OPLUS_REFRESH_RATE_LOCK =
             OplusRefreshRateLease.KEY_ENABLED;
     private static final String KEY_KEYBOARD_FLOATING = "keyboard_floating";
+    public static final String KEY_DISPLAY_SCALE_120 = "display_scale_120";
+    private static final int[] DPI_SCALE_120_VALUES = {120, 150, 180, 210, 240, 300, 360};
     private static final String KEY_LANDSCAPE_SPLIT_ARC =
             VirtualKeyboardView.KEY_LANDSCAPE_SPLIT_ARC;
     private static final String KEY_KEYBOARD_HANDEDNESS =
@@ -2056,6 +2058,44 @@ public class SettingsActivity extends Activity {
     autoStretchHint.setTextColor(Color.GRAY);
     autoStretchHint.setPadding(0, dp(4), 0, 0);
     root.addView(autoStretchHint);
+
+    TextView dpiLabel = new TextView(this);
+    dpiLabel.setText(R.string.dpi_scale_label);
+    dpiLabel.setTextSize(14);
+    dpiLabel.setPadding(0, dp(16), 0, dp(4));
+    root.addView(dpiLabel);
+
+    Spinner dpiSpinner = new Spinner(this);
+    dpiSpinner.setAdapter(new ArrayAdapter<>(this,
+        android.R.layout.simple_spinner_dropdown_item,
+        getResources().getStringArray(R.array.dpi_scale_labels)));
+    int curScale120 = prefs.getInt(KEY_DISPLAY_SCALE_120, 120);
+    int scaleIdx = 0;
+    for (int i = 0; i < DPI_SCALE_120_VALUES.length; i++) {
+        if (DPI_SCALE_120_VALUES[i] == curScale120) {
+            scaleIdx = i;
+            break;
+        }
+    }
+    dpiSpinner.setSelection(scaleIdx);
+    dpiSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+        @Override
+        public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) {
+            if (pos >= 0 && pos < DPI_SCALE_120_VALUES.length) {
+                prefs.edit().putInt(KEY_DISPLAY_SCALE_120, DPI_SCALE_120_VALUES[pos]).apply();
+            }
+        }
+        @Override
+        public void onNothingSelected(AdapterView<?> parent) {}
+    });
+    root.addView(dpiSpinner);
+
+    TextView dpiHint = new TextView(this);
+    dpiHint.setText(R.string.dpi_scale_hint);
+    dpiHint.setTextSize(12);
+    dpiHint.setTextColor(Color.GRAY);
+    dpiHint.setPadding(0, dp(4), 0, 0);
+    root.addView(dpiHint);
     }
 
     // Maps a res_preset_labels index to {width, height}, or null for the index-0
@@ -2073,6 +2113,8 @@ public class SettingsActivity extends Activity {
             case 9: return scaleScreen(0.75f);
             case 10: return scaleScreen(0.5f);
             case 11: return scaleScreen(0.25f);
+            case 12: return new int[]{2560, 1600};
+            case 13: return new int[]{1920, 1200};
             default: return null;
         }
     }

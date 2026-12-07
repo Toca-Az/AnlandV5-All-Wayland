@@ -212,6 +212,7 @@ public class MainActivity extends Activity
     private float surfaceScale = 1f;
     // System soft-keyboard bridge: hidden input, text forwarding and toggle.
     private SystemIME systemIme;
+    private int displayScale120 = 120;
     private int mImeBottom = 0;   // last IME bottom inset
     private com.anland.consumer.hud.HudOverlayView mHudOverlay;
     private FrameLayout mRoot;    // content root, host of the HUD overlay
@@ -491,7 +492,9 @@ public class MainActivity extends Activity
         int customH = prefs.getInt("custom_height", 0);
         customScreenWidth = prefs.getInt("custom_width", 0);
         customScreenHeight = prefs.getInt("custom_height", 0);
+        displayScale120 = prefs.getInt(SettingsActivity.KEY_DISPLAY_SCALE_120, 120);
         mNative.setCustomResolution(customW, customH);
+        mNative.setDisplayScale(displayScale120);
     }
 
     // The daemon socket this window targets: the launch-Intent override if any,
@@ -2116,6 +2119,20 @@ public class MainActivity extends Activity
         if (mRoot != null)
             mRoot.post(this::syncPointerCapture);
         autoStretch = prefs.getBoolean(KEY_AUTO_STRETCH, true);
+        int newCustomW = prefs.getInt("custom_width", 0);
+        int newCustomH = prefs.getInt("custom_height", 0);
+        int newScale120 = prefs.getInt(SettingsActivity.KEY_DISPLAY_SCALE_120, 120);
+        if (mNative != null) {
+            if (newCustomW != customScreenWidth || newCustomH != customScreenHeight) {
+                customScreenWidth = newCustomW;
+                customScreenHeight = newCustomH;
+                mNative.setCustomResolution(customScreenWidth, customScreenHeight);
+            }
+            if (newScale120 != displayScale120) {
+                displayScale120 = newScale120;
+                mNative.setDisplayScale(displayScale120);
+            }
+        }
         relayout();
 
         // Warm the occupancy cache off the critical path, so the immersive

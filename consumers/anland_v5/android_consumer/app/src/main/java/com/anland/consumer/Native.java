@@ -65,6 +65,7 @@ public final class Native {
     /** Mark this instance focused: its camera client receives real frames, others blank. */
     public void setFocused(boolean focused) { nativeSetFocused(handle, focused); }
     public void setCustomResolution(int width, int height) { nativeSetCustomResolution(handle, width, height); }
+    public void setDisplayScale(int scale120) { nativeSetDisplayScale(handle, scale120); }
     public void setScreenSize(int width, int height) { nativeSetScreenSize(handle, width, height); }
     public void setHdrSdrWhiteNits(int nits) { nativeSetHdrSdrWhiteNits(handle, nits); }
     public void setHdrContentGainPercent(int percent) { nativeSetHdrContentGainPercent(handle, percent); }
@@ -114,6 +115,7 @@ public final class Native {
     private static native void nativeSetActivityTarget(long handle, Object activityTarget);
     private static native void nativeDisconnectClient(long handle);
     private static native void nativeSetCustomResolution(long handle, int width, int height);
+    private static native void nativeSetDisplayScale(long handle, int scale120);
     private static native void nativeSetScreenSize(long handle, int width, int height);
     private static native void nativeSetHdrSdrWhiteNits(long handle, int nits);
     private static native void nativeSetHdrContentGainPercent(long handle, int percent);

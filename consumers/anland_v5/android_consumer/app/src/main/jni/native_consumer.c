@@ -76,6 +76,7 @@ struct consumer_state {
     char cfg_bridge_path[512];
     int cfg_custom_width;
     int cfg_custom_height;
+    int cfg_scale_120;
     /* SurfaceHolder dimensions avoid stale ANativeWindow geometry after rotation. */
     int cfg_screen_width;
     int cfg_screen_height;
@@ -340,11 +341,6 @@ static void wc_cb_clipboard_text(void *userdata, const char *utf8, size_t len)
     struct consumer_state *s = (struct consumer_state *)userdata;
     if (!s || !utf8)
         return;
-    char *copy = malloc(len + 1);
-    if (!copy)
-        return;
-    memcpy(copy, utf8, len);
-    copy[len] = '\0';
 
     JNIEnv *env = NULL;
     bool attached = false;
@@ -370,7 +366,6 @@ static void wc_cb_clipboard_text(void *userdata, const char *utf8, size_t len)
             (*env)->ExceptionClear(env);
         wc_jni_detach(attached);
     }
-    free(copy);
 }
 
 static void wc_cb_fatal_error(void *userdata, wc_status_t err, const char *msg)
@@ -815,8 +810,42 @@ Java_com_anland_consumer_Native_nativeSetCustomResolution(
     pthread_mutex_lock(&s->cfg_lock);
     s->cfg_custom_width = width;
     s->cfg_custom_height = height;
+    int sw = s->cfg_screen_width;
+    int sh = s->cfg_screen_height;
     pthread_mutex_unlock(&s->cfg_lock);
+    pthread_mutex_lock(&s->lock);
+    if (s->wc_core) {
+        int out_w = (width > 0 && height > 0) ? width : sw;
+        int out_h = (width > 0 && height > 0) ? height : sh;
+        if (out_w > 0 && out_h > 0) {
+            uint32_t hz = s->refresh_mhz ? s->refresh_mhz : 60000;
+            (void)wc_resize_output(s->wc_core, (uint32_t)out_w, (uint32_t)out_h, hz);
+        }
+    }
+    pthread_mutex_unlock(&s->lock);
     LOGI("custom resolution: %dx%d", width, height);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anland_consumer_Native_nativeSetDisplayScale(
+    JNIEnv *env, jclass clazz, jlong handle, jint scale120)
+{
+    (void)env; (void)clazz;
+    struct consumer_state *s = STATE(handle);
+    if (!s)
+        return;
+    int clamped = scale120 > 0 ? scale120 : 120;
+    if (clamped < 60) clamped = 60;
+    if (clamped > 480) clamped = 480;
+    pthread_mutex_lock(&s->cfg_lock);
+    s->cfg_scale_120 = clamped;
+    pthread_mutex_unlock(&s->cfg_lock);
+    pthread_mutex_lock(&s->lock);
+    if (s->wc_core) {
+        (void)wc_set_output_scale(s->wc_core, (uint32_t)clamped);
+    }
+    pthread_mutex_unlock(&s->lock);
+    LOGI("display scale_120: %d", clamped);
 }
 
 JNIEXPORT void JNICALL
@@ -833,9 +862,12 @@ Java_com_anland_consumer_Native_nativeSetScreenSize(
     int cw = s->cfg_custom_width;
     pthread_mutex_unlock(&s->cfg_lock);
     pthread_mutex_lock(&s->lock);
-    if (s->wc_core && width > 0 && height > 0 && cw <= 0) {
-        uint32_t hz = s->refresh_mhz ? s->refresh_mhz : 60000;
-        (void)wc_resize_output(s->wc_core, (uint32_t)width, (uint32_t)height, hz);
+    if (s->wc_core && width > 0 && height > 0) {
+        (void)wc_set_output_viewport(s->wc_core, (uint32_t)width, (uint32_t)height);
+        if (cw <= 0) {
+            uint32_t hz = s->refresh_mhz ? s->refresh_mhz : 60000;
+            (void)wc_resize_output(s->wc_core, (uint32_t)width, (uint32_t)height, hz);
+        }
     }
     pthread_mutex_unlock(&s->lock);
 }
@@ -855,6 +887,7 @@ Java_com_anland_consumer_Native_nativeStart(
     bool hdr10_supported = s->cfg_hdr10_supported;
     int custom_w = s->cfg_custom_width;
     int custom_h = s->cfg_custom_height;
+    int scale_120 = s->cfg_scale_120 > 0 ? s->cfg_scale_120 : 120;
     int screen_w = s->cfg_screen_width;
     int screen_h = s->cfg_screen_height;
     s->topapp_run_enable = s->cfg_topapp_enable;
@@ -929,6 +962,7 @@ Java_com_anland_consumer_Native_nativeStart(
 
         wc_set_surface_control(
             s->wc_core, s->surface_control, s->window, w, h, dst_w, dst_h, hz, hdr_enabled);
+        wc_set_output_scale(s->wc_core, (uint32_t)scale_120);
         wc_resize_output(s->wc_core, w, h, hz);
         pthread_mutex_unlock(&s->lock);
         return;
@@ -1042,6 +1076,7 @@ Java_com_anland_consumer_Native_nativeStart(
         snprintf(s->active_wc_socket, sizeof(s->active_wc_socket), "%s", target_sock);
         wc_set_surface_control(s->wc_core, s->surface_control, s->window,
                                cfg.width_px, cfg.height_px, dst_w, dst_h, hz, hdr_enabled);
+        wc_set_output_scale(s->wc_core, (uint32_t)scale_120);
         wc_start(s->wc_core);
     }
 

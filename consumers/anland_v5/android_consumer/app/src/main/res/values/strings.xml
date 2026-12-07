@@ -261,6 +261,8 @@
     <string name="resolution_hint">Pick a preset or enter values manually. Leave 0 for native resolution. \"Screen ×\" scales this device\'s panel (landscape). Takes effect on next connect.</string>
     <string name="auto_stretch_switch">Auto-stretch display</string>
     <string name="auto_stretch_hint">When ON, the display fills the screen (stretched if needed). When OFF, the display maintains the custom resolution aspect ratio with black bars (letterboxing). Input coordinates are automatically mapped.</string>
+    <string name="dpi_scale_label">Display DPI scaling</string>
+    <string name="dpi_scale_hint">Fractional Wayland scale sent to the compositor (1.0x = native 1:1 pixels). Takes effect immediately on return.</string>
 
     <!-- Settings notification -->
     <string name="notification_switch">Show settings notification</string>
@@ -321,6 +323,17 @@
         <item>Screen × 0.75</item>
         <item>Screen × 0.5</item>
         <item>Screen × 0.25</item>
+        <item>Tablet 2560×1600</item>
+        <item>Tablet 1920×1200</item>
+    </string-array>
+    <string-array name="dpi_scale_labels">
+        <item>1.0x (100%)</item>
+        <item>1.25x (125%)</item>
+        <item>1.5x (150%)</item>
+        <item>1.75x (175%)</item>
+        <item>2.0x (200%)</item>
+        <item>2.5x (250%)</item>
+        <item>3.0x (300%)</item>
     </string-array>
     <string name="pad_tap">External touchpad: synthetic clicks</string>
     <string name="pad_tip">Controls single- and two-finger taps plus long-press drag on captured and immersive external touchpads. Physical buttons still work when disabled. The on-screen touchpad is unchanged.</string>

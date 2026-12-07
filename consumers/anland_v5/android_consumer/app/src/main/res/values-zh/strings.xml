@@ -250,6 +250,8 @@
     <string name="resolution_hint">选择预设或手动输入数值。填 0 表示原生分辨率。\"Screen ×\" 会按本设备面板（横向）缩放。下次连接时生效。</string>
     <string name="auto_stretch_switch">自动拉伸显示</string>
     <string name="auto_stretch_hint">开启时，显示内容会填满屏幕（必要时拉伸）。关闭时，显示内容保持自定义分辨率的宽高比，四周留黑边（信箱模式）。输入坐标会自动映射。</string>
+    <string name="dpi_scale_label">显示 DPI 缩放</string>
+    <string name="dpi_scale_hint">向 Wayland 合成器下发的分数缩放比例（1.0x = 原生 1:1 像素）。返回桌面后立即生效。</string>
     <!-- Settings notification -->
     <string name="notification_switch">显示设置通知</string>
     <string name="notification_hint">应用打开时显示一条常驻通知，点击可直接进入设置。关闭后不再显示。下次返回应用时生效。</string>
@@ -297,6 +299,17 @@
         <item>屏幕 × 0.75</item>
         <item>屏幕 × 0.5</item>
         <item>屏幕 × 0.25</item>
+        <item>平板 2560×1600</item>
+        <item>平板 1920×1200</item>
+    </string-array>
+    <string-array name="dpi_scale_labels">
+        <item>1.0x (100%)</item>
+        <item>1.25x (125%)</item>
+        <item>1.5x (150%)</item>
+        <item>1.75x (175%)</item>
+        <item>2.0x (200%)</item>
+        <item>2.5x (250%)</item>
+        <item>3.0x (300%)</item>
     </string-array>
     <string name="pad_tap">外接触摸板：合成点击</string>
     <string name="pad_tip">控制指针捕获及沉浸模式外接触摸板的单指轻击、双指轻击和长按拖拽；关闭后实体按键仍然可用。屏幕触摸板不受影响。</string>
