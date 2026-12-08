@@ -39,6 +39,8 @@ ensure_session_services() {
         sleep 0.2
         /usr/bin/wireplumber </dev/null >/tmp/wireplumber.log 2>&1 &
         /usr/bin/pipewire-pulse </dev/null >/tmp/pipewire-pulse.log 2>&1 &
+        sleep 0.2
+        /usr/bin/pw-metadata -n settings 0 clock.force-quantum 512 >/dev/null 2>&1 || true
     fi
     if ! pgrep -x anland-wayland-bridge >/dev/null 2>&1; then
         /usr/local/bin/anland-wayland-bridge --runtime-dir /run/user/1000 </dev/null >/tmp/anland-bridge.log 2>&1 &

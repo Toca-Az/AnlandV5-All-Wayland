@@ -33,7 +33,7 @@
 #define PLAY_RING_MS       240
 #define PLAY_RING_MIN      (48 * 1024)
 #define PLAY_RING_MAX      (256 * 1024)
-#define PLAY_PREFILL_MS    64
+#define PLAY_PREFILL_MS    24
 #define PLAY_IDLE_GRACE_MS 80
 #define PLAY_KEEPALIVE_AMPLITUDE 1
 #define PLAY_WAKE_FADE_MS  12
@@ -346,8 +346,16 @@ static aaudio_data_callback_result_t play_data_cb(
     int32_t got_frames = 0;
 
     if (atomic_load_explicit(&b->play_prefilling, memory_order_acquire)) {
+        int prefill_ms = PLAY_PREFILL_MS;
+        if (b->play_latency_ms > 0) {
+            prefill_ms = b->play_latency_ms;
+            if (prefill_ms < 16)
+                prefill_ms = 16;
+            if (prefill_ms > 64)
+                prefill_ms = 64;
+        }
         size_t prefill_bytes =
-            align_down((size_t)rate * PLAY_PREFILL_MS / 1000 * frame_bytes, frame_bytes);
+            align_down((size_t)rate * (size_t)prefill_ms / 1000 * frame_bytes, frame_bytes);
         if (prefill_bytes < need)
             prefill_bytes = need;
         if (play_ring_avail_consumer(b) >= prefill_bytes) {
@@ -462,7 +470,11 @@ static AAudioStream *open_stream(struct audio_bridge *bridge,
     if (dir == AAUDIO_DIRECTION_OUTPUT) {
         AAudioStreamBuilder_setUsage(bld, AAUDIO_USAGE_MEDIA);
         AAudioStreamBuilder_setContentType(bld, AAUDIO_CONTENT_TYPE_MUSIC);
-        AAudioStreamBuilder_setPerformanceMode(bld, AAUDIO_PERFORMANCE_MODE_NONE);
+        aaudio_performance_mode_t perf =
+            (bridge && bridge->play_latency_ms > 0 && bridge->play_latency_ms <= 30)
+                ? AAUDIO_PERFORMANCE_MODE_LOW_LATENCY
+                : AAUDIO_PERFORMANCE_MODE_NONE;
+        AAudioStreamBuilder_setPerformanceMode(bld, perf);
         AAudioStreamBuilder_setDataCallback(bld, play_data_cb, bridge);
         AAudioStreamBuilder_setErrorCallback(bld, play_error_cb, bridge);
     } else {
