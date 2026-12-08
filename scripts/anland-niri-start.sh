@@ -11,6 +11,7 @@ export HOME=/root
 export SHELL=/bin/bash
 export XDG_RUNTIME_DIR=/run/user/1000
 export PIPEWIRE_RUNTIME_DIR=/tmp/pw-runtime
+export PULSE_SERVER=unix:/run/user/1000/pulse/native
 export WAYLAND_DISPLAY=wayland-0
 export MESA_LOADER_DRIVER_OVERRIDE=kgsl
 export FD_KGSL_ENABLE_DMABUF=1
