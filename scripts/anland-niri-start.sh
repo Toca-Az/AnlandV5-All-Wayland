@@ -66,6 +66,10 @@ while [ "$STOP_REQUESTED" -eq 0 ]; do
     NIRI_PID=$!
 
     while kill -0 "$NIRI_PID" 2>/dev/null; do
+        if [ -S /run/user/1000/wayland-1 ] && [ -x /usr/local/bin/anland-wayland-proxy ] && \
+           ! pgrep -f "^/usr/local/bin/anland-wayland-proxy" >/dev/null 2>&1; then
+            /usr/local/bin/anland-wayland-proxy --runtime-dir /run/user/1000 --upstream wayland-1 --listen wayland-proxy </dev/null >/tmp/anland-proxy.log 2>&1 &
+        fi
         if [ -S /run/user/1000/wayland-1 ] && [ -S /run/user/1000/anland-clipboard.sock ] && \
            ! pgrep -f "^/usr/local/bin/anland-clipboard-bridge" >/dev/null 2>&1; then
             WAYLAND_DISPLAY=wayland-1 ANLAND_CLIPBOARD_SOCKET=/run/user/1000/anland-clipboard.sock \

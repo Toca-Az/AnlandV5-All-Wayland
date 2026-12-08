@@ -778,6 +778,23 @@ struct EglRenderer::Impl {
             comp_alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
         }
 
+        VkPresentModeKHR chosen_present_mode = VK_PRESENT_MODE_FIFO_KHR;
+        uint32_t pm_count = 0;
+        if (vkGetPhysicalDeviceSurfacePresentModesKHR(
+                physical_device, surface, &pm_count, nullptr) == VK_SUCCESS &&
+            pm_count > 0u) {
+            std::vector<VkPresentModeKHR> modes(pm_count);
+            if (vkGetPhysicalDeviceSurfacePresentModesKHR(
+                    physical_device, surface, &pm_count, modes.data()) == VK_SUCCESS) {
+                for (VkPresentModeKHR pm : modes) {
+                    if (pm == VK_PRESENT_MODE_MAILBOX_KHR) {
+                        chosen_present_mode = VK_PRESENT_MODE_MAILBOX_KHR;
+                        break;
+                    }
+                }
+            }
+        }
+
         VkSwapchainKHR old_sc = swapchain;
         if (old_sc != VK_NULL_HANDLE) {
             if (fence != VK_NULL_HANDLE) {
@@ -797,7 +814,7 @@ struct EglRenderer::Impl {
         sc_info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
         sc_info.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
         sc_info.compositeAlpha = comp_alpha;
-        sc_info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+        sc_info.presentMode = chosen_present_mode;
         sc_info.clipped = VK_TRUE;
         sc_info.oldSwapchain = old_sc;
 
