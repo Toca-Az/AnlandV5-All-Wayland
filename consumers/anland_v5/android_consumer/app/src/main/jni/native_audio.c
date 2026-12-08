@@ -33,10 +33,10 @@
 #define PLAY_RING_MS       240
 #define PLAY_RING_MIN      (48 * 1024)
 #define PLAY_RING_MAX      (256 * 1024)
-#define PLAY_PREFILL_MS    64
+#define PLAY_PREFILL_MS    40
 #define PLAY_IDLE_GRACE_MS 80
 #define PLAY_KEEPALIVE_AMPLITUDE 1
-#define PLAY_WAKE_FADE_MS  12
+#define PLAY_WAKE_FADE_MS  8
 /* Keep the output stream running while the desktop is producing audio (short
  * UI sounds restart it instantly), but stop it once silence has lasted this
  * long so the audio path can idle instead of holding the codec/HAL on forever
@@ -368,17 +368,6 @@ static aaudio_data_callback_result_t play_data_cb(
     }
 
     if (got < need) {
-        if (got_frames > 0) {
-            int32_t tail_fade = got_frames < 64 ? got_frames : 64;
-            int32_t start_f = got_frames - tail_fade;
-            for (int32_t f = 0; f < tail_fade; ++f) {
-                int32_t gain = tail_fade - f - 1;
-                for (int ch = 0; ch < channels; ++ch) {
-                    int32_t s = samples[(start_f + f) * channels + ch];
-                    samples[(start_f + f) * channels + ch] = (int16_t)((s * gain) / tail_fade);
-                }
-            }
-        }
         int32_t keepalive_frames = num_frames - got_frames;
         fill_keepalive_frames(b, (int16_t *)(dst + got), keepalive_frames, channels);
         if (got_frames == 0) {
