@@ -66,6 +66,11 @@ while [ "$STOP_REQUESTED" -eq 0 ]; do
     NIRI_PID=$!
 
     while kill -0 "$NIRI_PID" 2>/dev/null; do
+        if [ -S /run/user/1000/wayland-1 ] && [ -S /run/user/1000/anland-clipboard.sock ] && \
+           ! pgrep -f "^/usr/local/bin/anland-clipboard-bridge" >/dev/null 2>&1; then
+            WAYLAND_DISPLAY=wayland-1 ANLAND_CLIPBOARD_SOCKET=/run/user/1000/anland-clipboard.sock \
+                /usr/local/bin/anland-clipboard-bridge </dev/null >/tmp/anland-clip.log 2>&1 &
+        fi
         sleep 0.5
         CUR_INO=$(stat -c %i /run/user/1000/wayland-0 2>/dev/null || echo "")
         if [ -z "$CUR_INO" ] || [ "$CUR_INO" != "$SOCK_INO" ]; then
