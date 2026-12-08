@@ -120,8 +120,8 @@ struct ProxyObj {
     // Optional role states (owned by ProxyObj)
     std::unique_ptr<SurfaceState> surface;
     std::unique_ptr<BufferState> buffer;
-    ProxyObj* xdg_surface_target = nullptr;  // for xdg_surface -> wl_surface
-    ProxyObj* callback_surface = nullptr;    // for proxy-owned downstream wl_callback -> wl_surface
+    uint32_t xdg_surface_target_server_id = 0;  // for xdg_surface -> wl_surface
+    uint32_t callback_surface_server_id = 0;    // for proxy-owned downstream wl_callback -> wl_surface
 };
 
 struct ProxyStats {

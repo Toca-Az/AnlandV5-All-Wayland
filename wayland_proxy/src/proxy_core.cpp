@@ -543,8 +543,7 @@ void ProxyConn::commit_state_to_server(SurfaceState& surf, PendingSurfaceState& 
         cb_obj->client_id = 0u;
         cb_obj->server_id = cb_srv_id;
         cb_obj->iface = lookup_iface("wl_callback");
-        auto surf_it = server_to_obj_.find(surf.server_id);
-        cb_obj->callback_surface = (surf_it != server_to_obj_.end()) ? surf_it->second : nullptr;
+        cb_obj->callback_surface_server_id = surf.server_id;
         ProxyObj* raw_cb = cb_obj.get();
         objects_owner_.emplace(cb_obj->owner_key, std::move(cb_obj));
         server_to_obj_[cb_srv_id] = raw_cb;
@@ -722,10 +721,7 @@ bool ProxyConn::forward_generic(
                     if (tname == "xdg_wm_base" && mname == "get_xdg_surface") {
                         // args: new_id(id), object(surface)
                         uint32_t mapped_surf = read_u32(out.data() + 12u);
-                        auto sit = server_to_obj_.find(mapped_surf);
-                        if (sit != server_to_obj_.end()) {
-                            raw_ptr->xdg_surface_target = sit->second;
-                        }
+                        raw_ptr->xdg_surface_target_server_id = mapped_surf;
                     } else if (tname == "wl_subcompositor" && mname == "get_subsurface") {
                         // args: new_id(id), object(surface), object(parent)
                         uint32_t mapped_surf = read_u32(out.data() + 12u);
@@ -785,8 +781,11 @@ bool ProxyConn::handle_client_message(const uint8_t* msg, size_t len) {
 
     // 3. xdg_surface.ack_configure
     if (iname == "xdg_surface" && opcode == 4u) {
-        if (obj->xdg_surface_target && obj->xdg_surface_target->surface) {
-            obj->xdg_surface_target->surface->ack_configure_pending_commit = true;
+        if (obj->xdg_surface_target_server_id != 0u) {
+            auto sit = server_to_obj_.find(obj->xdg_surface_target_server_id);
+            if (sit != server_to_obj_.end() && sit->second->surface) {
+                sit->second->surface->ack_configure_pending_commit = true;
+            }
         }
         return forward_generic(server_, client_, msg, len, desc, true, obj);
     }
@@ -988,12 +987,14 @@ bool ProxyConn::handle_server_message(const uint8_t* msg, size_t len) {
     }
 
     // 4. wl_callback.done for Proxy-owned downstream frame callback
-    if (iname == "wl_callback" && opcode == 0u && obj->callback_surface != nullptr) {
+    if (iname == "wl_callback" && opcode == 0u && obj->callback_surface_server_id != 0u) {
         if (len < 12u) return false;
         uint32_t cb_data = read_u32(msg + 8u);
-        ProxyObj* surf_obj = obj->callback_surface;
-        obj->callback_surface = nullptr;
+        uint32_t surf_srv_id = obj->callback_surface_server_id;
+        obj->callback_surface_server_id = 0u;
 
+        auto sit = server_to_obj_.find(surf_srv_id);
+        ProxyObj* surf_obj = (sit != server_to_obj_.end()) ? sit->second : nullptr;
         if (surf_obj && surf_obj->surface) {
             SurfaceState& surf = *surf_obj->surface;
             surf.downstream_frame_pending = false;
@@ -1020,8 +1021,11 @@ bool ProxyConn::handle_server_message(const uint8_t* msg, size_t len) {
 
     // 5. xdg_surface.configure
     if (iname == "xdg_surface" && opcode == 0u) {
-        if (obj->xdg_surface_target && obj->xdg_surface_target->surface) {
-            obj->xdg_surface_target->surface->pending_configure = true;
+        if (obj->xdg_surface_target_server_id != 0u) {
+            auto sit = server_to_obj_.find(obj->xdg_surface_target_server_id);
+            if (sit != server_to_obj_.end() && sit->second->surface) {
+                sit->second->surface->pending_configure = true;
+            }
         }
     }
 
