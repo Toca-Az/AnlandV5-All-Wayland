@@ -33,7 +33,7 @@
 #define PLAY_RING_MS       240
 #define PLAY_RING_MIN      (48 * 1024)
 #define PLAY_RING_MAX      (256 * 1024)
-#define PLAY_PREFILL_MS    24
+#define PLAY_PREFILL_MS    36
 #define PLAY_IDLE_GRACE_MS 80
 #define PLAY_KEEPALIVE_AMPLITUDE 1
 #define PLAY_WAKE_FADE_MS  12
