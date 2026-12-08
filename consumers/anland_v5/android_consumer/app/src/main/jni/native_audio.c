@@ -5,7 +5,6 @@
 #include <aaudio/AAudio.h>
 #include <android/log.h>
 #include <errno.h>
-#include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -31,11 +30,13 @@
 #define WANT_CAP_CHANNELS  1
 #define MAX_DGRAM          (64 * 1024)
 #define MIC_MAX_FRAMES     1024   /* upper bound on frames per mic read */
-#define PLAY_RING_MS       160
-#define PLAY_RING_MIN      (32 * 1024)
+#define PLAY_RING_MS       240
+#define PLAY_RING_MIN      (48 * 1024)
 #define PLAY_RING_MAX      (256 * 1024)
+#define PLAY_PREFILL_MS    64
+#define PLAY_IDLE_GRACE_MS 80
 #define PLAY_KEEPALIVE_AMPLITUDE 1
-#define PLAY_WAKE_FADE_MS  8
+#define PLAY_WAKE_FADE_MS  12
 /* Keep the output stream running while the desktop is producing audio (short
  * UI sounds restart it instantly), but stop it once silence has lasted this
  * long so the audio path can idle instead of holding the codec/HAL on forever
@@ -74,19 +75,19 @@ struct audio_bridge {
 
     /*
      * Playback is pull-driven by an AAudio data callback. The socket thread only
-     * appends incoming PCM to this ring; the callback feeds an inaudible keepalive
-     * on underrun.
+     * appends incoming PCM to this wait-free SPSC ring; the callback feeds an
+     * inaudible keepalive on underrun.
      * That keeps Android's audio mixer awake across short Linux sound effects
      * without reconnecting the display pipeline.
      */
-    pthread_mutex_t play_lock;
     uint8_t *play_ring;
     size_t play_ring_size;
-    size_t play_ring_head;
-    size_t play_ring_tail;
-    size_t play_ring_fill;
+    atomic_size_t play_ring_head;
+    atomic_size_t play_ring_tail;
+    atomic_bool play_prefilling;
     volatile bool play_error;
     bool play_idle;
+    int play_underrun_frames;
     int play_keepalive_phase;
     int play_wake_fade_frames;
 
@@ -163,14 +164,6 @@ static size_t align_down(size_t n, size_t align)
     return align > 0 ? n - (n % align) : n;
 }
 
-static size_t align_up(size_t n, size_t align)
-{
-    if (align == 0)
-        return n;
-    size_t rem = n % align;
-    return rem == 0 ? n : n + align - rem;
-}
-
 static size_t play_frame_bytes(struct audio_bridge *b)
 {
     int channels = b && b->play_channels > 0 ? b->play_channels : WANT_PLAY_CHANNELS;
@@ -196,18 +189,18 @@ static size_t playback_ring_bytes(int rate, int channels)
     return bytes;
 }
 
-static void play_ring_reset_locked(struct audio_bridge *b)
+static void play_ring_reset_stopped(struct audio_bridge *b)
 {
-    b->play_ring_head = 0;
-    b->play_ring_tail = 0;
-    b->play_ring_fill = 0;
+    atomic_store_explicit(&b->play_ring_head, 0, memory_order_relaxed);
+    atomic_store_explicit(&b->play_ring_tail, 0, memory_order_relaxed);
+    atomic_store_explicit(&b->play_prefilling, true, memory_order_release);
 }
 
-static bool play_ring_resize_locked(struct audio_bridge *b, size_t size, bool reset)
+static bool play_ring_resize_stopped(struct audio_bridge *b, size_t size, bool reset)
 {
     if (b->play_ring && b->play_ring_size == size) {
         if (reset)
-            play_ring_reset_locked(b);
+            play_ring_reset_stopped(b);
         return true;
     }
 
@@ -218,33 +211,47 @@ static bool play_ring_resize_locked(struct audio_bridge *b, size_t size, bool re
     free(b->play_ring);
     b->play_ring = ring;
     b->play_ring_size = size;
-    play_ring_reset_locked(b);
+    play_ring_reset_stopped(b);
     return true;
 }
 
-static size_t play_ring_read_locked(struct audio_bridge *b, uint8_t *dst, size_t n)
+static size_t play_ring_avail_consumer(const struct audio_bridge *b)
 {
-    if (!b->play_ring || b->play_ring_fill == 0)
+    if (!b->play_ring || b->play_ring_size == 0)
+        return 0;
+    size_t head = atomic_load_explicit(&b->play_ring_head, memory_order_acquire);
+    size_t tail = atomic_load_explicit(&b->play_ring_tail, memory_order_relaxed);
+    return (head >= tail) ? (head - tail) : (b->play_ring_size - tail + head);
+}
+
+static size_t play_ring_read_spsc(struct audio_bridge *b, uint8_t *dst, size_t n)
+{
+    if (!b->play_ring || b->play_ring_size == 0)
         return 0;
 
-    n = align_down(n, play_frame_bytes(b));
-    size_t got = n < b->play_ring_fill ? n : b->play_ring_fill;
-    got = align_down(got, play_frame_bytes(b));
+    size_t frame_bytes = play_frame_bytes(b);
+    size_t head = atomic_load_explicit(&b->play_ring_head, memory_order_acquire);
+    size_t tail = atomic_load_explicit(&b->play_ring_tail, memory_order_relaxed);
+    size_t avail = (head >= tail) ? (head - tail) : (b->play_ring_size - tail + head);
+
+    n = align_down(n, frame_bytes);
+    size_t got = n < avail ? n : avail;
+    got = align_down(got, frame_bytes);
     if (got == 0)
         return 0;
 
-    size_t first = b->play_ring_size - b->play_ring_tail;
+    size_t first = b->play_ring_size - tail;
     if (first > got)
         first = got;
 
-    memcpy(dst, b->play_ring + b->play_ring_tail, first);
+    memcpy(dst, b->play_ring + tail, first);
     memcpy(dst + first, b->play_ring, got - first);
-    b->play_ring_tail = (b->play_ring_tail + got) % b->play_ring_size;
-    b->play_ring_fill -= got;
+    size_t next_tail = (tail + got) % b->play_ring_size;
+    atomic_store_explicit(&b->play_ring_tail, next_tail, memory_order_release);
     return got;
 }
 
-static void play_ring_write_locked(struct audio_bridge *b, const uint8_t *src, size_t n)
+static void play_ring_write_spsc(struct audio_bridge *b, const uint8_t *src, size_t n)
 {
     if (!b->play_ring || b->play_ring_size == 0 || n == 0)
         return;
@@ -254,28 +261,26 @@ static void play_ring_write_locked(struct audio_bridge *b, const uint8_t *src, s
     if (n == 0)
         return;
 
-    if (n > b->play_ring_size) {
-        src += n - b->play_ring_size;
-        n = b->play_ring_size;
-    }
+    size_t head = atomic_load_explicit(&b->play_ring_head, memory_order_relaxed);
+    size_t tail = atomic_load_explicit(&b->play_ring_tail, memory_order_acquire);
+    size_t avail = (head >= tail) ? (head - tail) : (b->play_ring_size - tail + head);
+    size_t free_bytes = (b->play_ring_size > frame_bytes + avail)
+                            ? (b->play_ring_size - frame_bytes - avail)
+                            : 0;
+    free_bytes = align_down(free_bytes, frame_bytes);
+    if (free_bytes == 0)
+        return;
+    if (n > free_bytes)
+        n = free_bytes;
 
-    if (b->play_ring_fill + n > b->play_ring_size) {
-        size_t drop = b->play_ring_fill + n - b->play_ring_size;
-        drop = align_up(drop, frame_bytes);
-        if (drop > b->play_ring_fill)
-            drop = b->play_ring_fill;
-        b->play_ring_tail = (b->play_ring_tail + drop) % b->play_ring_size;
-        b->play_ring_fill -= drop;
-    }
-
-    size_t first = b->play_ring_size - b->play_ring_head;
+    size_t first = b->play_ring_size - head;
     if (first > n)
         first = n;
 
-    memcpy(b->play_ring + b->play_ring_head, src, first);
+    memcpy(b->play_ring + head, src, first);
     memcpy(b->play_ring, src + first, n - first);
-    b->play_ring_head = (b->play_ring_head + n) % b->play_ring_size;
-    b->play_ring_fill += n;
+    size_t next_head = (head + n) % b->play_ring_size;
+    atomic_store_explicit(&b->play_ring_head, next_head, memory_order_release);
 }
 
 static void queue_playback_bytes(struct audio_bridge *b, const uint8_t *data, size_t bytes)
@@ -283,9 +288,7 @@ static void queue_playback_bytes(struct audio_bridge *b, const uint8_t *data, si
     if (!b || !data || bytes == 0)
         return;
 
-    pthread_mutex_lock(&b->play_lock);
-    play_ring_write_locked(b, data, bytes);
-    pthread_mutex_unlock(&b->play_lock);
+    play_ring_write_spsc(b, data, bytes);
 }
 
 static int play_wake_fade_frame_count(struct audio_bridge *b)
@@ -336,27 +339,56 @@ static aaudio_data_callback_result_t play_data_cb(
     uint8_t *dst = audio_data;
     int16_t *samples = audio_data;
     int channels = b->play_channels > 0 ? b->play_channels : WANT_PLAY_CHANNELS;
-    size_t need = (size_t)num_frames * (size_t)channels * sizeof(int16_t);
+    int rate = b->play_rate > 0 ? b->play_rate : 48000;
+    size_t frame_bytes = (size_t)channels * sizeof(int16_t);
+    size_t need = (size_t)num_frames * frame_bytes;
     size_t got = 0;
     int32_t got_frames = 0;
 
-    if (pthread_mutex_trylock(&b->play_lock) == 0) {
-        got = play_ring_read_locked(b, dst, need);
-        pthread_mutex_unlock(&b->play_lock);
+    if (atomic_load_explicit(&b->play_prefilling, memory_order_acquire)) {
+        size_t prefill_bytes =
+            align_down((size_t)rate * PLAY_PREFILL_MS / 1000 * frame_bytes, frame_bytes);
+        if (prefill_bytes < need)
+            prefill_bytes = need;
+        if (play_ring_avail_consumer(b) >= prefill_bytes) {
+            atomic_store_explicit(&b->play_prefilling, false, memory_order_release);
+            got = play_ring_read_spsc(b, dst, need);
+        }
+    } else {
+        got = play_ring_read_spsc(b, dst, need);
     }
 
-    got_frames = (int32_t)(got / ((size_t)channels * sizeof(int16_t)));
+    got_frames = (int32_t)(got / frame_bytes);
     if (got_frames > 0) {
         if (b->play_idle)
             b->play_wake_fade_frames = play_wake_fade_frame_count(b);
         b->play_idle = false;
+        b->play_underrun_frames = 0;
         apply_wake_fade(b, samples, got_frames, channels);
     }
 
     if (got < need) {
+        if (got_frames > 0) {
+            int32_t tail_fade = got_frames < 64 ? got_frames : 64;
+            int32_t start_f = got_frames - tail_fade;
+            for (int32_t f = 0; f < tail_fade; ++f) {
+                int32_t gain = tail_fade - f - 1;
+                for (int ch = 0; ch < channels; ++ch) {
+                    int32_t s = samples[(start_f + f) * channels + ch];
+                    samples[(start_f + f) * channels + ch] = (int16_t)((s * gain) / tail_fade);
+                }
+            }
+        }
         int32_t keepalive_frames = num_frames - got_frames;
         fill_keepalive_frames(b, (int16_t *)(dst + got), keepalive_frames, channels);
-        b->play_idle = true;
+        if (got_frames == 0) {
+            b->play_underrun_frames += keepalive_frames;
+            int grace_frames = rate * PLAY_IDLE_GRACE_MS / 1000;
+            if (b->play_underrun_frames >= grace_frames) {
+                b->play_idle = true;
+                atomic_store_explicit(&b->play_prefilling, true, memory_order_release);
+            }
+        }
     }
     TracyCPlot("audio underrun frames", (float)(num_frames - got_frames));
     TracyCZoneEnd(zCb);
@@ -462,9 +494,7 @@ static void close_play_stream(struct audio_bridge *b, bool reset_ring)
     b->play_error = false;
 
     if (reset_ring) {
-        pthread_mutex_lock(&b->play_lock);
-        play_ring_reset_locked(b);
-        pthread_mutex_unlock(&b->play_lock);
+        play_ring_reset_stopped(b);
     }
 }
 
@@ -490,12 +520,10 @@ static bool open_play_stream(struct audio_bridge *b, bool reset_ring)
     if (channels > 0)
         b->play_channels = channels;
 
-    pthread_mutex_lock(&b->play_lock);
     bool format_changed = old_rate != b->play_rate || old_channels != b->play_channels;
-    bool ring_ok = play_ring_resize_locked(
+    bool ring_ok = play_ring_resize_stopped(
         b, playback_ring_bytes(b->play_rate, b->play_channels),
         reset_ring || format_changed);
-    pthread_mutex_unlock(&b->play_lock);
     if (!ring_ok) {
         LOGE("allocate playback ring failed");
         close_play_stream(b, true);
@@ -503,6 +531,7 @@ static bool open_play_stream(struct audio_bridge *b, bool reset_ring)
     }
 
     b->play_idle = true;
+    b->play_underrun_frames = 0;
     b->play_keepalive_phase = 0;
     b->play_wake_fade_frames = 0;
 
@@ -642,9 +671,7 @@ static void audio_disconnect_client(struct audio_bridge *b)
     }
     b->mic_active = false;
     sync_mic_state(b);
-    pthread_mutex_lock(&b->play_lock);
-    play_ring_reset_locked(b);
-    pthread_mutex_unlock(&b->play_lock);
+    atomic_store_explicit(&b->play_prefilling, true, memory_order_release);
 }
 
 static void on_audio_wake_event(int fd, uint32_t mask, void *userdata)
@@ -775,7 +802,9 @@ audio_bridge *audio_create(void)
     atomic_init(&b->active_fd, -1);
     b->wake_efd = -1;
     b->idle_tfd = -1;
-    pthread_mutex_init(&b->play_lock, NULL);
+    atomic_init(&b->play_ring_head, 0);
+    atomic_init(&b->play_ring_tail, 0);
+    atomic_init(&b->play_prefilling, true);
     return b;
 }
 
@@ -784,7 +813,6 @@ void audio_destroy(audio_bridge *b)
     if (!b)
         return;
     audio_stop(b);
-    pthread_mutex_destroy(&b->play_lock);
     free(b->play_ring);
     free(b);
 }
@@ -887,12 +915,10 @@ void audio_stop(audio_bridge *b)
         b->rec = NULL;
     }
     b->mic_started = false;
-    pthread_mutex_lock(&b->play_lock);
     free(b->play_ring);
     b->play_ring = NULL;
     b->play_ring_size = 0;
-    play_ring_reset_locked(b);
-    pthread_mutex_unlock(&b->play_lock);
+    play_ring_reset_stopped(b);
     LOGI("audio bridge stopped");
 }
 
