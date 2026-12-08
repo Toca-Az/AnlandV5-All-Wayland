@@ -1595,6 +1595,8 @@ public final class HudPropertyInspectorView extends LinearLayout {
             case "toggle_vk": label = R.string.hud_system_virtual_keyboard; break;
             case "toggle_hud_hidden": label = R.string.hud_system_toggle_hud_hidden; break;
             case "open_settings": label = R.string.hud_system_settings; break;
+            case "clipboard_push": label = R.string.hud_system_clip_push; break;
+            case "clipboard_pull": label = R.string.hud_system_clip_pull; break;
             case "mouse_left": label = R.string.hud_system_mouse_left; break;
             case "mouse_right": label = R.string.hud_system_mouse_right; break;
             case "mouse_middle": label = R.string.hud_system_mouse_middle; break;

@@ -359,6 +359,8 @@ public class VirtualKeyboardView extends View {
         void onKeyUp(int scanCode);
         void onTextInput(String text);
         void onScroll(float dy);
+        default void onClipboardPush() {}
+        default void onClipboardPull() {}
     }
 
     public VirtualKeyboardView(Context context) {
@@ -848,7 +850,7 @@ public class VirtualKeyboardView extends View {
             mWingKeys.add(k);
         }
 
-        // Right Top Wing (indices 6..11: 3 cot x 2 dong)
+        // Right Top Wing (indices 6..11: 3 cols x 2 rows)
         for (int i = 0; i < 6; i++) {
             int slotIdx = 6 + i;
             String lbl = customLabels.containsKey(slotIdx) ? customLabels.get(slotIdx) : rightDefLabels[i];
@@ -863,6 +865,23 @@ public class VirtualKeyboardView extends View {
             k.internalLabel = wingInternalLabel(lbl, code, true);
             mWingKeys.add(k);
         }
+
+        // Clipboard bidirectional sync pair embedded as standard wing keys (indices 12..13)
+        KeyData clipPush = new KeyData("CLIP↑", 0, 1f, false);
+        clipPush.isWing = true;
+        clipPush.isRight = true;
+        clipPush.wingIndex = 12;
+        clipPush.customAction = HudAction.system("clipboard_push");
+        clipPush.internalLabel = "CLIP_PUSH";
+        mWingKeys.add(clipPush);
+
+        KeyData clipPull = new KeyData("CLIP↓", 0, 1f, false);
+        clipPull.isWing = true;
+        clipPull.isRight = true;
+        clipPull.wingIndex = 13;
+        clipPull.customAction = HudAction.system("clipboard_pull");
+        clipPull.internalLabel = "CLIP_PULL";
+        mWingKeys.add(clipPull);
     }
 
     // Map wing nut phu sang internal modifier de combo duoc voi phim chu.
@@ -1357,9 +1376,16 @@ public class VirtualKeyboardView extends View {
         // Right Wing
         for (KeyData k : mWingKeys) {
             if (!k.isRight) continue;
-            int idx = k.wingIndex - 6;
-            int col = idx % 3;
-            int row = idx / 3;
+            int col;
+            int row;
+            if (k.wingIndex >= 12) {
+                col = -1;
+                row = k.wingIndex - 12;
+            } else {
+                int idx = k.wingIndex - 6;
+                col = idx % 3;
+                row = idx / 3;
+            }
             float kRight = rightMargin - (2 - col) * (wingColW + wingSpacing);
             float kLeft = kRight - wingColW;
             float kTop = wingTop + row * (wingBtnH + wingSpacing);
@@ -2223,6 +2249,12 @@ public class VirtualKeyboardView extends View {
         } else if (HudAction.TYPE_TEXT.equals(action.type) && isDown
                 && action.text != null && !action.text.isEmpty()) {
             listener.onTextInput(action.text);
+        } else if (HudAction.TYPE_SYSTEM.equals(action.type) && isDown) {
+            if ("clipboard_push".equals(action.systemCommand)) {
+                listener.onClipboardPush();
+            } else if ("clipboard_pull".equals(action.systemCommand)) {
+                listener.onClipboardPull();
+            }
         }
     }
 

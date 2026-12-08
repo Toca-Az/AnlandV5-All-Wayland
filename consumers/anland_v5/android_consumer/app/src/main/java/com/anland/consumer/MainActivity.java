@@ -110,6 +110,9 @@ public class MainActivity extends Activity
                             mSessionService.acquireSession(resolveSocketPath());
                     mNative = entry.nativeHandle;
                     clipboard = entry.clipboard;
+                    if (hasWindowFocus() && clipboard != null) {
+                        clipboard.pushClipboard();
+                    }
                     if (systemIme != null) {
                         systemIme.setNative(mNative);
                     }
@@ -997,6 +1000,24 @@ public class MainActivity extends Activity
             @Override public void openSettings() {
                 startActivity(new Intent(MainActivity.this, SettingsActivity.class));
             }
+            @Override public void pushClipboardToRemote() {
+                if (clipboard != null && clipboard.forcePushClipboard()) {
+                    android.widget.Toast.makeText(MainActivity.this,
+                            R.string.hud_clip_pushed, android.widget.Toast.LENGTH_SHORT).show();
+                } else {
+                    android.widget.Toast.makeText(MainActivity.this,
+                            R.string.hud_clip_empty, android.widget.Toast.LENGTH_SHORT).show();
+                }
+            }
+            @Override public void pullClipboardFromRemote() {
+                if (clipboard != null && clipboard.applyRemoteClipboard()) {
+                    android.widget.Toast.makeText(MainActivity.this,
+                            R.string.hud_clip_pulled, android.widget.Toast.LENGTH_SHORT).show();
+                } else {
+                    android.widget.Toast.makeText(MainActivity.this,
+                            R.string.hud_clip_remote_empty, android.widget.Toast.LENGTH_SHORT).show();
+                }
+            }
             @Override public void onLayoutSaved() {
                 if (mRoot != null) relayout();
             }
@@ -1035,6 +1056,26 @@ public class MainActivity extends Activity
             @Override
             public void onScroll(float dy) {
                 if (mNative != null) mNative.sendMouseScroll(0, -dy * 0.5f);
+            }
+            @Override
+            public void onClipboardPush() {
+                if (clipboard != null && clipboard.forcePushClipboard()) {
+                    android.widget.Toast.makeText(MainActivity.this,
+                            R.string.hud_clip_pushed, android.widget.Toast.LENGTH_SHORT).show();
+                } else {
+                    android.widget.Toast.makeText(MainActivity.this,
+                            R.string.hud_clip_empty, android.widget.Toast.LENGTH_SHORT).show();
+                }
+            }
+            @Override
+            public void onClipboardPull() {
+                if (clipboard != null && clipboard.applyRemoteClipboard()) {
+                    android.widget.Toast.makeText(MainActivity.this,
+                            R.string.hud_clip_pulled, android.widget.Toast.LENGTH_SHORT).show();
+                } else {
+                    android.widget.Toast.makeText(MainActivity.this,
+                            R.string.hud_clip_remote_empty, android.widget.Toast.LENGTH_SHORT).show();
+                }
             }
         });
         // Add to root with no gravity – we will position manually.

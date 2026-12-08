@@ -252,6 +252,12 @@
     <string name="auto_stretch_hint">开启时，显示内容会填满屏幕（必要时拉伸）。关闭时，显示内容保持自定义分辨率的宽高比，四周留黑边（信箱模式）。输入坐标会自动映射。</string>
     <string name="dpi_scale_label">显示 DPI 缩放</string>
     <string name="dpi_scale_hint">向 Wayland 合成器下发的分数缩放比例（1.0x = 原生 1:1 像素）。返回桌面后立即生效。</string>
+    <string name="hud_system_clip_push">剪贴板 → 桌面</string>
+    <string name="hud_system_clip_pull">桌面 → 剪贴板</string>
+    <string name="hud_clip_pushed">已发送剪贴板到桌面</string>
+    <string name="hud_clip_pulled">已同步桌面剪贴板</string>
+    <string name="hud_clip_empty">Android 剪贴板为空</string>
+    <string name="hud_clip_remote_empty">暂无桌面剪贴板内容</string>
     <!-- Settings notification -->
     <string name="notification_switch">显示设置通知</string>
     <string name="notification_hint">应用打开时显示一条常驻通知，点击可直接进入设置。关闭后不再显示。下次返回应用时生效。</string>

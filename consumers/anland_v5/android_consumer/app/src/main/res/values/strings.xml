@@ -263,6 +263,12 @@
     <string name="auto_stretch_hint">When ON, the display fills the screen (stretched if needed). When OFF, the display maintains the custom resolution aspect ratio with black bars (letterboxing). Input coordinates are automatically mapped.</string>
     <string name="dpi_scale_label">Display DPI scaling</string>
     <string name="dpi_scale_hint">Fractional Wayland scale sent to the compositor (1.0x = native 1:1 pixels). Takes effect immediately on return.</string>
+    <string name="hud_system_clip_push">Clipboard → Desktop</string>
+    <string name="hud_system_clip_pull">Desktop → Clipboard</string>
+    <string name="hud_clip_pushed">Clipboard sent to desktop</string>
+    <string name="hud_clip_pulled">Desktop clipboard applied</string>
+    <string name="hud_clip_empty">Android clipboard is empty</string>
+    <string name="hud_clip_remote_empty">No desktop clipboard received</string>
 
     <!-- Settings notification -->
     <string name="notification_switch">Show settings notification</string>

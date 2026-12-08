@@ -22,6 +22,7 @@
 
 #include "wayland_core.h"
 #include "camera_service.h"
+#include "clipboard_bridge.h"
 #include "native_audio.h"
 #include "tracy_zones.h"
 
@@ -112,6 +113,8 @@ struct consumer_state {
 
     /* Per-instance standalone audio bridge (own AAudio streams & socket). */
     audio_bridge *audio;
+    /* Per-instance standalone clipboard bridge (anland-clipboard.sock). */
+    clipboard_bridge *clipboard;
 };
 
 static void wc_topapp_request_pid(struct consumer_state *s, pid_t client_pid);
@@ -246,9 +249,6 @@ static void wc_cb_client_connected(void *userdata, uint64_t session_id)
             jmethodID listenMid = (*env)->GetMethodID(env, cls, "nativeClipListening", "(Z)V");
             if (listenMid)
                 (*env)->CallVoidMethod(env, clipboard, listenMid, JNI_TRUE);
-            jmethodID syncMid = (*env)->GetMethodID(env, cls, "nativeClipboardSync", "()V");
-            if (syncMid)
-                (*env)->CallVoidMethod(env, clipboard, syncMid);
             (*env)->DeleteLocalRef(env, cls);
         }
         (*env)->DeleteLocalRef(env, clipboard);
@@ -349,13 +349,16 @@ static void wc_cb_clipboard_text(void *userdata, const char *utf8, size_t len)
         if (clipboard) {
             jclass cls = (*env)->GetObjectClass(env, clipboard);
             if (cls) {
-                jmethodID mid = (*env)->GetMethodID(env, cls, "nativeSetClipboardText",
-                                                    "(Ljava/lang/String;)V");
+                jmethodID mid = (*env)->GetMethodID(env, cls, "nativeSetClipboardUtf8", "([B)V");
                 if (mid) {
-                    jstring jstr = (*env)->NewStringUTF(env, copy);
-                    if (jstr) {
-                        (*env)->CallVoidMethod(env, clipboard, mid, jstr);
-                        (*env)->DeleteLocalRef(env, jstr);
+                    jbyteArray arr = (*env)->NewByteArray(env, (jsize)len);
+                    if (arr) {
+                        if (len > 0) {
+                            (*env)->SetByteArrayRegion(env, arr, 0, (jsize)len,
+                                                       (const jbyte *)utf8);
+                        }
+                        (*env)->CallVoidMethod(env, clipboard, mid, arr);
+                        (*env)->DeleteLocalRef(env, arr);
                     }
                 }
                 (*env)->DeleteLocalRef(env, cls);
@@ -366,6 +369,31 @@ static void wc_cb_clipboard_text(void *userdata, const char *utf8, size_t len)
             (*env)->ExceptionClear(env);
         wc_jni_detach(attached);
     }
+}
+
+static void wc_cb_clip_connected(void *userdata)
+{
+    struct consumer_state *s = (struct consumer_state *)userdata;
+    if (!s)
+        return;
+    JNIEnv *env = NULL;
+    bool attached = false;
+    if (!wc_jni_attach(&env, &attached))
+        return;
+    jobject clipboard = wc_dup_clipboard_ref(s, env);
+    if (clipboard) {
+        jclass cls = (*env)->GetObjectClass(env, clipboard);
+        if (cls) {
+            jmethodID listenMid = (*env)->GetMethodID(env, cls, "nativeClipListening", "(Z)V");
+            if (listenMid)
+                (*env)->CallVoidMethod(env, clipboard, listenMid, JNI_TRUE);
+            (*env)->DeleteLocalRef(env, cls);
+        }
+        (*env)->DeleteLocalRef(env, clipboard);
+    }
+    if ((*env)->ExceptionCheck(env))
+        (*env)->ExceptionClear(env);
+    wc_jni_detach(attached);
 }
 
 static void wc_cb_fatal_error(void *userdata, wc_status_t err, const char *msg)
@@ -636,6 +664,10 @@ Java_com_anland_consumer_Native_nativeCreate(JNIEnv *env, jclass clazz)
     s->cfg_hdr_content_gain_percent = (int)ANLAND_HDR_CONTENT_GAIN_DEFAULT_PERCENT;
     snprintf(s->cfg_socket_path, sizeof(s->cfg_socket_path), "%s", DEFAULT_WAYLAND_SOCKET);
     s->audio = audio_create();
+    s->clipboard = clipboard_bridge_create(wc_cb_clipboard_text,
+                                           wc_cb_clip_connected,
+                                           NULL,
+                                           s);
     LOGI("instance %p created", (void *)s);
     return (jlong)(uintptr_t)s;
 }
@@ -649,6 +681,8 @@ Java_com_anland_consumer_Native_nativeDestroy(JNIEnv *env, jclass clazz, jlong h
         return;
 
     pthread_mutex_lock(&s->lock);
+    audio_stop(s->audio);
+    clipboard_bridge_stop(s->clipboard);
     wc_topapp_worker_stop(s);
     topapp_restore_tree(s);
     if (s->wc_core) {
@@ -671,6 +705,8 @@ Java_com_anland_consumer_Native_nativeDestroy(JNIEnv *env, jclass clazz, jlong h
 
     audio_destroy(s->audio);
     s->audio = NULL;
+    clipboard_bridge_destroy(s->clipboard);
+    s->clipboard = NULL;
     camera_release_client(s);
 
     pthread_mutex_lock(&s->cb_lock);
@@ -1080,12 +1116,13 @@ Java_com_anland_consumer_Native_nativeStart(
         wc_start(s->wc_core);
     }
 
-    /* Configure independent zero-polling audio & camera sockets alongside wayland-*.
-     * Default wayland-0 -> anland-audio.sock / anland-camera.sock;
-     * Secondary wayland-<id> -> anland-audio-<id>.sock / anland-camera-<id>.sock. */
+    /* Configure independent zero-polling audio, camera & clipboard sockets alongside wayland-*.
+     * Default wayland-0 -> anland-{audio,camera,clipboard}.sock;
+     * Secondary wayland-<id> -> anland-{audio,camera,clipboard}-<id>.sock. */
     {
         char audio_sock[256];
         char cam_sock[256];
+        char clip_sock[256];
         char wl_sock[256];
         wc_resolve_socket_path(s, wl_sock, sizeof(wl_sock));
         const char *slash = strrchr(wl_sock, '/');
@@ -1102,10 +1139,14 @@ Java_com_anland_consumer_Native_nativeStart(
                          dir_len, wl_sock, suffix);
                 snprintf(cam_sock, sizeof(cam_sock), "%.*s/anland-camera-%s.sock",
                          dir_len, wl_sock, suffix);
+                snprintf(clip_sock, sizeof(clip_sock), "%.*s/anland-clipboard-%s.sock",
+                         dir_len, wl_sock, suffix);
             } else {
                 snprintf(audio_sock, sizeof(audio_sock), "%.*s/anland-audio.sock",
                          dir_len, wl_sock);
                 snprintf(cam_sock, sizeof(cam_sock), "%.*s/anland-camera.sock",
+                         dir_len, wl_sock);
+                snprintf(clip_sock, sizeof(clip_sock), "%.*s/anland-clipboard.sock",
                          dir_len, wl_sock);
             }
         } else {
@@ -1113,14 +1154,18 @@ Java_com_anland_consumer_Native_nativeStart(
                      "/data/data/com.toca.anland.wayland/cache/anland-audio.sock");
             snprintf(cam_sock, sizeof(cam_sock),
                      "/data/data/com.toca.anland.wayland/cache/anland-camera.sock");
+            snprintf(clip_sock, sizeof(clip_sock),
+                     "/data/data/com.toca.anland.wayland/cache/anland-clipboard.sock");
         }
         audio_set_socket_path(s->audio, audio_sock);
+        clipboard_bridge_set_socket_path(s->clipboard, clip_sock);
         if (!suffix) {
             camera_service_set_socket_path(cam_sock);
             camera_service_attach_core(s->wc_core);
         }
     }
     audio_start(s->audio, s->wc_core);
+    clipboard_bridge_start(s->clipboard, s->wc_core);
 
     pthread_mutex_unlock(&s->lock);
 }
@@ -1137,6 +1182,7 @@ Java_com_anland_consumer_Native_nativeStop(
     pthread_mutex_lock(&s->lock);
 
     audio_stop(s->audio);
+    clipboard_bridge_stop(s->clipboard);
     wc_topapp_worker_stop(s);
     topapp_restore_tree(s);
 
@@ -1446,10 +1492,8 @@ Java_com_anland_consumer_Native_nativeSendClipboard(
         return;
     (*env)->GetByteArrayRegion(env, data, 0, len, (jbyte *)buf);
 
-    pthread_mutex_lock(&s->input_lock);
-    if (s->wc_core)
-        (void)wc_post_clipboard_utf8(s->wc_core, buf, (size_t)len);
-    pthread_mutex_unlock(&s->input_lock);
+    if (s->clipboard)
+        (void)clipboard_bridge_send_utf8(s->clipboard, buf, (size_t)len);
     if (buf != stack_buf)
         free(buf);
 }

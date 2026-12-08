@@ -31,6 +31,7 @@ add_library(anland_consumer SHARED
     native_consumer.c
     native_audio.c
     camera_service.c
+    clipboard_bridge.c
 )
 
 target_include_directories(anland_consumer PRIVATE

@@ -451,6 +451,8 @@ public final class HudKeyPickerDialog {
         list.add(new KeyEntry(context.getString(R.string.hud_system_virtual_keyboard), HudAction.system("toggle_vk")));
         list.add(new KeyEntry(context.getString(R.string.hud_system_toggle_hud_hidden), HudAction.system("toggle_hud_hidden")));
         list.add(new KeyEntry(context.getString(R.string.hud_system_settings), HudAction.system("open_settings")));
+        list.add(new KeyEntry(context.getString(R.string.hud_system_clip_push), HudAction.system("clipboard_push")));
+        list.add(new KeyEntry(context.getString(R.string.hud_system_clip_pull), HudAction.system("clipboard_pull")));
         list.add(new KeyEntry(context.getString(R.string.hud_system_mouse_left), HudAction.system("mouse_left")));
         list.add(new KeyEntry(context.getString(R.string.hud_system_mouse_right), HudAction.system("mouse_right")));
         list.add(new KeyEntry(context.getString(R.string.hud_system_mouse_middle), HudAction.system("mouse_middle")));
