@@ -36,16 +36,8 @@ void write_u32(uint8_t* p, uint32_t v) noexcept {
     std::memcpy(p, &v, sizeof(v));
 }
 
-void append_u32(std::vector<uint8_t>& out, uint32_t v) {
-    uint8_t buf[4];
-    std::memcpy(buf, &v, 4);
-    out.insert(out.end(), buf, buf + 4);
-}
-
-void append_i32(std::vector<uint8_t>& out, int32_t v) {
-    uint8_t buf[4];
-    std::memcpy(buf, &v, 4);
-    out.insert(out.end(), buf, buf + 4);
+void write_i32(uint8_t* p, int32_t v) noexcept {
+    std::memcpy(p, &v, sizeof(v));
 }
 
 size_t align4(size_t n) noexcept {
@@ -109,16 +101,12 @@ void UniqueFd::reset(int new_fd) noexcept {
     fd_ = new_fd;
 }
 
-void Endpoint::queue_message(const uint8_t* data, size_t len, std::vector<UniqueFd>&& fds) {
+void Endpoint::queue_message_no_fds(const uint8_t* data, size_t len) {
     if (closed || len == 0) {
         return;
     }
-    if (!fds.empty()) {
-        // Split if more than kMaxFdsPerSend FDs (unlikely in single Wayland msg, but safe).
-        OutChunk chunk;
-        chunk.bytes.assign(data, data + len);
-        chunk.fds = std::move(fds);
-        send_queue.push_back(std::move(chunk));
+    if (send_queue.empty() && fast_tx.size() + len <= 65536u) {
+        fast_tx.insert(fast_tx.end(), data, data + len);
         return;
     }
     if (!send_queue.empty() && send_queue.back().offset == 0 && send_queue.back().fds.empty() &&
@@ -132,10 +120,36 @@ void Endpoint::queue_message(const uint8_t* data, size_t len, std::vector<Unique
     send_queue.push_back(std::move(chunk));
 }
 
+void Endpoint::queue_message(const uint8_t* data, size_t len, std::vector<UniqueFd>&& fds) {
+    if (closed || len == 0) {
+        return;
+    }
+    if (fds.empty()) {
+        queue_message_no_fds(data, len);
+        return;
+    }
+    OutChunk chunk;
+    chunk.bytes.assign(data, data + len);
+    chunk.fds = std::move(fds);
+    send_queue.push_back(std::move(chunk));
+}
+
 ProxyConn::ProxyConn(int epoll_fd, UniqueFd client_fd, UniqueFd server_fd)
-    : epoll_fd_(epoll_fd) {
+    : epoll_fd_(epoll_fd),
+      fast_client_objs_(kFastIdLimit, nullptr),
+      fast_server_objs_(kFastIdLimit, nullptr) {
     client_.fd = std::move(client_fd);
     server_.fd = std::move(server_fd);
+    client_.recv_buf.reserve(65536u);
+    client_.fast_tx.reserve(65536u);
+    server_.recv_buf.reserve(65536u);
+    server_.fast_tx.reserve(65536u);
+
+    int buf_sz = 262144;
+    (void)setsockopt(client_.fd.get(), SOL_SOCKET, SO_SNDBUF, &buf_sz, sizeof(buf_sz));
+    (void)setsockopt(client_.fd.get(), SOL_SOCKET, SO_RCVBUF, &buf_sz, sizeof(buf_sz));
+    (void)setsockopt(server_.fd.get(), SOL_SOCKET, SO_SNDBUF, &buf_sz, sizeof(buf_sz));
+    (void)setsockopt(server_.fd.get(), SOL_SOCKET, SO_RCVBUF, &buf_sz, sizeof(buf_sz));
 
     if (!epoll_ctl_add(epoll_fd_, client_.fd.get(), EPOLLIN | EPOLLRDHUP) ||
         !epoll_ctl_add(epoll_fd_, server_.fd.get(), EPOLLIN | EPOLLRDHUP)) {
@@ -151,8 +165,56 @@ ProxyConn::ProxyConn(int epoll_fd, UniqueFd client_fd, UniqueFd server_fd)
     disp_obj->iface = lookup_iface("wl_display");
     ProxyObj* raw = disp_obj.get();
     objects_owner_.emplace(disp_obj->owner_key, std::move(disp_obj));
-    client_to_obj_[1u] = raw;
-    server_to_obj_[1u] = raw;
+    set_client_obj(1u, raw);
+    set_server_obj(1u, raw);
+}
+
+ProxyObj* ProxyConn::find_client_obj(uint32_t id) const noexcept {
+    if (id < kFastIdLimit) {
+        return fast_client_objs_[id];
+    }
+    auto it = client_to_obj_.find(id);
+    return (it != client_to_obj_.end()) ? it->second : nullptr;
+}
+
+void ProxyConn::set_client_obj(uint32_t id, ProxyObj* obj) {
+    if (id < kFastIdLimit) {
+        fast_client_objs_[id] = obj;
+    } else {
+        client_to_obj_[id] = obj;
+    }
+}
+
+void ProxyConn::erase_client_obj(uint32_t id) noexcept {
+    if (id < kFastIdLimit) {
+        fast_client_objs_[id] = nullptr;
+    } else {
+        client_to_obj_.erase(id);
+    }
+}
+
+ProxyObj* ProxyConn::find_server_obj(uint32_t id) const noexcept {
+    if (id < kFastIdLimit) {
+        return fast_server_objs_[id];
+    }
+    auto it = server_to_obj_.find(id);
+    return (it != server_to_obj_.end()) ? it->second : nullptr;
+}
+
+void ProxyConn::set_server_obj(uint32_t id, ProxyObj* obj) {
+    if (id < kFastIdLimit) {
+        fast_server_objs_[id] = obj;
+    } else {
+        server_to_obj_[id] = obj;
+    }
+}
+
+void ProxyConn::erase_server_obj(uint32_t id) noexcept {
+    if (id < kFastIdLimit) {
+        fast_server_objs_[id] = nullptr;
+    } else {
+        server_to_obj_.erase(id);
+    }
 }
 
 ProxyConn::~ProxyConn() {
@@ -166,7 +228,7 @@ ProxyConn::~ProxyConn() {
 
 uint32_t ProxyConn::alloc_server_id() noexcept {
     while (next_server_id_ == 0u || next_server_id_ >= 0xFF000000u ||
-           server_to_obj_.find(next_server_id_) != server_to_obj_.end()) {
+           find_server_obj(next_server_id_) != nullptr) {
         ++next_server_id_;
         if (next_server_id_ >= 0xFF000000u) {
             next_server_id_ = 2u;
@@ -177,7 +239,7 @@ uint32_t ProxyConn::alloc_server_id() noexcept {
 
 uint32_t ProxyConn::alloc_client_server_id() noexcept {
     while (next_client_server_id_ < 0xFF000000u ||
-           client_to_obj_.find(next_client_server_id_) != client_to_obj_.end()) {
+           find_client_obj(next_client_server_id_) != nullptr) {
         ++next_client_server_id_;
         if (next_client_server_id_ == 0u) {
             next_client_server_id_ = 0xFF000000u;
@@ -190,7 +252,7 @@ void ProxyConn::update_epoll_out(Endpoint& ep) {
     if (ep.closed || !ep.fd) {
         return;
     }
-    bool need_out = !ep.send_queue.empty();
+    bool need_out = ep.has_pending_writes();
     if (need_out == ep.epoll_out_armed) {
         return;
     }
@@ -252,6 +314,30 @@ bool ProxyConn::read_endpoint(Endpoint& ep) {
 }
 
 bool ProxyConn::flush_endpoint(Endpoint& ep) {
+    if (ep.fast_tx_offset < ep.fast_tx.size()) {
+        while (ep.fast_tx_offset < ep.fast_tx.size()) {
+            size_t rem = ep.fast_tx.size() - ep.fast_tx_offset;
+            ssize_t n = send(ep.fd.get(), ep.fast_tx.data() + ep.fast_tx_offset, rem,
+                             MSG_NOSIGNAL | MSG_DONTWAIT);
+            if (n < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    return true;
+                }
+                ep.closed = true;
+                return false;
+            }
+            if (n == 0) {
+                return true;
+            }
+            ep.fast_tx_offset += static_cast<size_t>(n);
+        }
+        ep.fast_tx.clear();
+        ep.fast_tx_offset = 0;
+    }
+
     while (!ep.send_queue.empty()) {
         OutChunk& chunk = ep.send_queue.front();
         size_t remaining = chunk.bytes.size() - chunk.offset;
@@ -360,11 +446,11 @@ void ProxyConn::on_epoll_event(int fd, uint32_t events) {
     }
 
     // Opportunistically flush queued writes immediately so we avoid extra epoll round-trips.
-    if (!client_.send_queue.empty() && !flush_endpoint(client_)) {
+    if (client_.has_pending_writes() && !flush_endpoint(client_)) {
         dead_ = true;
         return;
     }
-    if (!server_.send_queue.empty() && !flush_endpoint(server_)) {
+    if (server_.has_pending_writes() && !flush_endpoint(server_)) {
         dead_ = true;
         return;
     }
@@ -390,7 +476,9 @@ bool ProxyConn::process_client_messages() {
         }
         off += msg_size;
     }
-    if (off > 0) {
+    if (off == total) {
+        client_.recv_buf.clear();
+    } else if (off > 0) {
         client_.recv_buf.erase(client_.recv_buf.begin(),
                                client_.recv_buf.begin() + static_cast<std::ptrdiff_t>(off));
     }
@@ -414,7 +502,9 @@ bool ProxyConn::process_server_messages() {
         }
         off += msg_size;
     }
-    if (off > 0) {
+    if (off == total) {
+        server_.recv_buf.clear();
+    } else if (off > 0) {
         server_.recv_buf.erase(server_.recv_buf.begin(),
                                server_.recv_buf.begin() + static_cast<std::ptrdiff_t>(off));
     }
@@ -422,42 +512,37 @@ bool ProxyConn::process_server_messages() {
 }
 
 void ProxyConn::send_wl_display_delete_id(uint32_t client_id) {
-    std::vector<uint8_t> pkt;
-    pkt.reserve(12);
-    append_u32(pkt, 1u);
-    append_u32(pkt, (12u << 16u) | 1u);  // wl_display.delete_id (opcode 1)
-    append_u32(pkt, client_id);
-    client_.queue_message(pkt.data(), pkt.size(), {});
+    uint8_t pkt[12];
+    write_u32(pkt + 0u, 1u);
+    write_u32(pkt + 4u, (12u << 16u) | 1u);  // wl_display.delete_id (opcode 1)
+    write_u32(pkt + 8u, client_id);
+    client_.queue_message_no_fds(pkt, sizeof(pkt));
 }
 
 void ProxyConn::send_wl_buffer_release(uint32_t client_buf_id) {
-    std::vector<uint8_t> pkt;
-    pkt.reserve(8);
-    append_u32(pkt, client_buf_id);
-    append_u32(pkt, (8u << 16u) | 0u);  // wl_buffer.release (opcode 0)
-    client_.queue_message(pkt.data(), pkt.size(), {});
+    uint8_t pkt[8];
+    write_u32(pkt + 0u, client_buf_id);
+    write_u32(pkt + 4u, (8u << 16u) | 0u);  // wl_buffer.release (opcode 0)
+    client_.queue_message_no_fds(pkt, sizeof(pkt));
 }
 
 void ProxyConn::send_wl_buffer_destroy_to_server(uint32_t server_buf_id) {
-    std::vector<uint8_t> pkt;
-    pkt.reserve(8);
-    append_u32(pkt, server_buf_id);
-    append_u32(pkt, (8u << 16u) | 0u);  // wl_buffer.destroy (opcode 0)
-    server_.queue_message(pkt.data(), pkt.size(), {});
+    uint8_t pkt[8];
+    write_u32(pkt + 0u, server_buf_id);
+    write_u32(pkt + 4u, (8u << 16u) | 0u);  // wl_buffer.destroy (opcode 0)
+    server_.queue_message_no_fds(pkt, sizeof(pkt));
 }
 
 void ProxyConn::send_wl_callback_done_and_delete(uint32_t client_cb_id, uint32_t callback_data) {
-    std::vector<uint8_t> pkt;
-    pkt.reserve(12);
-    append_u32(pkt, client_cb_id);
-    append_u32(pkt, (12u << 16u) | 0u);  // wl_callback.done (opcode 0)
-    append_u32(pkt, callback_data);
-    client_.queue_message(pkt.data(), pkt.size(), {});
+    uint8_t pkt[12];
+    write_u32(pkt + 0u, client_cb_id);
+    write_u32(pkt + 4u, (12u << 16u) | 0u);  // wl_callback.done (opcode 0)
+    write_u32(pkt + 8u, callback_data);
+    client_.queue_message_no_fds(pkt, sizeof(pkt));
 
-    auto it = client_to_obj_.find(client_cb_id);
-    if (it != client_to_obj_.end()) {
-        ProxyObj* obj = it->second;
-        client_to_obj_.erase(it);
+    ProxyObj* obj = find_client_obj(client_cb_id);
+    if (obj != nullptr) {
+        erase_client_obj(client_cb_id);
         maybe_reclaim_obj(obj);
     }
     send_wl_display_delete_id(client_cb_id);
@@ -467,8 +552,8 @@ void ProxyConn::maybe_reclaim_obj(ProxyObj* obj) {
     if (!obj) {
         return;
     }
-    bool in_client = (obj->client_id != 0u && client_to_obj_.find(obj->client_id) != client_to_obj_.end());
-    bool in_server = (obj->server_id != 0u && server_to_obj_.find(obj->server_id) != server_to_obj_.end());
+    bool in_client = (obj->client_id != 0u && find_client_obj(obj->client_id) != nullptr);
+    bool in_server = (obj->server_id != 0u && find_server_obj(obj->server_id) != nullptr);
     if (!in_client && !in_server) {
         objects_owner_.erase(obj->owner_key);
     }
@@ -506,27 +591,25 @@ void ProxyConn::commit_state_to_server(SurfaceState& surf, PendingSurfaceState& 
         } else {
             surf.has_buffer_committed = false;
         }
-        std::vector<uint8_t> pkt;
-        pkt.reserve(20);
-        append_u32(pkt, surf.server_id);
-        append_u32(pkt, (20u << 16u) | 1u);  // wl_surface.attach
-        append_u32(pkt, srv_buf);
-        append_i32(pkt, state.x);
-        append_i32(pkt, state.y);
-        server_.queue_message(pkt.data(), pkt.size(), {});
+        uint8_t pkt[20];
+        write_u32(pkt + 0u, surf.server_id);
+        write_u32(pkt + 4u, (20u << 16u) | 1u);  // wl_surface.attach
+        write_u32(pkt + 8u, srv_buf);
+        write_i32(pkt + 12u, state.x);
+        write_i32(pkt + 16u, state.y);
+        server_.queue_message_no_fds(pkt, sizeof(pkt));
     }
 
     for (const DamageRect& r : state.damages) {
-        std::vector<uint8_t> pkt;
-        pkt.reserve(24);
-        append_u32(pkt, surf.server_id);
+        uint8_t pkt[24];
+        write_u32(pkt + 0u, surf.server_id);
         uint32_t op = r.is_buffer_coords ? 9u : 2u;  // damage_buffer(9) or damage(2)
-        append_u32(pkt, (24u << 16u) | op);
-        append_i32(pkt, r.x);
-        append_i32(pkt, r.y);
-        append_i32(pkt, r.w);
-        append_i32(pkt, r.h);
-        server_.queue_message(pkt.data(), pkt.size(), {});
+        write_u32(pkt + 4u, (24u << 16u) | op);
+        write_i32(pkt + 8u, r.x);
+        write_i32(pkt + 12u, r.y);
+        write_i32(pkt + 16u, r.w);
+        write_i32(pkt + 20u, r.h);
+        server_.queue_message_no_fds(pkt, sizeof(pkt));
     }
 
     // Move client frame callbacks to inflight list.
@@ -546,24 +629,22 @@ void ProxyConn::commit_state_to_server(SurfaceState& surf, PendingSurfaceState& 
         cb_obj->callback_surface_server_id = surf.server_id;
         ProxyObj* raw_cb = cb_obj.get();
         objects_owner_.emplace(cb_obj->owner_key, std::move(cb_obj));
-        server_to_obj_[cb_srv_id] = raw_cb;
+        set_server_obj(cb_srv_id, raw_cb);
 
-        std::vector<uint8_t> fpkt;
-        fpkt.reserve(12);
-        append_u32(fpkt, surf.server_id);
-        append_u32(fpkt, (12u << 16u) | 3u);  // wl_surface.frame
-        append_u32(fpkt, cb_srv_id);
-        server_.queue_message(fpkt.data(), fpkt.size(), {});
+        uint8_t fpkt[12];
+        write_u32(fpkt + 0u, surf.server_id);
+        write_u32(fpkt + 4u, (12u << 16u) | 3u);  // wl_surface.frame
+        write_u32(fpkt + 8u, cb_srv_id);
+        server_.queue_message_no_fds(fpkt, sizeof(fpkt));
 
         surf.downstream_frame_pending = true;
         surf.downstream_frame_cb_server_id = cb_srv_id;
     }
 
-    std::vector<uint8_t> cpkt;
-    cpkt.reserve(8);
-    append_u32(cpkt, surf.server_id);
-    append_u32(cpkt, (8u << 16u) | 6u);  // wl_surface.commit
-    server_.queue_message(cpkt.data(), cpkt.size(), {});
+    uint8_t cpkt[8];
+    write_u32(cpkt + 0u, surf.server_id);
+    write_u32(cpkt + 4u, (8u << 16u) | 6u);  // wl_surface.commit
+    server_.queue_message_no_fds(cpkt, sizeof(cpkt));
 
     ++stats_.frames_forwarded;
     state.clear();
@@ -582,7 +663,7 @@ void ProxyConn::destroy_proxy_obj_client_side(ProxyObj* obj) {
         return;
     }
     if (obj->client_id != 0u) {
-        client_to_obj_.erase(obj->client_id);
+        erase_client_obj(obj->client_id);
     }
     if (obj->surface) {
         SurfaceState& s = *obj->surface;
@@ -606,9 +687,16 @@ bool ProxyConn::forward_generic(
     const MessageDesc& desc,
     bool client_to_server,
     ProxyObj* target_obj) {
-    std::vector<uint8_t> out(msg, msg + len);
+    uint8_t stack_out[4096];
+    std::vector<uint8_t> heap_out;
+    uint8_t* out_ptr = stack_out;
+    if (len > sizeof(stack_out)) {
+        heap_out.resize(len);
+        out_ptr = heap_out.data();
+    }
+    std::memcpy(out_ptr, msg, len);
     uint32_t mapped_target = client_to_server ? target_obj->server_id : target_obj->client_id;
-    write_u32(out.data(), mapped_target);
+    write_u32(out_ptr, mapped_target);
 
     std::vector<UniqueFd> out_fds;
     size_t off = 8u;
@@ -651,16 +739,15 @@ bool ProxyConn::forward_generic(
                 if (off + 4u > len) return false;
                 uint32_t oid = read_u32(msg + off);
                 if (oid != 0u) {
-                    auto& map = client_to_server ? client_to_obj_ : server_to_obj_;
-                    auto it = map.find(oid);
-                    if (it == map.end()) {
+                    ProxyObj* found = client_to_server ? find_client_obj(oid) : find_server_obj(oid);
+                    if (found == nullptr) {
                         return false;
                     }
-                    uint32_t mapped = client_to_server ? it->second->server_id : it->second->client_id;
+                    uint32_t mapped = client_to_server ? found->server_id : found->client_id;
                     if (mapped == 0u) {
                         return false;
                     }
-                    write_u32(out.data() + off, mapped);
+                    write_u32(out_ptr + off, mapped);
                 }
                 off += 4u;
                 break;
@@ -690,12 +777,12 @@ bool ProxyConn::forward_generic(
                     uint32_t srv_id = alloc_server_id();
                     new_obj->client_id = raw_new_id;
                     new_obj->server_id = srv_id;
-                    write_u32(out.data() + off, srv_id);
+                    write_u32(out_ptr + off, srv_id);
                 } else {
                     uint32_t cli_id = alloc_client_server_id();
                     new_obj->client_id = cli_id;
                     new_obj->server_id = raw_new_id;
-                    write_u32(out.data() + off, cli_id);
+                    write_u32(out_ptr + off, cli_id);
                 }
 
                 if (iface_name == "wl_surface") {
@@ -711,8 +798,8 @@ bool ProxyConn::forward_generic(
                 ProxyObj* raw_ptr = new_obj.get();
                 raw_ptr->owner_key = next_owner_key_++;
                 objects_owner_.emplace(raw_ptr->owner_key, std::move(new_obj));
-                client_to_obj_[raw_ptr->client_id] = raw_ptr;
-                server_to_obj_[raw_ptr->server_id] = raw_ptr;
+                set_client_obj(raw_ptr->client_id, raw_ptr);
+                set_server_obj(raw_ptr->server_id, raw_ptr);
 
                 // Track special relationships created by this message.
                 if (client_to_server && target_obj->iface != nullptr) {
@@ -720,14 +807,14 @@ bool ProxyConn::forward_generic(
                     std::string_view mname(desc.name);
                     if (tname == "xdg_wm_base" && mname == "get_xdg_surface") {
                         // args: new_id(id), object(surface)
-                        uint32_t mapped_surf = read_u32(out.data() + 12u);
+                        uint32_t mapped_surf = read_u32(out_ptr + 12u);
                         raw_ptr->xdg_surface_target_server_id = mapped_surf;
                     } else if (tname == "wl_subcompositor" && mname == "get_subsurface") {
                         // args: new_id(id), object(surface), object(parent)
-                        uint32_t mapped_surf = read_u32(out.data() + 12u);
-                        auto sit = server_to_obj_.find(mapped_surf);
-                        if (sit != server_to_obj_.end() && sit->second->surface) {
-                            sit->second->surface->is_subsurface = true;
+                        uint32_t mapped_surf = read_u32(out_ptr + 12u);
+                        ProxyObj* surf_obj = find_server_obj(mapped_surf);
+                        if (surf_obj != nullptr && surf_obj->surface) {
+                            surf_obj->surface->is_subsurface = true;
                         }
                     }
                 }
@@ -738,7 +825,7 @@ bool ProxyConn::forward_generic(
         }
     }
 
-    dst.queue_message(out.data(), out.size(), std::move(out_fds));
+    dst.queue_message(out_ptr, len, std::move(out_fds));
     return true;
 }
 
@@ -747,11 +834,10 @@ bool ProxyConn::handle_client_message(const uint8_t* msg, size_t len) {
     uint32_t size_op = read_u32(msg + 4u);
     uint32_t opcode = size_op & 0xFFFFu;
 
-    auto it = client_to_obj_.find(client_id);
-    if (it == client_to_obj_.end()) {
+    ProxyObj* obj = find_client_obj(client_id);
+    if (obj == nullptr) {
         return false;
     }
-    ProxyObj* obj = it->second;
     if (!obj->iface || opcode >= obj->iface->request_count) {
         return false;
     }
@@ -760,7 +846,7 @@ bool ProxyConn::handle_client_message(const uint8_t* msg, size_t len) {
 
     // 1. Virtual wl_callback (created for coalesced wl_surface.frame)
     if (obj->server_id == 0u && iname == "wl_callback" && opcode == 0u) {
-        client_to_obj_.erase(client_id);
+        erase_client_obj(client_id);
         maybe_reclaim_obj(obj);
         send_wl_display_delete_id(client_id);
         return true;
@@ -770,7 +856,7 @@ bool ProxyConn::handle_client_message(const uint8_t* msg, size_t len) {
     if (iname == "wl_buffer" && opcode == 0u && obj->buffer) {
         BufferState& b = *obj->buffer;
         b.client_destroyed = true;
-        client_to_obj_.erase(client_id);
+        erase_client_obj(client_id);
         send_wl_display_delete_id(client_id);
         if (!b.held_by_server && !b.held_by_proxy) {
             send_wl_buffer_destroy_to_server(b.server_id);
@@ -782,9 +868,9 @@ bool ProxyConn::handle_client_message(const uint8_t* msg, size_t len) {
     // 3. xdg_surface.ack_configure
     if (iname == "xdg_surface" && opcode == 4u) {
         if (obj->xdg_surface_target_server_id != 0u) {
-            auto sit = server_to_obj_.find(obj->xdg_surface_target_server_id);
-            if (sit != server_to_obj_.end() && sit->second->surface) {
-                sit->second->surface->ack_configure_pending_commit = true;
+            ProxyObj* surf_obj = find_server_obj(obj->xdg_surface_target_server_id);
+            if (surf_obj != nullptr && surf_obj->surface) {
+                surf_obj->surface->ack_configure_pending_commit = true;
             }
         }
         return forward_generic(server_, client_, msg, len, desc, true, obj);
@@ -805,9 +891,8 @@ bool ProxyConn::handle_client_message(const uint8_t* msg, size_t len) {
             int32_t ay = read_i32(msg + 16u);
             ProxyObj* buf_obj = nullptr;
             if (buf_cid != 0u) {
-                auto bit = client_to_obj_.find(buf_cid);
-                if (bit == client_to_obj_.end()) return false;
-                buf_obj = bit->second;
+                buf_obj = find_client_obj(buf_cid);
+                if (buf_obj == nullptr) return false;
             }
             if (surf.pending.has_attach && surf.pending.buffer != nullptr &&
                 surf.pending.buffer != buf_obj && surf.pending.buffer != surf.coalesced.buffer) {
@@ -845,7 +930,7 @@ bool ProxyConn::handle_client_message(const uint8_t* msg, size_t len) {
             cb_obj->iface = lookup_iface("wl_callback");
             ProxyObj* raw_cb = cb_obj.get();
             objects_owner_.emplace(cb_obj->owner_key, std::move(cb_obj));
-            client_to_obj_[cb_cid] = raw_cb;
+            set_client_obj(cb_cid, raw_cb);
             surf.pending.frame_cbs.push_back(cb_cid);
             return true;
         }
@@ -915,7 +1000,7 @@ bool ProxyConn::handle_client_message(const uint8_t* msg, size_t len) {
 
     bool ok = forward_generic(server_, client_, msg, len, desc, true, obj);
     if (ok && desc.is_destructor) {
-        client_to_obj_.erase(client_id);
+        erase_client_obj(client_id);
     }
     return ok;
 }
@@ -925,13 +1010,12 @@ bool ProxyConn::handle_server_message(const uint8_t* msg, size_t len) {
     uint32_t size_op = read_u32(msg + 4u);
     uint32_t opcode = size_op & 0xFFFFu;
 
-    auto it = server_to_obj_.find(server_id);
-    if (it == server_to_obj_.end()) {
+    ProxyObj* obj = find_server_obj(server_id);
+    if (obj == nullptr) {
         // Might be an event for an object already destroyed; consume FDs?
         // We don't have its interface if erased, so server_to_obj_ keeps entries until wl_display.delete_id.
         return true;
     }
-    ProxyObj* obj = it->second;
     if (!obj->iface || opcode >= obj->iface->event_count) {
         return false;
     }
@@ -942,15 +1026,13 @@ bool ProxyConn::handle_server_message(const uint8_t* msg, size_t len) {
     if (iname == "wl_display" && opcode == 1u) {
         if (len < 12u) return false;
         uint32_t dead_srv_id = read_u32(msg + 8u);
-        auto dit = server_to_obj_.find(dead_srv_id);
-        if (dit != server_to_obj_.end()) {
-            ProxyObj* dead_obj = dit->second;
+        ProxyObj* dead_obj = find_server_obj(dead_srv_id);
+        if (dead_obj != nullptr) {
             uint32_t dead_cid = dead_obj->client_id;
-            server_to_obj_.erase(dit);
+            erase_server_obj(dead_srv_id);
             if (dead_cid != 0u) {
-                auto cit = client_to_obj_.find(dead_cid);
-                if (cit != client_to_obj_.end() && cit->second == dead_obj) {
-                    client_to_obj_.erase(cit);
+                if (find_client_obj(dead_cid) == dead_obj) {
+                    erase_client_obj(dead_cid);
                     send_wl_display_delete_id(dead_cid);
                 }
             }
@@ -993,8 +1075,7 @@ bool ProxyConn::handle_server_message(const uint8_t* msg, size_t len) {
         uint32_t surf_srv_id = obj->callback_surface_server_id;
         obj->callback_surface_server_id = 0u;
 
-        auto sit = server_to_obj_.find(surf_srv_id);
-        ProxyObj* surf_obj = (sit != server_to_obj_.end()) ? sit->second : nullptr;
+        ProxyObj* surf_obj = find_server_obj(surf_srv_id);
         if (surf_obj && surf_obj->surface) {
             SurfaceState& surf = *surf_obj->surface;
             surf.downstream_frame_pending = false;
@@ -1022,15 +1103,15 @@ bool ProxyConn::handle_server_message(const uint8_t* msg, size_t len) {
     // 5. xdg_surface.configure
     if (iname == "xdg_surface" && opcode == 0u) {
         if (obj->xdg_surface_target_server_id != 0u) {
-            auto sit = server_to_obj_.find(obj->xdg_surface_target_server_id);
-            if (sit != server_to_obj_.end() && sit->second->surface) {
-                sit->second->surface->pending_configure = true;
+            ProxyObj* surf_obj = find_server_obj(obj->xdg_surface_target_server_id);
+            if (surf_obj != nullptr && surf_obj->surface) {
+                surf_obj->surface->pending_configure = true;
             }
         }
     }
 
     // If client already destroyed this object locally, don't forward events to client.
-    if (obj->client_id == 0u || client_to_obj_.find(obj->client_id) == client_to_obj_.end()) {
+    if (obj->client_id == 0u || find_client_obj(obj->client_id) == nullptr) {
         // Still drain any FDs in this message!
         size_t fd_count = 0;
         for (uint32_t i = 0; i < desc.arg_count; ++i) {

@@ -53,11 +53,17 @@ struct Endpoint {
     UniqueFd fd;
     std::vector<uint8_t> recv_buf;
     std::deque<UniqueFd> recv_fds;
+    std::vector<uint8_t> fast_tx;
+    size_t fast_tx_offset = 0;
     std::deque<OutChunk> send_queue;
     bool epoll_out_armed = false;
     bool closed = false;
 
     void queue_message(const uint8_t* data, size_t len, std::vector<UniqueFd>&& fds);
+    void queue_message_no_fds(const uint8_t* data, size_t len);
+    [[nodiscard]] bool has_pending_writes() const noexcept {
+        return fast_tx_offset < fast_tx.size() || !send_queue.empty();
+    }
 };
 
 struct DamageRect {
@@ -169,6 +175,14 @@ private:
     uint32_t alloc_server_id() noexcept;
     uint32_t alloc_client_server_id() noexcept;
 
+    static constexpr uint32_t kFastIdLimit = 4096u;
+    [[nodiscard]] ProxyObj* find_client_obj(uint32_t id) const noexcept;
+    void set_client_obj(uint32_t id, ProxyObj* obj);
+    void erase_client_obj(uint32_t id) noexcept;
+    [[nodiscard]] ProxyObj* find_server_obj(uint32_t id) const noexcept;
+    void set_server_obj(uint32_t id, ProxyObj* obj);
+    void erase_server_obj(uint32_t id) noexcept;
+
     void send_wl_display_delete_id(uint32_t client_id);
     void send_wl_buffer_release(uint32_t client_buf_id);
     void send_wl_buffer_destroy_to_server(uint32_t server_buf_id);
@@ -189,6 +203,8 @@ private:
     uint32_t next_client_server_id_ = 0xFF000000u;
 
     std::unordered_map<uint32_t, std::unique_ptr<ProxyObj>> objects_owner_;
+    std::vector<ProxyObj*> fast_client_objs_;
+    std::vector<ProxyObj*> fast_server_objs_;
     std::unordered_map<uint32_t, ProxyObj*> client_to_obj_;
     std::unordered_map<uint32_t, ProxyObj*> server_to_obj_;
     uint32_t next_owner_key_ = 1;
