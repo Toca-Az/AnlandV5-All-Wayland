@@ -15,10 +15,26 @@ export PULSE_SERVER=unix:/run/user/1000/pulse/native
 export WAYLAND_DISPLAY=wayland-0
 export MESA_LOADER_DRIVER_OVERRIDE=kgsl
 export FD_KGSL_ENABLE_DMABUF=1
+export WINE_NTSYNC=1
+export PROTON_USE_NTSYNC=1
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/dbus-anland
 
 NIRI_PID=""
 STOP_REQUESTED=0
+
+tune_perf_pid() {
+    local pid="$1"
+    [ -n "$pid" ] || return 0
+    if command -v uclampset >/dev/null 2>&1; then
+        uclampset -a -m 256 -p "$pid" >/dev/null 2>&1 || true
+    fi
+    if command -v taskset >/dev/null 2>&1; then
+        taskset -apc 4-7 "$pid" >/dev/null 2>&1 || true
+    fi
+    if command -v renice >/dev/null 2>&1; then
+        renice -n -5 -p "$pid" >/dev/null 2>&1 || true
+    fi
+}
 
 cleanup() {
     STOP_REQUESTED=1
@@ -67,11 +83,13 @@ while [ "$STOP_REQUESTED" -eq 0 ]; do
         /usr/local/bin/niri >/tmp/niri.log 2>&1 &
     fi
     NIRI_PID=$!
+    tune_perf_pid "$NIRI_PID"
 
     while kill -0 "$NIRI_PID" 2>/dev/null; do
         if [ -S /run/user/1000/wayland-1 ] && [ -x /usr/local/bin/anland-wayland-proxy ] && \
            ! pgrep -f "^/usr/local/bin/anland-wayland-proxy" >/dev/null 2>&1; then
             /usr/local/bin/anland-wayland-proxy --runtime-dir /run/user/1000 --upstream wayland-1 --listen wayland-proxy </dev/null >/tmp/anland-proxy.log 2>&1 &
+            tune_perf_pid "$!"
         fi
         if [ -S /run/user/1000/wayland-1 ] && [ -S /run/user/1000/anland-clipboard.sock ] && \
            ! pgrep -f "^/usr/local/bin/anland-clipboard-bridge" >/dev/null 2>&1; then
