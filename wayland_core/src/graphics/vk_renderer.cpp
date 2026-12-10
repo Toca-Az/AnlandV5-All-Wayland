@@ -78,6 +78,7 @@ constexpr size_t kImageCacheCapacity = 32;
 constexpr size_t kExportPoolCapacity = 16;
 constexpr size_t kAhbPoolCapacity = 16;
 constexpr size_t kUidBindingCapacity = 64;
+constexpr size_t kMaxFramesInFlight = 2;
 constexpr uint64_t kMaxExportBytes = 128ULL * 1024ULL * 1024ULL;
 
 enum class CacheEntryKind : uint8_t {
@@ -85,6 +86,7 @@ enum class CacheEntryKind : uint8_t {
     kPoolBuffer = 1,
     kImportedImage = 2,
     kMmapFallback = 3,
+    kImportedBuffer = 4,
 };
 
 struct ExportedBufferSlot {
@@ -102,6 +104,8 @@ struct VkImageCacheEntry {
     uint64_t last_used{0};
     CacheEntryKind kind{CacheEntryKind::kNone};
     size_t pool_index{0};
+    VkBuffer buffer{VK_NULL_HANDLE};
+    VkDeviceMemory buffer_memory{VK_NULL_HANDLE};
     VkImage image{VK_NULL_HANDLE};
     VkDeviceMemory memory{VK_NULL_HANDLE};
     VkFormat format{VK_FORMAT_R8G8B8A8_UNORM};
@@ -367,10 +371,12 @@ struct EglRenderer::Impl {
     bool swapchain_dirty{false};
 
     VkCommandPool cmd_pool{VK_NULL_HANDLE};
-    VkCommandBuffer cmd_buf{VK_NULL_HANDLE};
-    VkFence fence{VK_NULL_HANDLE};
-    VkSemaphore img_avail_sem{VK_NULL_HANDLE};
-    VkSemaphore render_done_sem{VK_NULL_HANDLE};
+    std::array<VkCommandBuffer, kMaxFramesInFlight> cmd_bufs{};
+    std::array<VkFence, kMaxFramesInFlight> fences{};
+    std::array<VkSemaphore, kMaxFramesInFlight> img_avail_sems{};
+    std::array<VkSemaphore, kMaxFramesInFlight> export_sems{};
+    std::vector<VkSemaphore> render_done_sems{};
+    size_t frame_idx{0};
 
     VkBuffer staging_buf{VK_NULL_HANDLE};
     VkDeviceMemory staging_mem{VK_NULL_HANDLE};
@@ -380,10 +386,10 @@ struct EglRenderer::Impl {
     bool has_swapchain_colorspace{false};
     bool has_ext_mem_fd{false};
     bool has_dmabuf_ext{false};
-    bool has_ext_fence_fd{false};
-    bool fence_exportable{false};
+    bool has_ext_sem_fd{false};
+    bool sem_exportable{false};
     PFN_vkGetMemoryFdKHR get_memory_fd{nullptr};
-    PFN_vkGetFenceFdKHR get_fence_fd{nullptr};
+    PFN_vkGetSemaphoreFdKHR get_semaphore_fd{nullptr};
 
     uint32_t vk_frames{0};
     uint32_t shm_frames{0};
@@ -694,10 +700,21 @@ struct EglRenderer::Impl {
 #endif  // __ANDROID__
 
     void destroy_swapchain_only() noexcept {
-        if (device != VK_NULL_HANDLE && swapchain != VK_NULL_HANDLE) {
-            vkDeviceWaitIdle(device);
-            vkDestroySwapchainKHR(device, swapchain, nullptr);
-            swapchain = VK_NULL_HANDLE;
+        if (device != VK_NULL_HANDLE) {
+            for (VkSemaphore sem : render_done_sems) {
+                if (sem != VK_NULL_HANDLE) {
+                    if (swapchain != VK_NULL_HANDLE) {
+                        vkDeviceWaitIdle(device);
+                    }
+                    vkDestroySemaphore(device, sem, nullptr);
+                }
+            }
+            render_done_sems.clear();
+            if (swapchain != VK_NULL_HANDLE) {
+                vkDeviceWaitIdle(device);
+                vkDestroySwapchainKHR(device, swapchain, nullptr);
+                swapchain = VK_NULL_HANDLE;
+            }
         }
         swapchain_images.clear();
     }
@@ -797,8 +814,10 @@ struct EglRenderer::Impl {
 
         VkSwapchainKHR old_sc = swapchain;
         if (old_sc != VK_NULL_HANDLE) {
-            if (fence != VK_NULL_HANDLE) {
-                vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
+            for (VkFence f : fences) {
+                if (f != VK_NULL_HANDLE) {
+                    vkWaitForFences(device, 1, &f, VK_TRUE, UINT64_MAX);
+                }
             }
             vkDeviceWaitIdle(device);
         }
@@ -843,6 +862,20 @@ struct EglRenderer::Impl {
         vkGetSwapchainImagesKHR(device, swapchain, &actual_count, nullptr);
         swapchain_images.resize(actual_count);
         vkGetSwapchainImagesKHR(device, swapchain, &actual_count, swapchain_images.data());
+
+        for (VkSemaphore sem : render_done_sems) {
+            if (sem != VK_NULL_HANDLE) {
+                vkDestroySemaphore(device, sem, nullptr);
+            }
+        }
+        render_done_sems.assign(actual_count, VK_NULL_HANDLE);
+        VkSemaphoreCreateInfo sem_info{};
+        sem_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+        for (uint32_t i = 0; i < actual_count; ++i) {
+            if (vkCreateSemaphore(device, &sem_info, nullptr, &render_done_sems[i]) != VK_SUCCESS) {
+                return false;
+            }
+        }
         vk_log("build_swapchain OK %ux%u fmt=%d imgs=%u",
                swapchain_width, swapchain_height, static_cast<int>(chosen_fmt), actual_count);
 #ifdef __ANDROID__
@@ -1041,6 +1074,14 @@ struct EglRenderer::Impl {
         entry.mmap_ptr = nullptr;
         entry.mmap_size = 0;
 
+        if (entry.buffer != VK_NULL_HANDLE) {
+            vkDestroyBuffer(device, entry.buffer, nullptr);
+            entry.buffer = VK_NULL_HANDLE;
+        }
+        if (entry.buffer_memory != VK_NULL_HANDLE) {
+            vkFreeMemory(device, entry.buffer_memory, nullptr);
+            entry.buffer_memory = VK_NULL_HANDLE;
+        }
         if (entry.image != VK_NULL_HANDLE) {
             vkDestroyImage(device, entry.image, nullptr);
             entry.image = VK_NULL_HANDLE;
@@ -1144,7 +1185,86 @@ struct EglRenderer::Impl {
             }
         }
 
-        // Tier 2: Direct Vulkan external memory import (DMA_BUF_EXT or compatible OPAQUE_FD)
+        // Tier 2A: Zero-CPU-copy DMA-BUF VkBuffer import (supports AHB pool & arbitrary row stride/offset)
+        if ((has_dmabuf_ext || has_ext_mem_fd) && (buf.planes[0].stride % 4u) == 0u) {
+            UniqueFd dup_fd = buf.planes[0].fd.dup_cloexec();
+            if (dup_fd.valid()) {
+                const VkExternalMemoryHandleTypeFlagBits handle_type =
+                    has_dmabuf_ext ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT
+                                   : VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+
+                VkExternalMemoryBufferCreateInfo ext_buf_info{};
+                ext_buf_info.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
+                ext_buf_info.handleTypes = static_cast<VkExternalMemoryHandleTypeFlags>(handle_type);
+
+                VkBufferCreateInfo buf_info{};
+                buf_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+                buf_info.pNext = &ext_buf_info;
+                buf_info.size = required_span;
+                buf_info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+                buf_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+
+                VkBuffer imp_buf = VK_NULL_HANDLE;
+                if (vkCreateBuffer(device, &buf_info, nullptr, &imp_buf) == VK_SUCCESS) {
+                    VkMemoryRequirements mem_req{};
+                    vkGetBufferMemoryRequirements(device, imp_buf, &mem_req);
+                    uint32_t mem_type = find_memory_type(mem_props, mem_req.memoryTypeBits,
+                                                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+                    if (mem_type == UINT32_MAX) {
+                        mem_type = find_memory_type(mem_props, mem_req.memoryTypeBits, 0);
+                    }
+                    if (mem_type != UINT32_MAX) {
+                        int raw_fd = dup_fd.release();
+                        VkImportMemoryFdInfoKHR import_info{};
+                        import_info.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR;
+                        import_info.handleType = handle_type;
+                        import_info.fd = raw_fd;
+
+                        VkMemoryDedicatedAllocateInfo ded_info{};
+                        ded_info.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
+                        ded_info.pNext = &import_info;
+                        ded_info.buffer = imp_buf;
+
+                        VkMemoryAllocateInfo alloc_info{};
+                        alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+                        alloc_info.pNext = &ded_info;
+                        alloc_info.allocationSize = std::max(required_span, mem_req.size);
+                        alloc_info.memoryTypeIndex = mem_type;
+
+                        VkDeviceMemory buf_mem = VK_NULL_HANDLE;
+                        if (vkAllocateMemory(device, &alloc_info, nullptr, &buf_mem) == VK_SUCCESS) {
+                            if (vkBindBufferMemory(device, imp_buf, buf_mem, 0) == VK_SUCCESS) {
+                                VkImageCacheEntry* victim = alloc_victim_entry();
+                                victim->uid = buf.uid;
+                                victim->last_used = ++use_counter;
+                                victim->kind = CacheEntryKind::kImportedBuffer;
+                                victim->buffer = imp_buf;
+                                victim->buffer_memory = buf_mem;
+                                victim->format = src_fmt;
+                                victim->width = buf.width;
+                                victim->height = buf.height;
+                                victim->occupied = true;
+#ifdef __ANDROID__
+                                __android_log_print(
+                                    ANDROID_LOG_INFO, "wayland_core",
+                                    "dmabuf uid=%llu zero-copy VkBuffer import (%ux%u fmt=0x%x stride=%u ahb=%d)",
+                                    static_cast<unsigned long long>(buf.uid),
+                                    buf.width, buf.height, buf.format, buf.planes[0].stride,
+                                    is_from_ahb_pool ? 1 : 0);
+#endif
+                                return victim;
+                            }
+                            vkFreeMemory(device, buf_mem, nullptr);
+                        } else {
+                            ::close(raw_fd);
+                        }
+                    }
+                    vkDestroyBuffer(device, imp_buf, nullptr);
+                }
+            }
+        }
+
+        // Tier 2B: Direct Vulkan external memory image import (DMA_BUF_EXT or compatible OPAQUE_FD)
         if (!is_from_ahb_pool && (has_dmabuf_ext || has_ext_mem_fd) &&
             buf.planes[0].offset == 0u && buf.planes[0].stride == buf.width * 4u) {
             UniqueFd dup_fd = buf.planes[0].fd.dup_cloexec();
@@ -1261,16 +1381,17 @@ struct EglRenderer::Impl {
         return victim;
     }
 
-    void export_release_fence_if_supported(UniqueFd& out_release_fence) noexcept {
-        if (!fence_exportable || get_fence_fd == nullptr || fence == VK_NULL_HANDLE) {
+    void export_release_fence_if_supported(size_t idx, UniqueFd& out_release_fence) noexcept {
+        if (!sem_exportable || get_semaphore_fd == nullptr ||
+            idx >= export_sems.size() || export_sems[idx] == VK_NULL_HANDLE) {
             return;
         }
-        VkFenceGetFdInfoKHR fg_info{};
-        fg_info.sType = VK_STRUCTURE_TYPE_FENCE_GET_FD_INFO_KHR;
-        fg_info.fence = fence;
-        fg_info.handleType = VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT;
+        VkSemaphoreGetFdInfoKHR sg_info{};
+        sg_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR;
+        sg_info.semaphore = export_sems[idx];
+        sg_info.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
         int sync_fd = -1;
-        if (get_fence_fd(device, &fg_info, &sync_fd) == VK_SUCCESS && sync_fd >= 0) {
+        if (get_semaphore_fd(device, &sg_info, &sync_fd) == VK_SUCCESS && sync_fd >= 0) {
             out_release_fence.reset(sync_fd);
         }
     }
@@ -1320,14 +1441,20 @@ EglRenderer::~EglRenderer() noexcept {
             if (impl_->staging_mem != VK_NULL_HANDLE) {
                 vkFreeMemory(impl_->device, impl_->staging_mem, nullptr);
             }
-            if (impl_->render_done_sem != VK_NULL_HANDLE) {
-                vkDestroySemaphore(impl_->device, impl_->render_done_sem, nullptr);
+            for (VkSemaphore sem : impl_->export_sems) {
+                if (sem != VK_NULL_HANDLE) {
+                    vkDestroySemaphore(impl_->device, sem, nullptr);
+                }
             }
-            if (impl_->img_avail_sem != VK_NULL_HANDLE) {
-                vkDestroySemaphore(impl_->device, impl_->img_avail_sem, nullptr);
+            for (VkSemaphore sem : impl_->img_avail_sems) {
+                if (sem != VK_NULL_HANDLE) {
+                    vkDestroySemaphore(impl_->device, sem, nullptr);
+                }
             }
-            if (impl_->fence != VK_NULL_HANDLE) {
-                vkDestroyFence(impl_->device, impl_->fence, nullptr);
+            for (VkFence f : impl_->fences) {
+                if (f != VK_NULL_HANDLE) {
+                    vkDestroyFence(impl_->device, f, nullptr);
+                }
             }
             if (impl_->cmd_pool != VK_NULL_HANDLE) {
                 vkDestroyCommandPool(impl_->device, impl_->cmd_pool, nullptr);
@@ -1473,11 +1600,11 @@ bool EglRenderer::init_display() noexcept {
         dev_exts.push_back(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
         impl->has_dmabuf_ext = true;
     }
-    if (has_dev_ext(VK_KHR_EXTERNAL_FENCE_EXTENSION_NAME) &&
-        has_dev_ext(VK_KHR_EXTERNAL_FENCE_FD_EXTENSION_NAME)) {
-        dev_exts.push_back(VK_KHR_EXTERNAL_FENCE_EXTENSION_NAME);
-        dev_exts.push_back(VK_KHR_EXTERNAL_FENCE_FD_EXTENSION_NAME);
-        impl->has_ext_fence_fd = true;
+    if (has_dev_ext(VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME) &&
+        has_dev_ext(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME)) {
+        dev_exts.push_back(VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME);
+        dev_exts.push_back(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
+        impl->has_ext_sem_fd = true;
     }
 
     VkDeviceCreateInfo dev_info{};
@@ -1504,19 +1631,20 @@ bool EglRenderer::init_display() noexcept {
         impl->get_memory_fd = reinterpret_cast<PFN_vkGetMemoryFdKHR>(
             vkGetDeviceProcAddr(impl->device, "vkGetMemoryFdKHR"));
     }
-    if (impl->has_ext_fence_fd) {
-        impl->get_fence_fd = reinterpret_cast<PFN_vkGetFenceFdKHR>(
-            vkGetDeviceProcAddr(impl->device, "vkGetFenceFdKHR"));
-        VkPhysicalDeviceExternalFenceInfo ext_fence_info{};
-        ext_fence_info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_FENCE_INFO;
-        ext_fence_info.handleType = VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT;
-        VkExternalFenceProperties ext_fence_props{};
-        ext_fence_props.sType = VK_STRUCTURE_TYPE_EXTERNAL_FENCE_PROPERTIES;
-        vkGetPhysicalDeviceExternalFenceProperties(
-            impl->physical_device, &ext_fence_info, &ext_fence_props);
-        if ((ext_fence_props.externalFenceFeatures & VK_EXTERNAL_FENCE_FEATURE_EXPORTABLE_BIT) != 0u &&
-            impl->get_fence_fd != nullptr) {
-            impl->fence_exportable = true;
+    if (impl->has_ext_sem_fd) {
+        impl->get_semaphore_fd = reinterpret_cast<PFN_vkGetSemaphoreFdKHR>(
+            vkGetDeviceProcAddr(impl->device, "vkGetSemaphoreFdKHR"));
+        VkPhysicalDeviceExternalSemaphoreInfo ext_sem_info{};
+        ext_sem_info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO;
+        ext_sem_info.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+        VkExternalSemaphoreProperties ext_sem_props{};
+        ext_sem_props.sType = VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES;
+        vkGetPhysicalDeviceExternalSemaphoreProperties(
+            impl->physical_device, &ext_sem_info, &ext_sem_props);
+        if ((ext_sem_props.externalSemaphoreFeatures &
+             VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT) != 0u &&
+            impl->get_semaphore_fd != nullptr) {
+            impl->sem_exportable = true;
         }
     }
 
@@ -1533,27 +1661,33 @@ bool EglRenderer::init_display() noexcept {
     cb_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
     cb_info.commandPool = impl->cmd_pool;
     cb_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    cb_info.commandBufferCount = 1;
-    vkAllocateCommandBuffers(impl->device, &cb_info, &impl->cmd_buf);
-
-    VkExportFenceCreateInfo exp_fence_info{};
-    exp_fence_info.sType = VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO;
-    exp_fence_info.handleTypes = VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT;
+    cb_info.commandBufferCount = static_cast<uint32_t>(kMaxFramesInFlight);
+    vkAllocateCommandBuffers(impl->device, &cb_info, impl->cmd_bufs.data());
 
     VkFenceCreateInfo fence_info{};
     fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-    fence_info.pNext = impl->fence_exportable ? &exp_fence_info : nullptr;
     fence_info.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-    if (vkCreateFence(impl->device, &fence_info, nullptr, &impl->fence) != VK_SUCCESS) {
-        impl->fence_exportable = false;
-        fence_info.pNext = nullptr;
-        vkCreateFence(impl->device, &fence_info, nullptr, &impl->fence);
+    for (size_t i = 0; i < kMaxFramesInFlight; ++i) {
+        vkCreateFence(impl->device, &fence_info, nullptr, &impl->fences[i]);
     }
 
     VkSemaphoreCreateInfo sem_info{};
     sem_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-    vkCreateSemaphore(impl->device, &sem_info, nullptr, &impl->img_avail_sem);
-    vkCreateSemaphore(impl->device, &sem_info, nullptr, &impl->render_done_sem);
+    for (size_t i = 0; i < kMaxFramesInFlight; ++i) {
+        vkCreateSemaphore(impl->device, &sem_info, nullptr, &impl->img_avail_sems[i]);
+        if (impl->sem_exportable) {
+            VkExportSemaphoreCreateInfo exp_sem_info{};
+            exp_sem_info.sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO;
+            exp_sem_info.handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+            VkSemaphoreCreateInfo exp_ci{};
+            exp_ci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+            exp_ci.pNext = &exp_sem_info;
+            if (vkCreateSemaphore(impl->device, &exp_ci, nullptr, &impl->export_sems[i]) != VK_SUCCESS) {
+                impl->export_sems[i] = VK_NULL_HANDLE;
+                impl->sem_exportable = false;
+            }
+        }
+    }
 
     impl_ = impl;
     vk_log("init_display OK");
@@ -1562,7 +1696,7 @@ bool EglRenderer::init_display() noexcept {
                         "vk+sc init_display OK (ext_mem_fd=%d dmabuf=%d sync_fd=%d)",
                         impl->has_ext_mem_fd ? 1 : 0,
                         impl->has_dmabuf_ext ? 1 : 0,
-                        impl->fence_exportable ? 1 : 0);
+                        impl->sem_exportable ? 1 : 0);
 #endif
     return true;
 }
@@ -2218,9 +2352,12 @@ bool EglRenderer::render_frame(const DmabufDesc& buf,
         return false;
     }
 
-    vkWaitForFences(impl_->device, 1, &impl_->fence, VK_TRUE, UINT64_MAX);
+    const size_t cur = impl_->frame_idx;
+    vkWaitForFences(impl_->device, 1, &impl_->fences[cur], VK_TRUE, UINT64_MAX);
 
     if (src->kind == CacheEntryKind::kMmapFallback) {
+        const size_t other = (cur + 1u) % kMaxFramesInFlight;
+        vkWaitForFences(impl_->device, 1, &impl_->fences[other], VK_TRUE, UINT64_MAX);
         const VkDeviceSize needed =
             static_cast<VkDeviceSize>(buf.width) * buf.height * 4u;
         if (!impl_->ensure_staging_buffer(needed)) {
@@ -2244,38 +2381,58 @@ bool EglRenderer::render_frame(const DmabufDesc& buf,
 
     uint32_t img_idx = 0;
     VkResult res = vkAcquireNextImageKHR(impl_->device, impl_->swapchain, UINT64_MAX,
-                                         impl_->img_avail_sem, VK_NULL_HANDLE, &img_idx);
+                                         impl_->img_avail_sems[cur], VK_NULL_HANDLE, &img_idx);
     if (res == VK_ERROR_OUT_OF_DATE_KHR) {
         if (!impl_->build_swapchain(impl_->desired_width, impl_->desired_height)) {
             return false;
         }
         res = vkAcquireNextImageKHR(impl_->device, impl_->swapchain, UINT64_MAX,
-                                    impl_->img_avail_sem, VK_NULL_HANDLE, &img_idx);
+                                    impl_->img_avail_sems[cur], VK_NULL_HANDLE, &img_idx);
     }
-    if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR) {
+    if ((res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR) ||
+        img_idx >= impl_->swapchain_images.size() ||
+        img_idx >= impl_->render_done_sems.size()) {
         return false;
     }
-
-    vkResetFences(impl_->device, 1, &impl_->fence);
 
     VkImage dst = impl_->swapchain_images[img_idx];
     const bool direct_match = !buf.y_invert &&
                               src->format == impl_->swapchain_format &&
                               src->width == impl_->swapchain_width &&
                               src->height == impl_->swapchain_height;
+    if ((src->kind == CacheEntryKind::kPoolBuffer ||
+         src->kind == CacheEntryKind::kImportedBuffer ||
+         src->kind == CacheEntryKind::kMmapFallback) &&
+        !direct_match && src->image == VK_NULL_HANDLE) {
+        if (!impl_->create_device_local_image(src->width, src->height, src->format,
+                                              src->image, src->memory)) {
+            return false;
+        }
+    }
 
-    vkResetCommandBuffer(impl_->cmd_buf, 0);
+    vkResetFences(impl_->device, 1, &impl_->fences[cur]);
+
+    VkCommandBuffer cmd = impl_->cmd_bufs[cur];
+    vkResetCommandBuffer(cmd, 0);
     VkCommandBufferBeginInfo begin_info{};
     begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(impl_->cmd_buf, &begin_info);
+    vkBeginCommandBuffer(cmd, &begin_info);
 
-    if (src->kind == CacheEntryKind::kPoolBuffer || src->kind == CacheEntryKind::kMmapFallback) {
-        VkBuffer src_vk_buf = (src->kind == CacheEntryKind::kPoolBuffer)
-                                  ? impl_->export_pool[src->pool_index].buffer
-                                  : impl_->staging_buf;
-        VkBufferImageCopy buf_copy{};
+    if (src->kind == CacheEntryKind::kPoolBuffer ||
+        src->kind == CacheEntryKind::kImportedBuffer ||
+        src->kind == CacheEntryKind::kMmapFallback) {
+        VkBuffer src_vk_buf = VK_NULL_HANDLE;
         if (src->kind == CacheEntryKind::kPoolBuffer) {
+            src_vk_buf = impl_->export_pool[src->pool_index].buffer;
+        } else if (src->kind == CacheEntryKind::kImportedBuffer) {
+            src_vk_buf = src->buffer;
+        } else {
+            src_vk_buf = impl_->staging_buf;
+        }
+        VkBufferImageCopy buf_copy{};
+        if (src->kind == CacheEntryKind::kPoolBuffer ||
+            src->kind == CacheEntryKind::kImportedBuffer) {
             buf_copy.bufferOffset = buf.planes[0].offset;
             buf_copy.bufferRowLength = buf.planes[0].stride / 4u;
         }
@@ -2291,12 +2448,12 @@ bool EglRenderer::render_frame(const DmabufDesc& buf,
             to_dst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
             to_dst.image = dst;
             to_dst.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            vkCmdPipelineBarrier(impl_->cmd_buf,
+            vkCmdPipelineBarrier(cmd,
                                  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                                  VK_PIPELINE_STAGE_TRANSFER_BIT,
                                  0, 0, nullptr, 0, nullptr, 1, &to_dst);
 
-            vkCmdCopyBufferToImage(impl_->cmd_buf, src_vk_buf, dst,
+            vkCmdCopyBufferToImage(cmd, src_vk_buf, dst,
                                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &buf_copy);
         } else {
             VkImageMemoryBarrier pre_barriers[2]{};
@@ -2316,12 +2473,12 @@ bool EglRenderer::render_frame(const DmabufDesc& buf,
             pre_barriers[1].image = dst;
             pre_barriers[1].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
 
-            vkCmdPipelineBarrier(impl_->cmd_buf,
+            vkCmdPipelineBarrier(cmd,
                                  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                                  VK_PIPELINE_STAGE_TRANSFER_BIT,
                                  0, 0, nullptr, 0, nullptr, 2, pre_barriers);
 
-            vkCmdCopyBufferToImage(impl_->cmd_buf, src_vk_buf, src->image,
+            vkCmdCopyBufferToImage(cmd, src_vk_buf, src->image,
                                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &buf_copy);
 
             VkImageMemoryBarrier mid_barrier{};
@@ -2332,7 +2489,7 @@ bool EglRenderer::render_frame(const DmabufDesc& buf,
             mid_barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
             mid_barrier.image = src->image;
             mid_barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            vkCmdPipelineBarrier(impl_->cmd_buf,
+            vkCmdPipelineBarrier(cmd,
                                  VK_PIPELINE_STAGE_TRANSFER_BIT,
                                  VK_PIPELINE_STAGE_TRANSFER_BIT,
                                  0, 0, nullptr, 0, nullptr, 1, &mid_barrier);
@@ -2351,7 +2508,7 @@ bool EglRenderer::render_frame(const DmabufDesc& buf,
                 blit.dstOffsets[1] = {static_cast<int32_t>(impl_->swapchain_width),
                                       static_cast<int32_t>(impl_->swapchain_height), 1};
             }
-            vkCmdBlitImage(impl_->cmd_buf,
+            vkCmdBlitImage(cmd,
                            src->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                            dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                            1, &blit, VK_FILTER_LINEAR);
@@ -2374,7 +2531,7 @@ bool EglRenderer::render_frame(const DmabufDesc& buf,
         barriers[1].image = dst;
         barriers[1].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
 
-        vkCmdPipelineBarrier(impl_->cmd_buf,
+        vkCmdPipelineBarrier(cmd,
                              VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                              VK_PIPELINE_STAGE_TRANSFER_BIT,
                              0, 0, nullptr, 0, nullptr, 2, barriers);
@@ -2384,7 +2541,7 @@ bool EglRenderer::render_frame(const DmabufDesc& buf,
             copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             copy.extent = {src->width, src->height, 1};
-            vkCmdCopyImage(impl_->cmd_buf,
+            vkCmdCopyImage(cmd,
                            src->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                            dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                            1, &copy);
@@ -2403,7 +2560,7 @@ bool EglRenderer::render_frame(const DmabufDesc& buf,
                 blit.dstOffsets[1] = {static_cast<int32_t>(impl_->swapchain_width),
                                       static_cast<int32_t>(impl_->swapchain_height), 1};
             }
-            vkCmdBlitImage(impl_->cmd_buf,
+            vkCmdBlitImage(cmd,
                            src->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                            dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                            1, &blit, VK_FILTER_LINEAR);
@@ -2419,39 +2576,49 @@ bool EglRenderer::render_frame(const DmabufDesc& buf,
     present_barrier.image = dst;
     present_barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
 
-    vkCmdPipelineBarrier(impl_->cmd_buf,
+    vkCmdPipelineBarrier(cmd,
                          VK_PIPELINE_STAGE_TRANSFER_BIT,
                          VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                          0, 0, nullptr, 0, nullptr, 1, &present_barrier);
 
-    vkEndCommandBuffer(impl_->cmd_buf);
+    vkEndCommandBuffer(cmd);
+
+    const std::array<VkSemaphore, 2> sig_sems = {
+        impl_->render_done_sems[img_idx],
+        impl_->export_sems[cur],
+    };
+    const uint32_t sig_count =
+        (impl_->sem_exportable && impl_->export_sems[cur] != VK_NULL_HANDLE) ? 2u : 1u;
 
     VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
     VkSubmitInfo submit_info{};
     submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     submit_info.waitSemaphoreCount = 1;
-    submit_info.pWaitSemaphores = &impl_->img_avail_sem;
+    submit_info.pWaitSemaphores = &impl_->img_avail_sems[cur];
     submit_info.pWaitDstStageMask = &wait_stage;
     submit_info.commandBufferCount = 1;
-    submit_info.pCommandBuffers = &impl_->cmd_buf;
-    submit_info.signalSemaphoreCount = 1;
-    submit_info.pSignalSemaphores = &impl_->render_done_sem;
+    submit_info.pCommandBuffers = &cmd;
+    submit_info.signalSemaphoreCount = sig_count;
+    submit_info.pSignalSemaphores = sig_sems.data();
 
-    if (vkQueueSubmit(impl_->queue, 1, &submit_info, impl_->fence) != VK_SUCCESS) {
+    if (vkQueueSubmit(impl_->queue, 1, &submit_info, impl_->fences[cur]) != VK_SUCCESS) {
         return false;
     }
 
-    impl_->export_release_fence_if_supported(out_release_fence);
+    if (sig_count == 2u) {
+        impl_->export_release_fence_if_supported(cur, out_release_fence);
+    }
 
     VkPresentInfoKHR present_info{};
     present_info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
     present_info.waitSemaphoreCount = 1;
-    present_info.pWaitSemaphores = &impl_->render_done_sem;
+    present_info.pWaitSemaphores = &impl_->render_done_sems[img_idx];
     present_info.swapchainCount = 1;
     present_info.pSwapchains = &impl_->swapchain;
     present_info.pImageIndices = &img_idx;
 
     res = vkQueuePresentKHR(impl_->queue, &present_info);
+    impl_->frame_idx = (cur + 1u) % kMaxFramesInFlight;
     if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR) {
         impl_->swapchain_dirty = true;
     }
@@ -2487,7 +2654,10 @@ bool EglRenderer::render_shm_frame(const uint8_t* data,
         return false;
     }
 
-    vkWaitForFences(impl_->device, 1, &impl_->fence, VK_TRUE, UINT64_MAX);
+    const size_t cur = impl_->frame_idx;
+    const size_t other = (cur + 1u) % kMaxFramesInFlight;
+    vkWaitForFences(impl_->device, 1, &impl_->fences[cur], VK_TRUE, UINT64_MAX);
+    vkWaitForFences(impl_->device, 1, &impl_->fences[other], VK_TRUE, UINT64_MAX);
 
     uint32_t copy_w = std::min(width, impl_->swapchain_width);
     uint32_t copy_h = std::min(height, impl_->swapchain_height);
@@ -2519,7 +2689,7 @@ bool EglRenderer::render_shm_frame(const uint8_t* data,
 
     uint32_t img_idx = 0;
     VkResult res = vkAcquireNextImageKHR(impl_->device, impl_->swapchain, UINT64_MAX,
-                                         impl_->img_avail_sem, VK_NULL_HANDLE, &img_idx);
+                                         impl_->img_avail_sems[cur], VK_NULL_HANDLE, &img_idx);
     if (res == VK_ERROR_OUT_OF_DATE_KHR) {
         if (!impl_->build_swapchain(impl_->desired_width, impl_->desired_height)) {
             return false;
@@ -2527,20 +2697,23 @@ bool EglRenderer::render_shm_frame(const uint8_t* data,
         copy_w = std::min(width, impl_->swapchain_width);
         copy_h = std::min(height, impl_->swapchain_height);
         res = vkAcquireNextImageKHR(impl_->device, impl_->swapchain, UINT64_MAX,
-                                    impl_->img_avail_sem, VK_NULL_HANDLE, &img_idx);
+                                    impl_->img_avail_sems[cur], VK_NULL_HANDLE, &img_idx);
     }
-    if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR) {
+    if ((res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR) ||
+        img_idx >= impl_->swapchain_images.size() ||
+        img_idx >= impl_->render_done_sems.size()) {
         return false;
     }
 
-    vkResetFences(impl_->device, 1, &impl_->fence);
+    vkResetFences(impl_->device, 1, &impl_->fences[cur]);
 
     VkImage dst = impl_->swapchain_images[img_idx];
-    vkResetCommandBuffer(impl_->cmd_buf, 0);
+    VkCommandBuffer cmd = impl_->cmd_bufs[cur];
+    vkResetCommandBuffer(cmd, 0);
     VkCommandBufferBeginInfo begin_info{};
     begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(impl_->cmd_buf, &begin_info);
+    vkBeginCommandBuffer(cmd, &begin_info);
 
     VkImageMemoryBarrier to_dst{};
     to_dst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -2550,7 +2723,7 @@ bool EglRenderer::render_shm_frame(const uint8_t* data,
     to_dst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     to_dst.image = dst;
     to_dst.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    vkCmdPipelineBarrier(impl_->cmd_buf,
+    vkCmdPipelineBarrier(cmd,
                          VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                          VK_PIPELINE_STAGE_TRANSFER_BIT,
                          0, 0, nullptr, 0, nullptr, 1, &to_dst);
@@ -2558,7 +2731,7 @@ bool EglRenderer::render_shm_frame(const uint8_t* data,
     VkBufferImageCopy region{};
     region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     region.imageExtent = {copy_w, copy_h, 1};
-    vkCmdCopyBufferToImage(impl_->cmd_buf, impl_->staging_buf, dst,
+    vkCmdCopyBufferToImage(cmd, impl_->staging_buf, dst,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 
     VkImageMemoryBarrier to_present{};
@@ -2569,35 +2742,36 @@ bool EglRenderer::render_shm_frame(const uint8_t* data,
     to_present.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     to_present.image = dst;
     to_present.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    vkCmdPipelineBarrier(impl_->cmd_buf,
+    vkCmdPipelineBarrier(cmd,
                          VK_PIPELINE_STAGE_TRANSFER_BIT,
                          VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                          0, 0, nullptr, 0, nullptr, 1, &to_present);
 
-    vkEndCommandBuffer(impl_->cmd_buf);
+    vkEndCommandBuffer(cmd);
 
     VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
     VkSubmitInfo submit_info{};
     submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     submit_info.waitSemaphoreCount = 1;
-    submit_info.pWaitSemaphores = &impl_->img_avail_sem;
+    submit_info.pWaitSemaphores = &impl_->img_avail_sems[cur];
     submit_info.pWaitDstStageMask = &wait_stage;
     submit_info.commandBufferCount = 1;
-    submit_info.pCommandBuffers = &impl_->cmd_buf;
+    submit_info.pCommandBuffers = &cmd;
     submit_info.signalSemaphoreCount = 1;
-    submit_info.pSignalSemaphores = &impl_->render_done_sem;
-    if (vkQueueSubmit(impl_->queue, 1, &submit_info, impl_->fence) != VK_SUCCESS) {
+    submit_info.pSignalSemaphores = &impl_->render_done_sems[img_idx];
+    if (vkQueueSubmit(impl_->queue, 1, &submit_info, impl_->fences[cur]) != VK_SUCCESS) {
         return false;
     }
 
     VkPresentInfoKHR present_info{};
     present_info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
     present_info.waitSemaphoreCount = 1;
-    present_info.pWaitSemaphores = &impl_->render_done_sem;
+    present_info.pWaitSemaphores = &impl_->render_done_sems[img_idx];
     present_info.swapchainCount = 1;
     present_info.pSwapchains = &impl_->swapchain;
     present_info.pImageIndices = &img_idx;
     res = vkQueuePresentKHR(impl_->queue, &present_info);
+    impl_->frame_idx = (cur + 1u) % kMaxFramesInFlight;
     if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR) {
         impl_->swapchain_dirty = true;
     }
