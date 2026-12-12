@@ -20,15 +20,18 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <new>
+#include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -116,31 +119,6 @@ struct VkImageCacheEntry {
     bool occupied{false};
 };
 
-#ifdef __ANDROID__
-struct AhbExportSlot {
-    bool occupied{false};
-    bool had_wl_binding{false};
-    dev_t st_dev{0};
-    ino_t st_ino{0};
-    uint64_t size{0};
-    uint64_t last_used{0};
-    uint32_t width{0};
-    uint32_t height{0};
-    uint32_t alloc_height{0};
-    uint32_t stride_px{0};
-    uint32_t stride_bytes{0};
-    uint32_t ahb_format{0};
-    uint32_t wl_refs{0};
-    uint32_t sf_refs{0};
-    AHardwareBuffer* ahb{nullptr};
-};
-
-struct UidAhbBinding {
-    bool occupied{false};
-    uint64_t uid{0};
-    size_t slot_index{0};
-};
-
 struct CompletedScanoutItem {
     uint64_t ticket_id{0};
     UniqueFd release_fence{};
@@ -164,17 +142,13 @@ struct ScanoutCompletionBridge {
     }
 };
 
-struct TxnCompleteCtx {
-    ScanoutCompletionBridge* bridge{nullptr};
-    AHardwareBuffer* retiring_ahb{nullptr};
-    uint64_t ticket_id{0};
-};
-
 struct ScanoutHoldNode {
     uint64_t ticket_id{0};
     uint64_t buffer_uid{0};
-    size_t ahb_slot_index{0};
+    size_t ahb_slot_index{SIZE_MAX};
+#ifdef __ANDROID__
     AHardwareBuffer* ahb{nullptr};
+#endif
     wl_resource* buffer_res{nullptr};
     wl_resource* release_res{nullptr};
     wl_listener buffer_destroy_listener{};
@@ -225,6 +199,51 @@ struct ScanoutHoldNode {
             release_listener_active = false;
         }
     }
+};
+
+struct VkRenderJob {
+    uint64_t ticket_id{0};
+    uint64_t buffer_uid{0};
+    uint32_t width{0};
+    uint32_t height{0};
+    uint32_t format{0};
+    uint64_t modifier{0};
+    uint32_t offset{0};
+    uint32_t stride{0};
+    bool y_invert{false};
+    UniqueFd dmabuf_fd{};
+    UniqueFd acquire_fence{};
+};
+
+#ifdef __ANDROID__
+struct AhbExportSlot {
+    bool occupied{false};
+    bool had_wl_binding{false};
+    dev_t st_dev{0};
+    ino_t st_ino{0};
+    uint64_t size{0};
+    uint64_t last_used{0};
+    uint32_t width{0};
+    uint32_t height{0};
+    uint32_t alloc_height{0};
+    uint32_t stride_px{0};
+    uint32_t stride_bytes{0};
+    uint32_t ahb_format{0};
+    uint32_t wl_refs{0};
+    uint32_t sf_refs{0};
+    AHardwareBuffer* ahb{nullptr};
+};
+
+struct UidAhbBinding {
+    bool occupied{false};
+    uint64_t uid{0};
+    size_t slot_index{0};
+};
+
+struct TxnCompleteCtx {
+    ScanoutCompletionBridge* bridge{nullptr};
+    AHardwareBuffer* retiring_ahb{nullptr};
+    uint64_t ticket_id{0};
 };
 
 void on_sf_transaction_complete(void* context, ASurfaceTransactionStats* stats) noexcept {
@@ -375,6 +394,7 @@ struct EglRenderer::Impl {
     std::array<VkFence, kMaxFramesInFlight> fences{};
     std::array<VkSemaphore, kMaxFramesInFlight> img_avail_sems{};
     std::array<VkSemaphore, kMaxFramesInFlight> export_sems{};
+    std::array<VkSemaphore, kMaxFramesInFlight> acquire_sems{};
     std::vector<VkSemaphore> render_done_sems{};
     size_t frame_idx{0};
 
@@ -388,8 +408,10 @@ struct EglRenderer::Impl {
     bool has_dmabuf_ext{false};
     bool has_ext_sem_fd{false};
     bool sem_exportable{false};
+    bool sem_importable{false};
     PFN_vkGetMemoryFdKHR get_memory_fd{nullptr};
     PFN_vkGetSemaphoreFdKHR get_semaphore_fd{nullptr};
+    PFN_vkImportSemaphoreFdKHR import_semaphore_fd{nullptr};
 
     uint32_t vk_frames{0};
     uint32_t shm_frames{0};
@@ -398,6 +420,19 @@ struct EglRenderer::Impl {
     std::array<VkImageCacheEntry, kImageCacheCapacity> cache{};
     std::array<ExportedBufferSlot, kExportPoolCapacity> export_pool{};
     uint64_t use_counter{0};
+
+    ScanoutCompletionBridge* sc_bridge{nullptr};
+    uint64_t next_ticket_id{0};
+    std::vector<ScanoutHoldNode*> retiring_nodes{};
+
+    std::mutex vk_job_mtx{};
+    std::condition_variable vk_job_cv{};
+    std::mutex vk_exec_mtx{};
+    bool vk_worker_started{false};
+    bool vk_worker_stop{false};
+    bool has_pending_vk_job{false};
+    VkRenderJob pending_vk_job{};
+    std::thread vk_worker_thread{};
 
 #ifdef __ANDROID__
     ASurfaceControl* sc_layer{nullptr};
@@ -408,12 +443,10 @@ struct EglRenderer::Impl {
     uint32_t sc_last_dst_w{0};
     uint32_t sc_last_dst_h{0};
     uint32_t sc_last_refresh_mhz{0};
+    int32_t sc_last_transform{ANATIVEWINDOW_TRANSFORM_IDENTITY};
     ADataSpace sc_last_dataspace{ADATASPACE_UNKNOWN};
 
-    ScanoutCompletionBridge* sc_bridge{nullptr};
-    uint64_t next_ticket_id{0};
     ScanoutHoldNode* latched_node{nullptr};
-    std::vector<ScanoutHoldNode*> retiring_nodes{};
     std::array<AhbExportSlot, kAhbPoolCapacity> ahb_pool{};
     std::array<UidAhbBinding, kUidBindingCapacity> uid_bindings{};
     uint32_t preferred_sdr_ahb_fmt{0};
@@ -501,6 +534,7 @@ struct EglRenderer::Impl {
         sc_last_dst_w = 0;
         sc_last_dst_h = 0;
         sc_last_refresh_mhz = 0;
+        sc_last_transform = ANATIVEWINDOW_TRANSFORM_IDENTITY;
         sc_last_dataspace = ADATASPACE_UNKNOWN;
     }
 
@@ -523,6 +557,7 @@ struct EglRenderer::Impl {
         sc_last_dst_w = 0;
         sc_last_dst_h = 0;
         sc_last_refresh_mhz = 0;
+        sc_last_transform = ANATIVEWINDOW_TRANSFORM_IDENTITY;
         sc_last_dataspace = ADATASPACE_UNKNOWN;
         return true;
     }
@@ -1101,6 +1136,22 @@ struct EglRenderer::Impl {
         }
     }
 
+    void wait_in_flight_fences() noexcept {
+        if (device == VK_NULL_HANDLE) {
+            return;
+        }
+        std::array<VkFence, kMaxFramesInFlight> active{};
+        uint32_t count = 0;
+        for (VkFence f : fences) {
+            if (f != VK_NULL_HANDLE) {
+                active[count++] = f;
+            }
+        }
+        if (count > 0U) {
+            vkWaitForFences(device, count, active.data(), VK_TRUE, UINT64_MAX);
+        }
+    }
+
     VkImageCacheEntry* alloc_victim_entry() noexcept {
         VkImageCacheEntry* victim = &cache[0];
         for (auto& entry : cache) {
@@ -1111,7 +1162,7 @@ struct EglRenderer::Impl {
                 victim = &entry;
             }
         }
-        vkDeviceWaitIdle(device);
+        wait_in_flight_fences();
         destroy_cache_entry(*victim, true);
         return victim;
     }
@@ -1395,19 +1446,120 @@ struct EglRenderer::Impl {
             out_release_fence.reset(sync_fd);
         }
     }
+
+    void push_completed_ticket(uint64_t ticket_id, UniqueFd rel_fence) noexcept {
+        if (sc_bridge == nullptr || ticket_id == 0ULL) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(sc_bridge->mtx);
+        if (sc_bridge->alive) {
+            CompletedScanoutItem item{};
+            item.ticket_id = ticket_id;
+            item.release_fence = std::move(rel_fence);
+            sc_bridge->completed.push_back(std::move(item));
+            if (sc_bridge->wakeup != nullptr) {
+                sc_bridge->wakeup->notify();
+            }
+        }
+    }
+
+    void discard_pending_vk_job() noexcept {
+        uint64_t dropped_ticket = 0ULL;
+        {
+            std::lock_guard<std::mutex> lock(vk_job_mtx);
+            if (has_pending_vk_job) {
+                dropped_ticket = pending_vk_job.ticket_id;
+                pending_vk_job = VkRenderJob{};
+                has_pending_vk_job = false;
+            }
+        }
+        if (dropped_ticket != 0ULL) {
+            push_completed_ticket(dropped_ticket, UniqueFd{});
+        }
+    }
+
+    void ensure_vk_worker_started() noexcept {
+        if (vk_worker_started) {
+            return;
+        }
+        vk_worker_stop = false;
+        vk_worker_started = true;
+        vk_worker_thread = std::thread([this]() noexcept { vk_worker_main(); });
+    }
+
+    void stop_vk_worker() noexcept {
+        discard_pending_vk_job();
+        {
+            std::lock_guard<std::mutex> lock(vk_job_mtx);
+            vk_worker_stop = true;
+        }
+        vk_job_cv.notify_all();
+        if (vk_worker_thread.joinable()) {
+            vk_worker_thread.join();
+        }
+        vk_worker_started = false;
+    }
+
+    bool render_frame_dmabuf(const DmabufDesc& buf,
+                             UniqueFd acquire_fence,
+                             UniqueFd& out_release_fence) noexcept;
+
+    void vk_worker_main() noexcept {
+        for (;;) {
+            VkRenderJob job{};
+            {
+                std::unique_lock<std::mutex> lock(vk_job_mtx);
+                vk_job_cv.wait(lock, [this]() noexcept {
+                    return vk_worker_stop || has_pending_vk_job;
+                });
+                if (vk_worker_stop && !has_pending_vk_job) {
+                    break;
+                }
+                job = std::move(pending_vk_job);
+                pending_vk_job = VkRenderJob{};
+                has_pending_vk_job = false;
+            }
+
+            DmabufDesc desc{};
+            desc.uid = job.buffer_uid;
+            desc.width = job.width;
+            desc.height = job.height;
+            desc.format = job.format;
+            desc.modifier = job.modifier;
+            desc.num_planes = 1U;
+            desc.y_invert = job.y_invert;
+            desc.planes[0].fd = std::move(job.dmabuf_fd);
+            desc.planes[0].offset = job.offset;
+            desc.planes[0].stride = job.stride;
+
+            UniqueFd out_rel{};
+            {
+                std::lock_guard<std::mutex> exec_lock(vk_exec_mtx);
+                (void)render_frame_dmabuf(desc, std::move(job.acquire_fence), out_rel);
+            }
+            push_completed_ticket(job.ticket_id, std::move(out_rel));
+        }
+    }
 };
 
 EglRenderer::~EglRenderer() noexcept {
     if (impl_ != nullptr) {
+        impl_->stop_vk_worker();
 #ifdef __ANDROID__
         impl_->retire_scanout_layer();
         impl_->parent_sc = nullptr;
+        for (auto& slot : impl_->ahb_pool) {
+            impl_->destroy_ahb_slot(slot);
+        }
+#endif
         for (ScanoutHoldNode* node : impl_->retiring_nodes) {
             if (node != nullptr) {
+#ifdef __ANDROID__
                 if (node->ahb != nullptr) {
                     AHardwareBuffer_release(node->ahb);
                     node->ahb = nullptr;
                 }
+#endif
                 node->detach_listeners();
                 delete node;
             }
@@ -1423,10 +1575,6 @@ EglRenderer::~EglRenderer() noexcept {
             impl_->sc_bridge->release();
             impl_->sc_bridge = nullptr;
         }
-        for (auto& slot : impl_->ahb_pool) {
-            impl_->destroy_ahb_slot(slot);
-        }
-#endif
         purge_all_images();
         impl_->destroy_vk_surface_and_swapchain();
         impl_->release_window_ref();
@@ -1440,6 +1588,11 @@ EglRenderer::~EglRenderer() noexcept {
             }
             if (impl_->staging_mem != VK_NULL_HANDLE) {
                 vkFreeMemory(impl_->device, impl_->staging_mem, nullptr);
+            }
+            for (VkSemaphore sem : impl_->acquire_sems) {
+                if (sem != VK_NULL_HANDLE) {
+                    vkDestroySemaphore(impl_->device, sem, nullptr);
+                }
             }
             for (VkSemaphore sem : impl_->export_sems) {
                 if (sem != VK_NULL_HANDLE) {
@@ -1475,13 +1628,11 @@ bool EglRenderer::init_display() noexcept {
         return false;
     }
 
-#ifdef __ANDROID__
     impl->sc_bridge = new (std::nothrow) ScanoutCompletionBridge();
     if (impl->sc_bridge == nullptr) {
         delete impl;
         return false;
     }
-#endif
 
     VkApplicationInfo app_info{};
     app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
@@ -1634,6 +1785,8 @@ bool EglRenderer::init_display() noexcept {
     if (impl->has_ext_sem_fd) {
         impl->get_semaphore_fd = reinterpret_cast<PFN_vkGetSemaphoreFdKHR>(
             vkGetDeviceProcAddr(impl->device, "vkGetSemaphoreFdKHR"));
+        impl->import_semaphore_fd = reinterpret_cast<PFN_vkImportSemaphoreFdKHR>(
+            vkGetDeviceProcAddr(impl->device, "vkImportSemaphoreFdKHR"));
         VkPhysicalDeviceExternalSemaphoreInfo ext_sem_info{};
         ext_sem_info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO;
         ext_sem_info.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
@@ -1645,6 +1798,11 @@ bool EglRenderer::init_display() noexcept {
              VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT) != 0u &&
             impl->get_semaphore_fd != nullptr) {
             impl->sem_exportable = true;
+        }
+        if ((ext_sem_props.externalSemaphoreFeatures &
+             VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT) != 0u &&
+            impl->import_semaphore_fd != nullptr) {
+            impl->sem_importable = true;
         }
     }
 
@@ -1675,6 +1833,12 @@ bool EglRenderer::init_display() noexcept {
     sem_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
     for (size_t i = 0; i < kMaxFramesInFlight; ++i) {
         vkCreateSemaphore(impl->device, &sem_info, nullptr, &impl->img_avail_sems[i]);
+        if (impl->sem_importable) {
+            if (vkCreateSemaphore(impl->device, &sem_info, nullptr, &impl->acquire_sems[i]) != VK_SUCCESS) {
+                impl->acquire_sems[i] = VK_NULL_HANDLE;
+                impl->sem_importable = false;
+            }
+        }
         if (impl->sem_exportable) {
             VkExportSemaphoreCreateInfo exp_sem_info{};
             exp_sem_info.sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO;
@@ -1702,14 +1866,10 @@ bool EglRenderer::init_display() noexcept {
 }
 
 void EglRenderer::bind_wakeup(WakeupEventFd* wakeup) noexcept {
-#ifdef __ANDROID__
     if (impl_ != nullptr && impl_->sc_bridge != nullptr) {
         std::lock_guard<std::mutex> lock(impl_->sc_bridge->mtx);
         impl_->sc_bridge->wakeup = wakeup;
     }
-#else
-    (void)wakeup;
-#endif
 }
 
 void EglRenderer::configure_target(uint32_t width,
@@ -1803,7 +1963,8 @@ bool EglRenderer::export_shared_dmabuf(uint64_t min_bytes,
         return false;
     }
     if (impl_->export_pool[chosen_slot].occupied) {
-        vkDeviceWaitIdle(impl_->device);
+        std::lock_guard<std::mutex> exec_lock(impl_->vk_exec_mtx);
+        impl_->wait_in_flight_fences();
         impl_->destroy_export_slot(impl_->export_pool[chosen_slot]);
     }
 
@@ -1981,6 +2142,8 @@ wc_status_t EglRenderer::set_surface_control(ASurfaceControl* surface_control,
         return (surface_control == nullptr && window == nullptr) ? WC_OK : WC_ERR_EGL;
     }
 
+    impl_->discard_pending_vk_job();
+    std::lock_guard<std::mutex> exec_lock(impl_->vk_exec_mtx);
 #ifdef __ANDROID__
     impl_->retire_scanout_layer();
 #endif
@@ -2106,7 +2269,7 @@ bool EglRenderer::try_direct_scanout(PendingCommit& commit) noexcept {
            buf.num_planes, buf.planes[0].offset, buf.planes[0].stride,
            buf.y_invert ? 1 : 0);
     if (buf.num_planes != 1U || !buf.planes[0].fd.valid() ||
-        buf.planes[0].offset != 0U || buf.y_invert ||
+        buf.planes[0].offset != 0U ||
         buf.width == 0U || buf.height == 0U) {
         return false;
     }
@@ -2158,6 +2321,9 @@ bool EglRenderer::try_direct_scanout(PendingCommit& commit) noexcept {
         return false;
     }
 
+    impl_->discard_pending_vk_job();
+    std::lock_guard<std::mutex> exec_lock(impl_->vk_exec_mtx);
+
     if (!impl_->ensure_scanout_layer()) {
         return false;
     }
@@ -2196,20 +2362,24 @@ bool EglRenderer::try_direct_scanout(PendingCommit& commit) noexcept {
 
     const uint32_t target_dst_w = (impl_->dst_width > 0U) ? impl_->dst_width : buf.width;
     const uint32_t target_dst_h = (impl_->dst_height > 0U) ? impl_->dst_height : buf.height;
+    const int32_t target_transform =
+        buf.y_invert ? ANATIVEWINDOW_TRANSFORM_MIRROR_VERTICAL : ANATIVEWINDOW_TRANSFORM_IDENTITY;
     if (!impl_->sc_geo_valid ||
         impl_->sc_last_src_w != buf.width ||
         impl_->sc_last_src_h != buf.height ||
         impl_->sc_last_dst_w != target_dst_w ||
-        impl_->sc_last_dst_h != target_dst_h) {
+        impl_->sc_last_dst_h != target_dst_h ||
+        impl_->sc_last_transform != target_transform) {
         ARect src_rect{0, 0, static_cast<int32_t>(buf.width), static_cast<int32_t>(buf.height)};
         ARect dst_rect{0, 0, static_cast<int32_t>(target_dst_w), static_cast<int32_t>(target_dst_h)};
         ASurfaceTransaction_setGeometry(
-            txn, impl_->sc_layer, src_rect, dst_rect, ANATIVEWINDOW_TRANSFORM_IDENTITY);
+            txn, impl_->sc_layer, src_rect, dst_rect, target_transform);
         impl_->sc_geo_valid = true;
         impl_->sc_last_src_w = buf.width;
         impl_->sc_last_src_h = buf.height;
         impl_->sc_last_dst_w = target_dst_w;
         impl_->sc_last_dst_h = target_dst_h;
+        impl_->sc_last_transform = target_transform;
     }
 
     if (impl_->desired_refresh_mhz > 0U &&
@@ -2234,7 +2404,18 @@ bool EglRenderer::try_direct_scanout(PendingCommit& commit) noexcept {
     }
     ASurfaceTransaction_setDamageRegion(txn, impl_->sc_layer, &dmg_rect, 1U);
 
-    const int acquire_fd = commit.acquire_fence.valid() ? commit.acquire_fence.release() : -1;
+    int acquire_fd = commit.acquire_fence.valid() ? commit.acquire_fence.release() : -1;
+#if WC_HAVE_LINUX_DMABUF_SYNC && defined(DMA_BUF_IOCTL_EXPORT_SYNC_FILE)
+    if (acquire_fd < 0 && buf.planes[0].fd.valid()) {
+        struct dma_buf_export_sync_file exp_sync{};
+        exp_sync.flags = DMA_BUF_SYNC_READ;
+        exp_sync.fd = -1;
+        if (::ioctl(buf.planes[0].fd.get(), DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &exp_sync) == 0 &&
+            exp_sync.fd >= 0) {
+            acquire_fd = exp_sync.fd;
+        }
+    }
+#endif
     ASurfaceTransaction_setBuffer(txn, impl_->sc_layer, slot.ahb, acquire_fd);
 
     // Park the previous latched buffer so its release fence is harvested in OnComplete
@@ -2272,7 +2453,6 @@ bool EglRenderer::try_direct_scanout(PendingCommit& commit) noexcept {
 }
 
 void EglRenderer::drain_scanout_releases(ExplicitSyncManager* sync_mgr) noexcept {
-#ifdef __ANDROID__
     if (impl_ == nullptr || impl_->sc_bridge == nullptr) {
         return;
     }
@@ -2297,6 +2477,7 @@ void EglRenderer::drain_scanout_releases(ExplicitSyncManager* sync_mgr) noexcept
         if (matched == nullptr) {
             continue;
         }
+#ifdef __ANDROID__
         if (matched->ahb != nullptr) {
             AHardwareBuffer_release(matched->ahb);
             matched->ahb = nullptr;
@@ -2311,6 +2492,7 @@ void EglRenderer::drain_scanout_releases(ExplicitSyncManager* sync_mgr) noexcept
                 impl_->destroy_ahb_slot(slot);
             }
         }
+#endif
 
         wl_resource* buf_res = matched->buffer_res;
         wl_resource* rel_res = matched->release_res;
@@ -2321,9 +2503,78 @@ void EglRenderer::drain_scanout_releases(ExplicitSyncManager* sync_mgr) noexcept
             sync_mgr->complete_buffer_release(buf_res, rel_res, std::move(item.release_fence));
         }
     }
-#else
-    (void)sync_mgr;
+}
+
+bool EglRenderer::submit_vk_frame(PendingCommit& commit) noexcept {
+    if (impl_ == nullptr || impl_->device == VK_NULL_HANDLE || commit.dmabuf == nullptr) {
+        return false;
+    }
+    const DmabufDesc& buf = *commit.dmabuf;
+    if (buf.num_planes == 0U || !buf.planes[0].fd.valid() ||
+        buf.width == 0U || buf.height == 0U) {
+        return false;
+    }
+
+    UniqueFd dup_fd = buf.planes[0].fd.dup_cloexec();
+    if (!dup_fd.valid()) {
+        return false;
+    }
+
+    auto* node = new (std::nothrow) ScanoutHoldNode();
+    if (node == nullptr) {
+        return false;
+    }
+
+    const uint64_t tid = ++impl_->next_ticket_id;
+    node->ticket_id = tid;
+    node->buffer_uid = commit.buffer_uid;
+    node->ahb_slot_index = SIZE_MAX;
+    node->attach_resources(commit.buffer_res, commit.release_res);
+    commit.buffer_res = nullptr;
+    commit.release_res = nullptr;
+    impl_->retiring_nodes.push_back(node);
+
+    impl_->ensure_vk_worker_started();
+
+    VkRenderJob job{};
+    job.ticket_id = tid;
+    job.buffer_uid = buf.uid;
+    job.width = buf.width;
+    job.height = buf.height;
+    job.format = buf.format;
+    job.modifier = buf.modifier;
+    job.offset = buf.planes[0].offset;
+    job.stride = buf.planes[0].stride;
+    job.y_invert = buf.y_invert;
+    job.dmabuf_fd = std::move(dup_fd);
+    job.acquire_fence = std::move(commit.acquire_fence);
+#if WC_HAVE_LINUX_DMABUF_SYNC && defined(DMA_BUF_IOCTL_EXPORT_SYNC_FILE)
+    if (!job.acquire_fence.valid() && buf.planes[0].fd.valid()) {
+        struct dma_buf_export_sync_file exp_sync{};
+        exp_sync.flags = DMA_BUF_SYNC_READ;
+        exp_sync.fd = -1;
+        if (::ioctl(buf.planes[0].fd.get(), DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &exp_sync) == 0 &&
+            exp_sync.fd >= 0) {
+            job.acquire_fence.reset(exp_sync.fd);
+        }
+    }
 #endif
+
+    uint64_t superseded_ticket = 0ULL;
+    {
+        std::lock_guard<std::mutex> lock(impl_->vk_job_mtx);
+        if (impl_->has_pending_vk_job) {
+            superseded_ticket = impl_->pending_vk_job.ticket_id;
+        }
+        impl_->pending_vk_job = std::move(job);
+        impl_->has_pending_vk_job = true;
+    }
+    impl_->vk_job_cv.notify_one();
+
+    if (superseded_ticket != 0ULL) {
+        impl_->push_completed_ticket(superseded_ticket, UniqueFd{});
+    }
+    return true;
 }
 
 bool EglRenderer::render_frame(const DmabufDesc& buf,
@@ -2337,35 +2588,58 @@ bool EglRenderer::render_frame(const DmabufDesc& buf,
     if (impl_ == nullptr || impl_->device == VK_NULL_HANDLE) {
         return false;
     }
-
-#ifdef __ANDROID__
-    if (impl_->sc_layer != nullptr) {
-        impl_->retire_scanout_layer();
+    std::lock_guard<std::mutex> exec_lock(impl_->vk_exec_mtx);
+    UniqueFd acquire_fence{};
+#if WC_HAVE_LINUX_DMABUF_SYNC && defined(DMA_BUF_IOCTL_EXPORT_SYNC_FILE)
+    if (buf.num_planes > 0U && buf.planes[0].fd.valid()) {
+        struct dma_buf_export_sync_file exp_sync{};
+        exp_sync.flags = DMA_BUF_SYNC_READ;
+        exp_sync.fd = -1;
+        if (::ioctl(buf.planes[0].fd.get(), DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &exp_sync) == 0 &&
+            exp_sync.fd >= 0) {
+            acquire_fence.reset(exp_sync.fd);
+        }
     }
 #endif
-    if (!impl_->ensure_swapchain_ready()) {
+    return impl_->render_frame_dmabuf(buf, std::move(acquire_fence), out_release_fence);
+}
+
+bool EglRenderer::Impl::render_frame_dmabuf(const DmabufDesc& buf,
+                                            UniqueFd acquire_fence,
+                                            UniqueFd& out_release_fence) noexcept {
+    out_release_fence.reset();
+    if (device == VK_NULL_HANDLE) {
         return false;
     }
 
-    VkImageCacheEntry* src = impl_->get_or_import_entry(buf);
+#ifdef __ANDROID__
+    if (sc_layer != nullptr) {
+        retire_scanout_layer();
+    }
+#endif
+    if (!ensure_swapchain_ready()) {
+        return false;
+    }
+
+    VkImageCacheEntry* src = get_or_import_entry(buf);
     if (src == nullptr) {
         return false;
     }
 
-    const size_t cur = impl_->frame_idx;
-    vkWaitForFences(impl_->device, 1, &impl_->fences[cur], VK_TRUE, UINT64_MAX);
+    const size_t cur = frame_idx;
+    vkWaitForFences(device, 1, &fences[cur], VK_TRUE, UINT64_MAX);
 
     if (src->kind == CacheEntryKind::kMmapFallback) {
         const size_t other = (cur + 1u) % kMaxFramesInFlight;
-        vkWaitForFences(impl_->device, 1, &impl_->fences[other], VK_TRUE, UINT64_MAX);
+        vkWaitForFences(device, 1, &fences[other], VK_TRUE, UINT64_MAX);
         const VkDeviceSize needed =
             static_cast<VkDeviceSize>(buf.width) * buf.height * 4u;
-        if (!impl_->ensure_staging_buffer(needed)) {
+        if (!ensure_staging_buffer(needed)) {
             return false;
         }
         dmabuf_sync_read(buf.planes[0].fd.get(), true);
         const auto* src_base = static_cast<const uint8_t*>(src->mmap_ptr) + buf.planes[0].offset;
-        auto* dst_base = static_cast<uint8_t*>(impl_->staging_mapped);
+        auto* dst_base = static_cast<uint8_t*>(staging_mapped);
         const size_t row_bytes = static_cast<size_t>(buf.width) * 4u;
         if (buf.planes[0].stride == buf.width * 4u) {
             std::memcpy(dst_base, src_base, row_bytes * buf.height);
@@ -2380,39 +2654,39 @@ bool EglRenderer::render_frame(const DmabufDesc& buf,
     }
 
     uint32_t img_idx = 0;
-    VkResult res = vkAcquireNextImageKHR(impl_->device, impl_->swapchain, UINT64_MAX,
-                                         impl_->img_avail_sems[cur], VK_NULL_HANDLE, &img_idx);
+    VkResult res = vkAcquireNextImageKHR(device, swapchain, UINT64_MAX,
+                                         img_avail_sems[cur], VK_NULL_HANDLE, &img_idx);
     if (res == VK_ERROR_OUT_OF_DATE_KHR) {
-        if (!impl_->build_swapchain(impl_->desired_width, impl_->desired_height)) {
+        if (!build_swapchain(desired_width, desired_height)) {
             return false;
         }
-        res = vkAcquireNextImageKHR(impl_->device, impl_->swapchain, UINT64_MAX,
-                                    impl_->img_avail_sems[cur], VK_NULL_HANDLE, &img_idx);
+        res = vkAcquireNextImageKHR(device, swapchain, UINT64_MAX,
+                                    img_avail_sems[cur], VK_NULL_HANDLE, &img_idx);
     }
     if ((res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR) ||
-        img_idx >= impl_->swapchain_images.size() ||
-        img_idx >= impl_->render_done_sems.size()) {
+        img_idx >= swapchain_images.size() ||
+        img_idx >= render_done_sems.size()) {
         return false;
     }
 
-    VkImage dst = impl_->swapchain_images[img_idx];
+    VkImage dst = swapchain_images[img_idx];
     const bool direct_match = !buf.y_invert &&
-                              src->format == impl_->swapchain_format &&
-                              src->width == impl_->swapchain_width &&
-                              src->height == impl_->swapchain_height;
+                              src->format == swapchain_format &&
+                              src->width == swapchain_width &&
+                              src->height == swapchain_height;
     if ((src->kind == CacheEntryKind::kPoolBuffer ||
          src->kind == CacheEntryKind::kImportedBuffer ||
          src->kind == CacheEntryKind::kMmapFallback) &&
         !direct_match && src->image == VK_NULL_HANDLE) {
-        if (!impl_->create_device_local_image(src->width, src->height, src->format,
+        if (!create_device_local_image(src->width, src->height, src->format,
                                               src->image, src->memory)) {
             return false;
         }
     }
 
-    vkResetFences(impl_->device, 1, &impl_->fences[cur]);
+    vkResetFences(device, 1, &fences[cur]);
 
-    VkCommandBuffer cmd = impl_->cmd_bufs[cur];
+    VkCommandBuffer cmd = cmd_bufs[cur];
     vkResetCommandBuffer(cmd, 0);
     VkCommandBufferBeginInfo begin_info{};
     begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -2424,11 +2698,11 @@ bool EglRenderer::render_frame(const DmabufDesc& buf,
         src->kind == CacheEntryKind::kMmapFallback) {
         VkBuffer src_vk_buf = VK_NULL_HANDLE;
         if (src->kind == CacheEntryKind::kPoolBuffer) {
-            src_vk_buf = impl_->export_pool[src->pool_index].buffer;
+            src_vk_buf = export_pool[src->pool_index].buffer;
         } else if (src->kind == CacheEntryKind::kImportedBuffer) {
             src_vk_buf = src->buffer;
         } else {
-            src_vk_buf = impl_->staging_buf;
+            src_vk_buf = staging_buf;
         }
         VkBufferImageCopy buf_copy{};
         if (src->kind == CacheEntryKind::kPoolBuffer ||
@@ -2501,12 +2775,12 @@ bool EglRenderer::render_frame(const DmabufDesc& buf,
                                   static_cast<int32_t>(src->height), 1};
             blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             if (buf.y_invert) {
-                blit.dstOffsets[0] = {0, static_cast<int32_t>(impl_->swapchain_height), 0};
-                blit.dstOffsets[1] = {static_cast<int32_t>(impl_->swapchain_width), 0, 1};
+                blit.dstOffsets[0] = {0, static_cast<int32_t>(swapchain_height), 0};
+                blit.dstOffsets[1] = {static_cast<int32_t>(swapchain_width), 0, 1};
             } else {
                 blit.dstOffsets[0] = {0, 0, 0};
-                blit.dstOffsets[1] = {static_cast<int32_t>(impl_->swapchain_width),
-                                      static_cast<int32_t>(impl_->swapchain_height), 1};
+                blit.dstOffsets[1] = {static_cast<int32_t>(swapchain_width),
+                                      static_cast<int32_t>(swapchain_height), 1};
             }
             vkCmdBlitImage(cmd,
                            src->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -2553,12 +2827,12 @@ bool EglRenderer::render_frame(const DmabufDesc& buf,
                                   static_cast<int32_t>(src->height), 1};
             blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             if (buf.y_invert) {
-                blit.dstOffsets[0] = {0, static_cast<int32_t>(impl_->swapchain_height), 0};
-                blit.dstOffsets[1] = {static_cast<int32_t>(impl_->swapchain_width), 0, 1};
+                blit.dstOffsets[0] = {0, static_cast<int32_t>(swapchain_height), 0};
+                blit.dstOffsets[1] = {static_cast<int32_t>(swapchain_width), 0, 1};
             } else {
                 blit.dstOffsets[0] = {0, 0, 0};
-                blit.dstOffsets[1] = {static_cast<int32_t>(impl_->swapchain_width),
-                                      static_cast<int32_t>(impl_->swapchain_height), 1};
+                blit.dstOffsets[1] = {static_cast<int32_t>(swapchain_width),
+                                      static_cast<int32_t>(swapchain_height), 1};
             }
             vkCmdBlitImage(cmd,
                            src->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -2584,45 +2858,68 @@ bool EglRenderer::render_frame(const DmabufDesc& buf,
     vkEndCommandBuffer(cmd);
 
     const std::array<VkSemaphore, 2> sig_sems = {
-        impl_->render_done_sems[img_idx],
-        impl_->export_sems[cur],
+        render_done_sems[img_idx],
+        export_sems[cur],
     };
     const uint32_t sig_count =
-        (impl_->sem_exportable && impl_->export_sems[cur] != VK_NULL_HANDLE) ? 2u : 1u;
+        (sem_exportable && export_sems[cur] != VK_NULL_HANDLE) ? 2u : 1u;
 
-    VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    std::array<VkSemaphore, 2> wait_sems = {
+        img_avail_sems[cur],
+        VK_NULL_HANDLE,
+    };
+    const std::array<VkPipelineStageFlags, 2> wait_stages = {
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+    };
+    uint32_t wait_count = 1u;
+    if (acquire_fence.valid() && sem_importable &&
+        import_semaphore_fd != nullptr && acquire_sems[cur] != VK_NULL_HANDLE) {
+        VkImportSemaphoreFdInfoKHR imp_sem{};
+        imp_sem.sType = VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR;
+        imp_sem.semaphore = acquire_sems[cur];
+        imp_sem.flags = VK_SEMAPHORE_IMPORT_TEMPORARY_BIT;
+        imp_sem.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+        imp_sem.fd = acquire_fence.get();
+        if (import_semaphore_fd(device, &imp_sem) == VK_SUCCESS) {
+            (void)acquire_fence.release();
+            wait_sems[1] = acquire_sems[cur];
+            wait_count = 2u;
+        }
+    }
+
     VkSubmitInfo submit_info{};
     submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    submit_info.waitSemaphoreCount = 1;
-    submit_info.pWaitSemaphores = &impl_->img_avail_sems[cur];
-    submit_info.pWaitDstStageMask = &wait_stage;
+    submit_info.waitSemaphoreCount = wait_count;
+    submit_info.pWaitSemaphores = wait_sems.data();
+    submit_info.pWaitDstStageMask = wait_stages.data();
     submit_info.commandBufferCount = 1;
     submit_info.pCommandBuffers = &cmd;
     submit_info.signalSemaphoreCount = sig_count;
     submit_info.pSignalSemaphores = sig_sems.data();
 
-    if (vkQueueSubmit(impl_->queue, 1, &submit_info, impl_->fences[cur]) != VK_SUCCESS) {
+    if (vkQueueSubmit(queue, 1, &submit_info, fences[cur]) != VK_SUCCESS) {
         return false;
     }
 
     if (sig_count == 2u) {
-        impl_->export_release_fence_if_supported(cur, out_release_fence);
+        export_release_fence_if_supported(cur, out_release_fence);
     }
 
     VkPresentInfoKHR present_info{};
     present_info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
     present_info.waitSemaphoreCount = 1;
-    present_info.pWaitSemaphores = &impl_->render_done_sems[img_idx];
+    present_info.pWaitSemaphores = &render_done_sems[img_idx];
     present_info.swapchainCount = 1;
-    present_info.pSwapchains = &impl_->swapchain;
+    present_info.pSwapchains = &swapchain;
     present_info.pImageIndices = &img_idx;
 
-    res = vkQueuePresentKHR(impl_->queue, &present_info);
-    impl_->frame_idx = (cur + 1u) % kMaxFramesInFlight;
+    res = vkQueuePresentKHR(queue, &present_info);
+    frame_idx = (cur + 1u) % kMaxFramesInFlight;
     if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR) {
-        impl_->swapchain_dirty = true;
+        swapchain_dirty = true;
     }
-    if ((impl_->vk_frames++ % 120u) == 0u || (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR)) {
+    if ((vk_frames++ % 120u) == 0u || (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR)) {
         vk_log("vk fallback present res=%d kind=%u (%ux%u)",
                static_cast<int>(res), static_cast<unsigned>(src->kind), src->width, src->height);
 #ifdef __ANDROID__
@@ -2644,6 +2941,7 @@ bool EglRenderer::render_shm_frame(const uint8_t* data,
         width == 0u || height == 0u || stride < width * 4u) {
         return false;
     }
+    std::lock_guard<std::mutex> exec_lock(impl_->vk_exec_mtx);
 
 #ifdef __ANDROID__
     if (impl_->sc_layer != nullptr) {
@@ -2813,7 +3111,8 @@ void EglRenderer::purge_buffer_uid(uint64_t uid) noexcept {
         }
     }
     if (found_vk_cache) {
-        vkDeviceWaitIdle(impl_->device);
+        std::lock_guard<std::mutex> exec_lock(impl_->vk_exec_mtx);
+        impl_->wait_in_flight_fences();
         for (auto& entry : impl_->cache) {
             if (entry.occupied && entry.uid == uid) {
                 impl_->destroy_cache_entry(entry, true);
@@ -2826,6 +3125,8 @@ void EglRenderer::purge_all_images() noexcept {
     if (impl_ == nullptr || impl_->device == VK_NULL_HANDLE) {
         return;
     }
+    impl_->discard_pending_vk_job();
+    std::lock_guard<std::mutex> exec_lock(impl_->vk_exec_mtx);
     vkDeviceWaitIdle(impl_->device);
     for (auto& entry : impl_->cache) {
         if (entry.occupied) {
@@ -2855,21 +3156,23 @@ void EglRenderer::purge_all_images() noexcept {
 }
 
 void EglRenderer::on_client_disconnected() noexcept {
-#ifdef __ANDROID__
     if (impl_ == nullptr) {
         return;
     }
-    if (impl_->latched_node != nullptr) {
-        impl_->latched_node->detach_listeners();
-        impl_->latched_node->buffer_res = nullptr;
-        impl_->latched_node->release_res = nullptr;
-    }
+    impl_->discard_pending_vk_job();
+    std::lock_guard<std::mutex> exec_lock(impl_->vk_exec_mtx);
     for (ScanoutHoldNode* node : impl_->retiring_nodes) {
         if (node != nullptr) {
             node->detach_listeners();
             node->buffer_res = nullptr;
             node->release_res = nullptr;
         }
+    }
+#ifdef __ANDROID__
+    if (impl_->latched_node != nullptr) {
+        impl_->latched_node->detach_listeners();
+        impl_->latched_node->buffer_res = nullptr;
+        impl_->latched_node->release_res = nullptr;
     }
     impl_->retire_scanout_layer();
 #endif
@@ -2909,6 +3212,7 @@ void EglRenderer::notify_output_resize(uint32_t, uint32_t, uint32_t) noexcept {}
 void EglRenderer::set_output_viewport(uint32_t, uint32_t) noexcept {}
 void EglRenderer::register_dmabuf_uid(uint64_t, int) noexcept {}
 bool EglRenderer::try_direct_scanout(PendingCommit&) noexcept { return false; }
+bool EglRenderer::submit_vk_frame(PendingCommit&) noexcept { return false; }
 void EglRenderer::drain_scanout_releases(ExplicitSyncManager*) noexcept {}
 bool EglRenderer::render_frame(const DmabufDesc&, int32_t, int32_t, int32_t, int32_t, bool,
                                UniqueFd& out_release_fence) noexcept {

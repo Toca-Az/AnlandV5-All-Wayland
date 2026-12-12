@@ -192,6 +192,7 @@ public:
     void set_output_viewport(uint32_t dst_width, uint32_t dst_height) noexcept;
     void register_dmabuf_uid(uint64_t uid, int dmabuf_fd) noexcept;
     [[nodiscard]] bool try_direct_scanout(PendingCommit& commit) noexcept;
+    [[nodiscard]] bool submit_vk_frame(PendingCommit& commit) noexcept;
     void drain_scanout_releases(class ExplicitSyncManager* sync_mgr) noexcept;
     [[nodiscard]] bool render_frame(const DmabufDesc& buf,
                                     int32_t damage_x,
@@ -278,6 +279,7 @@ public:
                             uint32_t height) noexcept;
     void request_resize(uint32_t width, uint32_t height) noexcept;
     void notify_frame_presented(uint32_t time_msec) noexcept;
+    void on_vsync_wakeup() noexcept;
     void on_window_attached() noexcept;
     [[nodiscard]] wl_resource* active_surface() const noexcept;
     void on_client_disconnected() noexcept;

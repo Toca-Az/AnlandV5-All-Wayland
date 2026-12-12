@@ -369,9 +369,10 @@ const DmabufDesc* DmabufManager::lookup_buffer(wl_resource* buffer_res) const no
     if (impl_ == nullptr || buffer_res == nullptr) {
         return nullptr;
     }
-    for (const DmabufDesc* desc : impl_->buffers) {
-        if (desc != nullptr && desc->buffer_res == buffer_res) {
-            return desc;
+    if (wl_resource_instance_of(buffer_res, &wl_buffer_interface, &Impl::kBufferInterface) != 0) {
+        auto* udata = static_cast<Impl::BufferUserData*>(wl_resource_get_user_data(buffer_res));
+        if (udata != nullptr && udata->mgr == impl_) {
+            return udata->desc;
         }
     }
     return nullptr;

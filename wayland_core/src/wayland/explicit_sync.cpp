@@ -71,31 +71,17 @@ struct ExplicitSyncManager::Impl {
         PendingCommit commit = std::move(pending_commit);
         has_pending_commit = false;
 
-        UniqueFd out_release_fence{};
+        bool submitted_async = false;
         if (core != nullptr && commit.dmabuf != nullptr) {
-            (void)core->renderer.render_frame(
-                *commit.dmabuf,
-                commit.damage_x,
-                commit.damage_y,
-                commit.damage_w,
-                commit.damage_h,
-                commit.full_damage,
-                out_release_fence);
+            submitted_async = core->renderer.submit_vk_frame(commit);
         }
 
-        if (commit.release_res != nullptr) {
-            if (out_release_fence.valid()) {
-                zwp_linux_buffer_release_v1_send_fenced_release(
-                    commit.release_res, out_release_fence.get());
-            } else {
+        if (!submitted_async) {
+            if (commit.release_res != nullptr) {
                 zwp_linux_buffer_release_v1_send_immediate_release(
                     commit.release_res);
-            }
-            wl_resource_destroy(commit.release_res);
-        } else if (commit.buffer_res != nullptr) {
-            if (out_release_fence.valid()) {
-                add_release_watch(commit.buffer_res, std::move(out_release_fence));
-            } else {
+                wl_resource_destroy(commit.release_res);
+            } else if (commit.buffer_res != nullptr) {
                 wl_buffer_send_release(commit.buffer_res);
             }
         }

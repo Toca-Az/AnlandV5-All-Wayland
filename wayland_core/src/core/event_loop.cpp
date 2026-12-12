@@ -493,6 +493,7 @@ int on_wakeup_event(int /*fd*/, uint32_t /*mask*/, void* data) noexcept {
     }
     (void)core->wakeup.drain();
     core->renderer.drain_scanout_releases(&core->sync_mgr);
+    core->xdg_mgr.on_vsync_wakeup();
     process_commands(core);
     process_inputs(core);
     process_text_payloads(core);

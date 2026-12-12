@@ -1,9 +1,18 @@
 #include "../core/core_state.hpp"
 #include "xdg-shell-server-protocol.h"
 
+#ifdef __ANDROID__
+#include <android/choreographer.h>
+#include <android/looper.h>
+#endif
+
+#include <atomic>
+#include <condition_variable>
 #include <cstring>
 #include <ctime>
+#include <mutex>
 #include <new>
+#include <thread>
 #include <utility>
 
 namespace wc {
@@ -46,6 +55,112 @@ struct XdgShellManager::Impl {
     wl_list active_callbacks{};
     wl_event_source* headless_frame_timer{nullptr};
     bool headless_timer_armed{false};
+
+#ifdef __ANDROID__
+    std::mutex vsync_mtx{};
+    std::condition_variable vsync_cv{};
+    bool vsync_init_done{false};
+    bool vsync_stop{false};
+    ALooper* vsync_looper{nullptr};
+    AChoreographer* choreographer{nullptr};
+    std::thread vsync_thread{};
+    std::atomic<bool> vsync_post_requested{false};
+    std::atomic<bool> vsync_fired{false};
+    std::atomic<uint32_t> vsync_ts_msec{0};
+    bool vsync_armed{false};
+
+    static void on_choreographer_vsync(int64_t frame_time_nanos, void* data) noexcept {
+        auto* impl = static_cast<Impl*>(data);
+        if (impl == nullptr) {
+            return;
+        }
+        impl->vsync_armed = false;
+        const uint32_t ts = frame_time_nanos > 0
+            ? static_cast<uint32_t>(static_cast<uint64_t>(frame_time_nanos) / 1000000ULL)
+            : monotonic_msec();
+        impl->vsync_ts_msec.store(ts, std::memory_order_relaxed);
+        impl->vsync_fired.store(true, std::memory_order_release);
+        if (impl->core != nullptr) {
+            impl->core->wakeup.notify();
+        }
+    }
+
+    void start_vsync_thread() noexcept {
+        if (vsync_thread.joinable()) {
+            return;
+        }
+        vsync_stop = false;
+        vsync_init_done = false;
+        vsync_thread = std::thread([this]() noexcept {
+            ALooper* looper = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
+            if (looper != nullptr) {
+                ALooper_acquire(looper);
+            }
+            AChoreographer* ch = (looper != nullptr) ? AChoreographer_getInstance() : nullptr;
+            {
+                std::lock_guard<std::mutex> lock(vsync_mtx);
+                vsync_looper = looper;
+                choreographer = ch;
+                vsync_init_done = true;
+            }
+            vsync_cv.notify_all();
+
+            if (looper == nullptr) {
+                return;
+            }
+            for (;;) {
+                if (vsync_stop) {
+                    break;
+                }
+                if (vsync_post_requested.exchange(false, std::memory_order_acq_rel) &&
+                    !vsync_armed && ch != nullptr) {
+                    vsync_armed = true;
+                    AChoreographer_postFrameCallback64(ch, on_choreographer_vsync, this);
+                }
+                (void)ALooper_pollOnce(-1, nullptr, nullptr, nullptr);
+            }
+        });
+
+        std::unique_lock<std::mutex> lock(vsync_mtx);
+        vsync_cv.wait(lock, [this]() noexcept { return vsync_init_done; });
+    }
+
+    void stop_vsync_thread() noexcept {
+        ALooper* looper = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(vsync_mtx);
+            vsync_stop = true;
+            looper = vsync_looper;
+            vsync_looper = nullptr;
+            choreographer = nullptr;
+        }
+        if (looper != nullptr) {
+            ALooper_wake(looper);
+        }
+        if (vsync_thread.joinable()) {
+            vsync_thread.join();
+        }
+        if (looper != nullptr) {
+            ALooper_release(looper);
+        }
+        vsync_armed = false;
+        vsync_post_requested.store(false, std::memory_order_relaxed);
+        vsync_fired.store(false, std::memory_order_relaxed);
+    }
+
+    void request_vsync(uint32_t fallback_time_msec) noexcept {
+        if (wl_list_empty(&active_callbacks) != 0) {
+            return;
+        }
+        if (vsync_looper == nullptr || choreographer == nullptr) {
+            flush_active_callbacks(fallback_time_msec);
+            return;
+        }
+        if (!vsync_post_requested.exchange(true, std::memory_order_acq_rel)) {
+            ALooper_wake(vsync_looper);
+        }
+    }
+#endif
 
     static constexpr int kHeadlessFrameIntervalMs = 50;
 
@@ -610,6 +725,9 @@ void XdgShellManager::Impl::wm_base_get_xdg_surface(wl_client* client,
 
 XdgShellManager::~XdgShellManager() noexcept {
     if (impl_ != nullptr) {
+#ifdef __ANDROID__
+        impl_->stop_vsync_thread();
+#endif
         if (impl_->headless_frame_timer != nullptr) {
             wl_event_source_remove(impl_->headless_frame_timer);
             impl_->headless_frame_timer = nullptr;
@@ -664,6 +782,9 @@ bool XdgShellManager::init(wl_display* display,
         return false;
     }
     impl_ = impl;
+#ifdef __ANDROID__
+    impl_->start_vsync_thread();
+#endif
     return true;
 }
 
@@ -704,7 +825,22 @@ void XdgShellManager::notify_frame_presented(uint32_t time_msec) noexcept {
         }
     }
     impl_->disarm_headless_timer();
+#ifdef __ANDROID__
+    impl_->request_vsync(time_msec);
+#else
     impl_->flush_active_callbacks(time_msec);
+#endif
+}
+
+void XdgShellManager::on_vsync_wakeup() noexcept {
+#ifdef __ANDROID__
+    if (impl_ == nullptr) {
+        return;
+    }
+    if (impl_->vsync_fired.exchange(false, std::memory_order_acq_rel)) {
+        impl_->flush_active_callbacks(impl_->vsync_ts_msec.load(std::memory_order_relaxed));
+    }
+#endif
 }
 
 void XdgShellManager::on_window_attached() noexcept {
