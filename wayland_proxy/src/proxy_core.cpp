@@ -637,7 +637,10 @@ void ProxyConn::commit_state_to_server(SurfaceState& surf, PendingSurfaceState& 
         write_u32(fpkt + 8u, cb_srv_id);
         server_.queue_message_no_fds(fpkt, sizeof(fpkt));
 
-        surf.downstream_frame_pending = true;
+        if (!surf.downstream_frame_pending) {
+            surf.downstream_frame_pending = true;
+            ++downstream_frames_pending_;
+        }
         surf.downstream_frame_cb_server_id = cb_srv_id;
     }
 
@@ -672,6 +675,12 @@ void ProxyConn::destroy_proxy_obj_client_side(ProxyObj* obj) {
         }
         if (s.coalesced.buffer) {
             release_buffer_from_proxy(s.coalesced.buffer);
+        }
+        if (s.downstream_frame_pending) {
+            s.downstream_frame_pending = false;
+            if (downstream_frames_pending_ > 0u) {
+                --downstream_frames_pending_;
+            }
         }
         s.pending.clear();
         s.coalesced.clear();
@@ -863,6 +872,29 @@ bool ProxyConn::handle_client_message(const uint8_t* msg, size_t len) {
         }
         maybe_reclaim_obj(obj);
         return true;
+    }
+
+    // 2.5 wl_display.sync: short-circuit steady-state render roundtrips when
+    // downstream frame is pending and no non-frame request requires a server barrier.
+    if (iname == "wl_display" && opcode == 0u) {
+        if (len < 12u) return false;
+        uint32_t cb_cid = read_u32(msg + 8u);
+        if (cb_cid == 0u) return false;
+        if (!sync_barrier_needed_ && downstream_frames_pending_ > 0u) {
+            send_wl_callback_done_and_delete(cb_cid, 0u);
+            return true;
+        }
+        sync_barrier_needed_ = false;
+        return forward_generic(server_, client_, msg, len, desc, true, obj);
+    }
+
+    // Track whether a non-frame/non-sync request requires the next wl_display.sync
+    // to hit the upstream compositor rather than being answered locally.
+    const bool is_frame_only_surface_req =
+        (iname == "wl_surface" &&
+         (opcode == 1u || opcode == 2u || opcode == 3u || opcode == 6u || opcode == 9u));
+    if (!is_frame_only_surface_req) {
+        sync_barrier_needed_ = true;
     }
 
     // 3. xdg_surface.ack_configure
@@ -1078,7 +1110,12 @@ bool ProxyConn::handle_server_message(const uint8_t* msg, size_t len) {
         ProxyObj* surf_obj = find_server_obj(surf_srv_id);
         if (surf_obj && surf_obj->surface) {
             SurfaceState& surf = *surf_obj->surface;
-            surf.downstream_frame_pending = false;
+            if (surf.downstream_frame_pending) {
+                surf.downstream_frame_pending = false;
+                if (downstream_frames_pending_ > 0u) {
+                    --downstream_frames_pending_;
+                }
+            }
             surf.downstream_frame_cb_server_id = 0u;
 
             std::vector<uint32_t> cbs = std::move(surf.inflight_client_cbs);

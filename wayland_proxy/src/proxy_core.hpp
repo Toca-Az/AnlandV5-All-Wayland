@@ -210,6 +210,8 @@ private:
     uint32_t next_owner_key_ = 1;
 
     ProxyStats stats_{};
+    uint32_t downstream_frames_pending_ = 0;
+    bool sync_barrier_needed_ = true;
 };
 
 class ProxyServer {

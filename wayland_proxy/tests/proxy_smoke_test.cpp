@@ -357,6 +357,37 @@ int main() {
         cli_res = drain_msgs(client_end);
         CHECK(cli_msgs.empty());  // client did not receive release for destroyed buffer
 
+        // Test wl_display.sync barrier vs steady-state short-circuit:
+        // First sync after non-frame requests (create_buffer/destroy) must forward to server.
+        {
+            std::vector<uint8_t> s;
+            append_u32(s, 1u);
+            append_u32(s, (12u << 16u) | 0u);  // wl_display.sync
+            append_u32(s, 50u);
+            send_msg(client_end, s);
+        }
+        pump(ep, conn);
+        srv_res = drain_msgs(server_end);
+        CHECK(srv_msgs.size() == 1u);
+        CHECK(srv_msgs[0].obj_id == 1u && srv_msgs[0].opcode == 0u);
+
+        // Steady-state frame commit + wl_display.sync must short-circuit locally.
+        commit_buf(8u);
+        {
+            std::vector<uint8_t> s;
+            append_u32(s, 1u);
+            append_u32(s, (12u << 16u) | 0u);  // wl_display.sync
+            append_u32(s, 51u);
+            send_msg(client_end, s);
+        }
+        pump(ep, conn);
+        srv_res = drain_msgs(server_end);
+        CHECK(srv_msgs.empty());  // coalesced commit + local sync: nothing sent to server
+        cli_res = drain_msgs(client_end);
+        CHECK(cli_msgs.size() == 2u);
+        CHECK(cli_msgs[0].obj_id == 51u && cli_msgs[0].opcode == 0u);  // wl_callback.done
+        CHECK(cli_msgs[1].obj_id == 1u && cli_msgs[1].opcode == 1u);   // wl_display.delete_id
+
         // Stress 10,000 coalesced frames
         for (int i = 0; i < 10000; ++i) {
             commit_buf(8u);
