@@ -765,7 +765,7 @@ public final class Touchpad {
                             float avgDx = ((x1 - lastX1) + (x2 - lastX2)) / 2;
                             float avgDy = ((y1 - lastY1) + (y2 - lastY2)) / 2;
 
-                            if (Math.abs(avgDx) > 1 || Math.abs(avgDy) > 1) {
+                            if (Math.abs(avgDx) > 0.05f || Math.abs(avgDy) > 0.05f) {
                                 isTwoFingerTapCandidate = false;
                                 float scale = scrollReversed
                                         ? -scrollSpeed : scrollSpeed;

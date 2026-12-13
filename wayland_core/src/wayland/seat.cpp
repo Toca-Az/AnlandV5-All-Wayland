@@ -469,16 +469,25 @@ struct SeatManager::Impl {
         const uint32_t axis = (ev.u.axis.axis == 1)
                                   ? WL_POINTER_AXIS_HORIZONTAL_SCROLL
                                   : WL_POINTER_AXIS_VERTICAL_SCROLL;
+        const bool is_discrete = (ev.u.axis.discrete != 0);
+        const bool is_stop = (!is_discrete && ev.u.axis.value == 0.0f);
         const wl_fixed_t val = wl_fixed_from_double(static_cast<double>(ev.u.axis.value));
         for (wl_resource* ptr : pointers) {
             const int ver = wl_resource_get_version(ptr);
             if (ver >= WL_POINTER_AXIS_SOURCE_SINCE_VERSION) {
-                wl_pointer_send_axis_source(ptr, WL_POINTER_AXIS_SOURCE_WHEEL);
+                wl_pointer_send_axis_source(
+                    ptr, is_discrete ? WL_POINTER_AXIS_SOURCE_WHEEL : WL_POINTER_AXIS_SOURCE_FINGER);
             }
-            if (ev.u.axis.discrete != 0 && ver >= WL_POINTER_AXIS_DISCRETE_SINCE_VERSION) {
-                wl_pointer_send_axis_discrete(ptr, axis, ev.u.axis.discrete);
+            if (is_stop) {
+                if (ver >= WL_POINTER_AXIS_STOP_SINCE_VERSION) {
+                    wl_pointer_send_axis_stop(ptr, ev.time_msec, axis);
+                }
+            } else {
+                if (is_discrete && ver >= WL_POINTER_AXIS_DISCRETE_SINCE_VERSION) {
+                    wl_pointer_send_axis_discrete(ptr, axis, ev.u.axis.discrete);
+                }
+                wl_pointer_send_axis(ptr, ev.time_msec, axis, val);
             }
-            wl_pointer_send_axis(ptr, ev.time_msec, axis, val);
             if (ver >= WL_POINTER_FRAME_SINCE_VERSION) {
                 wl_pointer_send_frame(ptr);
             }

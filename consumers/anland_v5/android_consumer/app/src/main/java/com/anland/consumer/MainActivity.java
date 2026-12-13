@@ -300,6 +300,8 @@ public class MainActivity extends Activity
     // Raw hardware-touchpad coordinate state while pointer capture is active.
     // Gesture recognition itself belongs to Touchpad above.
     private float capturedTouchpadAccel = 1.0f;
+    private float touchpadScrollSpeed = Touchpad.DEFAULT_SCROLL_SPEED;
+    private boolean touchpadScrollReversed = false;
     /** Raw mouse speed at which half of the configured acceleration is applied. */
     private static final float RELATIVE_ACCEL_REFERENCE_COUNTS_PER_S = 1000f;
     private boolean capturedTouchpadBaselineValid = false;
@@ -1368,6 +1370,9 @@ public class MainActivity extends Activity
     private void applyTouchpadPrefs(SharedPreferences prefs) {
         capturedTouchpadAccel = Math.max(0.5f,
                 Math.min(10.0f, prefs.getFloat(KEY_MOUSE_ACCEL, 1.0f)));
+        touchpadScrollSpeed = Math.max(0.05f,
+                Math.min(5.0f, prefs.getFloat(KEY_SCROLL_SPEED, Touchpad.DEFAULT_SCROLL_SPEED)));
+        touchpadScrollReversed = prefs.getBoolean(KEY_SCROLL_REVERSE, false);
         applyTouchpadPrefs(prefs, screenTouchpad);
         applyTouchpadPrefs(prefs, capturedTouchpad);
     }
@@ -1924,10 +1929,11 @@ public class MainActivity extends Activity
                 MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE, 0, historyPos);
         float gestureY = capturedTouchpadAxis(event,
                 MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE, 0, historyPos);
+        float scale = touchpadScrollScale();
         if (gestureY != 0f)
-            mNative.sendMouseScroll(0, gestureY);
+            mNative.sendMouseScroll(0, gestureY * scale);
         if (gestureX != 0f)
-            mNative.sendMouseScroll(1, -gestureX);
+            mNative.sendMouseScroll(1, gestureX * scale);
     }
 
     private boolean hasCapturedTouchpadScrollAxes(MotionEvent event) {
@@ -3721,14 +3727,38 @@ public class MainActivity extends Activity
         return true;
     }
 
+    private float touchpadScrollScale() {
+        float nativeScale;
+        if (autoStretch) {
+            nativeScale = (customScreenHeight > 0 && viewHeight > 0)
+                    ? (float) customScreenHeight / viewHeight : 0.5f;
+        } else {
+            nativeScale = (surfaceScale > 0f) ? (1.0f / surfaceScale) : 0.5f;
+        }
+        float dir = touchpadScrollReversed ? -1.0f : 1.0f;
+        return nativeScale * touchpadScrollSpeed * 0.4f * dir;
+    }
+
     private boolean handleTouchpadScroll(MotionEvent event) {
-        if (event.getActionMasked() == MotionEvent.ACTION_MOVE) {
-            float scrollX = event.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE);
-            float scrollY = event.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE);
-            if (scrollY != 0)
-                mNative.sendMouseScroll(0, scrollY);
-            if (scrollX != 0)
-                mNative.sendMouseScroll(1, -scrollX);
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_MOVE) {
+            float scrollX = 0f;
+            float scrollY = 0f;
+            int historySize = event.getHistorySize();
+            for (int i = 0; i < historySize; i++) {
+                scrollX += event.getHistoricalAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE, i);
+                scrollY += event.getHistoricalAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE, i);
+            }
+            scrollX += event.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE);
+            scrollY += event.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE);
+            float scale = touchpadScrollScale();
+            if (scrollY != 0f)
+                mNative.sendMouseScroll(0, scrollY * scale);
+            if (scrollX != 0f)
+                mNative.sendMouseScroll(1, scrollX * scale);
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            mNative.sendMouseScroll(0, 0f);
+            mNative.sendMouseScroll(1, 0f);
         }
         return true;
     }
