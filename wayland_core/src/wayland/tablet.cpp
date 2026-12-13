@@ -223,6 +223,7 @@ struct TabletManager::Impl {
         zwp_tablet_seat_v2_send_tool_added(tablet_seat_res, tool);
         zwp_tablet_tool_v2_send_type(tool, zwp_type);
         zwp_tablet_tool_v2_send_hardware_serial(tool, 0U, serial_lo);
+        zwp_tablet_tool_v2_send_capability(tool, ZWP_TABLET_TOOL_V2_CAPABILITY_PRESSURE);
         zwp_tablet_tool_v2_send_capability(tool, ZWP_TABLET_TOOL_V2_CAPABILITY_TILT);
         zwp_tablet_tool_v2_send_capability(tool, ZWP_TABLET_TOOL_V2_CAPABILITY_DISTANCE);
         zwp_tablet_tool_v2_send_done(tool);
