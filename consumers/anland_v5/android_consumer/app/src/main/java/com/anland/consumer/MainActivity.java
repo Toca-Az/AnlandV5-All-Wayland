@@ -403,10 +403,13 @@ public class MainActivity extends Activity
             // here when that session is still active.
             if (immersiveActive && mResumed && isOplusRefreshRateLockEnabled())
                 OplusRefreshRateLease.acquire(this);
-        } else if (immersive != null && mResumed) {
+        } else if (immersive != null && mResumed
+                && immersive.source() != ImmersiveInputSource.KEYBOARD_ONLY) {
             // Focus can flicker during a SurfaceView/display transition. Give the
             // window a short chance to regain focus before releasing input; a real
             // pause still tears the session down in onPause().
+            // Keyboard-only mode leaves the touchscreen free and stays active across
+            // SystemUI brightness/volume overlays while the activity remains resumed.
             Log.i(TAG, "window focus lost; delaying immersive stop");
             lifecycleHandler.removeCallbacks(delayedFocusStop);
             lifecycleHandler.postDelayed(delayedFocusStop, FOCUS_STOP_DELAY_MS);
@@ -2230,6 +2233,28 @@ public class MainActivity extends Activity
     }
 
     @Override
+    public void onTopResumedActivityChanged(boolean isTopResumedActivity) {
+        super.onTopResumedActivityChanged(isTopResumedActivity);
+        if (isTopResumedActivity) {
+            if (immersive != null && !immersive.isActive()) {
+                armAutomaticImmersiveEntry();
+            }
+            return;
+        }
+        if (mForceSettings) return;
+        Log.i(TAG, "lost top resumed activity; releasing immersive input");
+        automaticImmersive.cancel();
+        lifecycleHandler.removeCallbacks(automaticImmersiveEntry);
+        lifecycleHandler.removeCallbacks(delayedFocusStop);
+        if (immersive != null) immersive.stop();
+        OplusRefreshRateLease.release(this);
+        releaseAllForwardedKeys();
+        releaseScreenTouches();
+        clearPointerCaptureBackTracking();
+        releasePointerCapture(false);
+    }
+
+    @Override
     protected void onStop() {
         super.onStop();
         if (mForceSettings) return;
@@ -3169,7 +3194,11 @@ public class MainActivity extends Activity
         if (handleImeDelTap(event))
             return true;
         if (event.getRepeatCount() > 0)
-            return true;
+            return shouldPassThroughToAndroid(event)
+                    ? super.onKeyDown(keyCode, event) : true;
+
+        if (shouldPassThroughToAndroid(event))
+            return super.onKeyDown(keyCode, event);
 
         forwardKeyToLinux(event);
         return true;
@@ -3275,11 +3304,27 @@ public class MainActivity extends Activity
         forwardedKeys.clear();
     }
 
+    private boolean shouldPassThroughToAndroid(KeyEvent event) {
+        int evdev = KeyResolver.resolveEvdevCode(event.getKeyCode(), event.getScanCode(), false);
+        if (evdev <= 0)
+            return false;
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        return KeyboardKeyPolicy.MODE_ANDROID.equals(
+                KeyboardKeyPolicy.getPolicy(prefs, evdev));
+    }
+
     private boolean forwardKeyToLinux(KeyEvent event, boolean convertBackToEscape) {
         int evdev = KeyResolver.resolveEvdevCode(event.getKeyCode(), event.getScanCode(),
                 convertBackToEscape);
         if (evdev < 0)
             return false;
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        String policy = KeyboardKeyPolicy.getPolicy(prefs, evdev);
+        if (KeyboardKeyPolicy.MODE_ANDROID.equals(policy))
+            return false;
+        int target = KeyboardKeyPolicy.parseBindTarget(policy);
+        if (target > 0)
+            evdev = target;
         if (event.getAction() == KeyEvent.ACTION_DOWN)
             forwardedKeys.add(evdev);
         else
@@ -3299,6 +3344,8 @@ public class MainActivity extends Activity
             return true;
         if (handleImeDelTap(event))
             return true;
+        if (shouldPassThroughToAndroid(event))
+            return super.onKeyUp(keyCode, event);
         forwardKeyToLinux(event);
         return true;
     }

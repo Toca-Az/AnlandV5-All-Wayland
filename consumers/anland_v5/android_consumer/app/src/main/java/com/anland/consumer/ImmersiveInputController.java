@@ -124,9 +124,10 @@ final class ImmersiveInputController {
     boolean enterAutomatically() {
         SharedPreferences prefs = prefs();
         ImmersiveInputSource current = ImmersiveInputSource.read(prefs);
+        boolean autoDefault = current == ImmersiveInputSource.KEYBOARD_ONLY;
         if (!AutomaticImmersiveEntry.enabledFor(
                 prefs.getBoolean(ImmersiveMode.KEY_ENABLED, false),
-                prefs.getBoolean(KEY_AUTO_ENTER, false), current))
+                prefs.getBoolean(KEY_AUTO_ENTER, autoDefault), current))
             return true;
         if (direct.isStopping())
             return false;

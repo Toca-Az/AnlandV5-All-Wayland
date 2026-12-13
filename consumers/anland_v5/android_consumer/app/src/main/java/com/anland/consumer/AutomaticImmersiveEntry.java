@@ -10,7 +10,9 @@ final class AutomaticImmersiveEntry {
 
     static boolean enabledFor(boolean immersiveEnabled, boolean autoEnabled,
                               ImmersiveInputSource source) {
-        return immersiveEnabled && autoEnabled && source == ImmersiveInputSource.EXISTING_UINPUT_BUS;
+        return immersiveEnabled && autoEnabled
+                && (source == ImmersiveInputSource.EXISTING_UINPUT_BUS
+                    || source == ImmersiveInputSource.KEYBOARD_ONLY);
     }
 
     void arm(long now) {

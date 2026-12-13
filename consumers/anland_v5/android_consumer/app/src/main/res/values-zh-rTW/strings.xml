@@ -74,10 +74,39 @@
         <item>Anland 接管裝置（直連）</item>
         <item>Gold 鍵盤直連桌面</item>
         <item>觸控、指標直連 + Gold 鍵盤</item>
+        <item>僅獨占鍵盤（直連，保留觸控螢幕）</item>
     </string-array>
     <string name="immersive_source_unavailable">需要 Gold Keyboard Remaps 模組，目前未安裝或未執行</string>
     <string name="immersive_auto_enter">自動進入沉浸模式</string>
     <string name="immersive_auto_enter_hint">App 回到前景時自動將 Gold 鍵盤交給桌面，觸控和 Android 手勢仍可使用。</string>
+    <string name="section_kbd_key_policy">媒體鍵與功能鍵穿透/綁定</string>
+    <string name="kbd_key_policy_hint">可為每個按鍵單獨設定：穿透給 Android 系統處理（亮度/音量/系統快捷鍵）、直接發給 Linux 桌面，或綁定為指定桌面按鍵。</string>
+    <string name="kbd_key_policy_android">穿透給 Android</string>
+    <string name="kbd_key_policy_desktop">發送到桌面</string>
+    <string name="kbd_key_policy_bind_prefix">綁定 → %1$s</string>
+    <string name="kbd_key_add_custom">擷取自訂按鍵 (5秒)</string>
+    <string name="kbd_key_capturing">請按一下要新增的鍵盤按鍵…</string>
+    <string name="kbd_key_custom_label">自訂按鍵 (evdev %1$d)</string>
+    <string name="kbd_key_brightness_down">亮度降低</string>
+    <string name="kbd_key_brightness_up">亮度升高</string>
+    <string name="kbd_key_brightness_menu">亮度選單</string>
+    <string name="kbd_key_mute">靜音</string>
+    <string name="kbd_key_volume_down">音量減</string>
+    <string name="kbd_key_volume_up">音量加</string>
+    <string name="kbd_key_play_pause">播放 / 暫停</string>
+    <string name="kbd_key_prev_song">上一曲</string>
+    <string name="kbd_key_next_song">下一曲</string>
+    <string name="kbd_key_stop_cd">停止播放</string>
+    <string name="kbd_key_app_select">多工 / 應用程式切換</string>
+    <string name="kbd_key_screen_lock">鎖定螢幕</string>
+    <string name="kbd_key_sleep">休眠</string>
+    <string name="kbd_key_mic_mute">麥克風靜音</string>
+    <string name="kbd_key_touchpad_toggle">觸控板開關</string>
+    <string name="kbd_key_print_screen">截圖 (Print)</string>
+    <string name="kbd_key_search">搜尋</string>
+    <string name="kbd_key_homepage">首頁 / 瀏覽器</string>
+    <string name="kbd_key_back">返回</string>
+    <string name="kbd_key_calc">計算機</string>
     <string name="immersive_inputs_loading">正在檢查裝置…</string>
     <string name="immersive_inputs_found">Gold 佔用的裝置會顯示，但無法選取。</string>
     <string name="immersive_inputs_unknown">無法確認 Gold 佔用了哪些裝置，因此沒有標記任何裝置為已佔用。這裡沒有任何裝置可以確定是空閒的。</string>

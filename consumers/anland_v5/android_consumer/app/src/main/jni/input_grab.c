@@ -45,6 +45,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <linux/input.h>
+#include <linux/uinput.h>
 #include <poll.h>
 #include <signal.h>
 #include <stddef.h>
@@ -89,7 +90,8 @@
 #define GOLD_NAME_PREFIX "Gold Keyboardremaps"
 #define GOLD_VENDOR 0xffff
 #define GOLD_PRODUCT 0xffff
-enum input_source { SOURCE_PHYSICAL, SOURCE_GOLD, SOURCE_COMBINED };
+#define ANDROID_PASSTHROUGH_NAME "Anland Android Passthrough"
+enum input_source { SOURCE_PHYSICAL, SOURCE_GOLD, SOURCE_COMBINED, SOURCE_KEYBOARD };
 static enum input_source g_source = SOURCE_PHYSICAL;
 static int selected_physical_node(const char *path);
 
@@ -97,6 +99,15 @@ static int selected_physical_node(const char *path);
 #define NBITS(x)       ((((x) - 1) / BITS_PER_LONG) + 1)
 #define TEST_BIT(bit, arr) \
     (((arr)[(bit) / BITS_PER_LONG] >> ((bit) % BITS_PER_LONG)) & 1UL)
+#define SET_BIT(bit, arr) \
+    ((arr)[(bit) / BITS_PER_LONG] |= 1UL << ((bit) % BITS_PER_LONG))
+#define CLR_BIT(bit, arr) \
+    ((arr)[(bit) / BITS_PER_LONG] &= ~(1UL << ((bit) % BITS_PER_LONG)))
+
+static unsigned long g_android_passthrough_keys[NBITS(KEY_MAX + 1)];
+static unsigned long g_android_passthrough_down[NBITS(KEY_MAX + 1)];
+static int g_has_android_passthrough = 0;
+static int g_uinput_fd = -1;
 
 /* Android's EventHub keeps one evdev client open per node. EVIOCGRAB cannot be
  * used to silence it here: a grab would also starve the desktop's own reader of
@@ -226,10 +237,118 @@ static int connect_abstract(const char *name)
     return fd;
 }
 
+static int parse_android_keys_arg(const char *spec)
+{
+    memset(g_android_passthrough_keys, 0, sizeof(g_android_passthrough_keys));
+    g_has_android_passthrough = 0;
+    if (!spec || !spec[0])
+        return 0;
+    const char *p = spec;
+    while (*p) {
+        char *end = NULL;
+        long code = strtol(p, &end, 10);
+        if (end == p || code <= 0 || code > KEY_MAX)
+            return -1;
+        SET_BIT((int)code, g_android_passthrough_keys);
+        g_has_android_passthrough = 1;
+        if (*end == '\0')
+            break;
+        if (*end != ',' || end[1] == '\0')
+            return -1;
+        p = end + 1;
+    }
+    return 0;
+}
+
+static void write_uinput_event(int fd, uint16_t type, uint16_t code, int32_t value)
+{
+    struct input_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = type;
+    ev.code = code;
+    ev.value = value;
+    ssize_t n = write(fd, &ev, sizeof(ev));
+    (void)n;
+}
+
+static int init_android_passthrough_uinput(void)
+{
+    if (!g_has_android_passthrough || g_uinput_fd >= 0)
+        return 0;
+    int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        LOGE("open(/dev/uinput) failed: %s", strerror(errno));
+        return -1;
+    }
+    if (ioctl(fd, UI_SET_EVBIT, EV_KEY) < 0 || ioctl(fd, UI_SET_EVBIT, EV_SYN) < 0) {
+        LOGE("uinput UI_SET_EVBIT failed: %s", strerror(errno));
+        close(fd);
+        return -1;
+    }
+    for (int code = 1; code <= KEY_MAX; code++) {
+        if (TEST_BIT(code, g_android_passthrough_keys)) {
+            if (ioctl(fd, UI_SET_KEYBIT, code) < 0) {
+                LOGE("uinput UI_SET_KEYBIT(%d) failed: %s", code, strerror(errno));
+                close(fd);
+                return -1;
+            }
+        }
+    }
+    struct uinput_user_dev uidev;
+    memset(&uidev, 0, sizeof(uidev));
+    snprintf(uidev.name, sizeof(uidev.name), "%s", ANDROID_PASSTHROUGH_NAME);
+    uidev.id.bustype = BUS_USB;
+    uidev.id.vendor  = 0x18d1;
+    uidev.id.product = 0x4e11;
+    uidev.id.version = 1;
+    if (write(fd, &uidev, sizeof(uidev)) != (ssize_t)sizeof(uidev)
+            || ioctl(fd, UI_DEV_CREATE) < 0) {
+        LOGE("uinput UI_DEV_CREATE failed: %s", strerror(errno));
+        close(fd);
+        return -1;
+    }
+    memset(g_android_passthrough_down, 0, sizeof(g_android_passthrough_down));
+    g_uinput_fd = fd;
+    LOGI("uinput Android passthrough ready");
+    return 0;
+}
+
+static void emit_android_passthrough_key(uint16_t code, int32_t value)
+{
+    if (g_uinput_fd < 0 || code > KEY_MAX)
+        return;
+    if (value != 0)
+        SET_BIT(code, g_android_passthrough_down);
+    else
+        CLR_BIT(code, g_android_passthrough_down);
+    write_uinput_event(g_uinput_fd, EV_KEY, code, value);
+    write_uinput_event(g_uinput_fd, EV_SYN, SYN_REPORT, 0);
+}
+
+static void close_android_passthrough_uinput(void)
+{
+    if (g_uinput_fd < 0)
+        return;
+    int any_released = 0;
+    for (int code = 1; code <= KEY_MAX; code++) {
+        if (TEST_BIT(code, g_android_passthrough_down)) {
+            write_uinput_event(g_uinput_fd, EV_KEY, (uint16_t)code, 0);
+            CLR_BIT(code, g_android_passthrough_down);
+            any_released = 1;
+        }
+    }
+    if (any_released)
+        write_uinput_event(g_uinput_fd, EV_SYN, SYN_REPORT, 0);
+    ioctl(g_uinput_fd, UI_DEV_DESTROY);
+    close(g_uinput_fd);
+    g_uinput_fd = -1;
+}
+
 /* Release grabs and suppression leases before announcing the end. Kernel grabs
  * disappear on death; shared-client masks instead need their restoration child. */
 static void release_all(void)
 {
+    close_android_passthrough_uinput();
     for (int i = 0; i < g_ndevs; i++) {
         if (g_devs[i].fd < 0)
             continue;
@@ -1006,6 +1125,20 @@ static int is_builtin_bus(unsigned int bus)
             || bus == BUS_I2C || bus == BUS_SPI;
 }
 
+static int is_builtin_physical_android_node(const struct dev_entry *entry,
+                                            const unsigned long *key)
+{
+    if (!is_builtin_bus(entry->bus))
+        return 0;
+    if (strcmp(entry->name, "gpio-keys") == 0
+            || strncmp(entry->name, "pmic", 4) == 0
+            || strstr(entry->name, "qpnp_pon") != NULL
+            || strcmp(entry->name, "pogo_wakeup") == 0
+            || strstr(entry->name, "Button Jack") != NULL)
+        return 1;
+    return has_only_physical_android_keys(key);
+}
+
 /* Preserve Android's matching key releases before switching the output owner. */
 static int grab_idle_gold(struct dev_entry *entry)
 {
@@ -1070,6 +1203,10 @@ static int inspect_device(const char *path, struct dev_entry *out, int do_grab)
     if (name_result < 0)
         out->name[0] = '\0';
     out->name[sizeof(out->name) - 1] = '\0';
+    if (strcmp(out->name, ANDROID_PASSTHROUGH_NAME) == 0) {
+        close(fd);
+        return -1;
+    }
 
     int mt      = TEST_BIT(ABS_MT_POSITION_X, abs) && TEST_BIT(ABS_MT_POSITION_Y, abs);
     int abs_xy  = TEST_BIT(ABS_X, abs) && TEST_BIT(ABS_Y, abs);
@@ -1099,7 +1236,7 @@ static int inspect_device(const char *path, struct dev_entry *out, int do_grab)
     }
     out->gold = have_id && id.vendor == GOLD_VENDOR && id.product == GOLD_PRODUCT &&
             strncmp(out->name, GOLD_NAME_PREFIX, sizeof(GOLD_NAME_PREFIX) - 1) == 0;
-    if (out->gold && g_source == SOURCE_PHYSICAL) {
+    if (out->gold && (g_source == SOURCE_PHYSICAL || g_source == SOURCE_KEYBOARD)) {
         close(fd);
         return -1;
     }
@@ -1182,18 +1319,25 @@ static int inspect_device(const char *path, struct dev_entry *out, int do_grab)
         read_tablet_axis_range(fd, abs, ABS_MT_POSITION_Y, out);
     }
 
-    /* Some panels advertise KEY_POWER for screen-off gestures. That does not
-     * make them keyboards. They can be taken while a separate built-in power
-     * button stays with Android; otherwise retain their class and report the
-     * restriction so Settings can explain it instead of hiding the panel. */
-    out->watch_only = !out->gold && ((power && !alpha
-            && !(out->cls == IGRAB_CLASS_TOUCHSCREEN && g_has_power_button))
-            || (out->cls == IGRAB_CLASS_KEYBOARD && has_only_physical_android_keys(key)));
+    /* Built-in Android physical buttons (gpio-keys, pmic, pogo_wakeup, jack)
+     * stay with Android; external USB/Bluetooth/Pogo Consumer Control nodes
+     * (volume/media/brightness keys) are allowed through for grabbing. */
+    int builtin_button_node = out->cls == IGRAB_CLASS_KEYBOARD
+            && is_builtin_physical_android_node(out, key);
+    int touch_power_only = out->cls == IGRAB_CLASS_TOUCHSCREEN
+            && power && !alpha && !g_has_power_button;
+    int builtin_power_only = is_builtin_bus(out->bus) && power && !alpha
+            && out->cls != IGRAB_CLASS_TOUCHSCREEN;
+    out->watch_only = !out->gold && (touch_power_only || builtin_power_only
+            || builtin_button_node);
 
     if (do_grab && !out->gold &&
             (g_source == SOURCE_GOLD || !selected_physical_node(path) ||
              (g_source == SOURCE_COMBINED && out->cls == IGRAB_CLASS_KEYBOARD &&
-              !out->watch_only))) {
+              !out->watch_only) ||
+             (g_source == SOURCE_KEYBOARD &&
+              (out->cls != IGRAB_CLASS_KEYBOARD ||
+               (out->watch_only && g_session_toggle == 0))))) {
         close(fd);
         return -1;
     }
@@ -1225,10 +1369,10 @@ static int inspect_device(const char *path, struct dev_entry *out, int do_grab)
         return 0;
     }
 
-    if (out->gold) {
-        /* These are already remapped events. Taking the output leaves Gold's
-         * physical grab and Anland profile intact, while Android gets no keys.
-         * If the entry key is still held, let its UP reach Android first. */
+    if (out->gold || out->cls == IGRAB_CLASS_KEYBOARD) {
+        /* If a key (such as a modifier or toggle key) is still held when
+         * starting, let its UP reach Android first so Android's InputReader
+         * never strands a modifier like Right Alt in DOWN state. */
         out->waiting_idle = 1;
         if (grab_idle_gold(out) >= 0)
             return 0;
@@ -1876,6 +2020,12 @@ static int pump_device(int sock, int idx, int toggle)
         if (!g_devs[idx].grabbed)
             continue;   /* Desktop reads controllers directly; watch-only stays on Android. */
 
+        if (e->type == EV_KEY && e->code <= KEY_MAX
+                && TEST_BIT(e->code, g_android_passthrough_keys)) {
+            emit_android_passthrough_key(e->code, e->value);
+            continue;
+        }
+
         /* A hotplugged node stays silent until the Java side has its DEVICE
          * descriptor. Discarding a transition here requires a global reset:
          * otherwise its first delivered record could be a KEY_UP for a key
@@ -1977,15 +2127,24 @@ int main(int argc, char **argv)
                 g_source = SOURCE_COMBINED;
             else if (strcmp(argv[i] + 7, "physical") == 0)
                 g_source = SOURCE_PHYSICAL;
+            else if (strcmp(argv[i] + 7, "keyboard") == 0)
+                g_source = SOURCE_KEYBOARD;
             else
                 return 2;
+        } else if (strncmp(argv[i], "android_keys=", 13) == 0) {
+            if (parse_android_keys_arg(argv[i] + 13) != 0) {
+                LOGE("refusing invalid android_keys argument: %s", argv[i] + 13);
+                return 2;
+            }
         }
     }
 
-    /* Gold-only leaves touch, Android gestures and hardware buttons available.
-     * It can auto-enter without a binding; EOF, heartbeat and screen-off still
-     * release it. Taking physical touch always requires an escape key. */
-    if (toggle < 0 || toggle > KEY_MAX || (toggle == 0 && g_source != SOURCE_GOLD)) {
+    /* Gold-only and keyboard-only leave touch, Android gestures and hardware
+     * buttons available. They can auto-enter without a binding; EOF, heartbeat
+     * and screen-off still release them. Taking physical touch always requires
+     * an escape key. */
+    if (toggle < 0 || toggle > KEY_MAX ||
+            (toggle == 0 && g_source != SOURCE_GOLD && g_source != SOURCE_KEYBOARD)) {
         LOGE("refusing invalid toggle scancode (%d)", toggle);
         return 2;
     }
@@ -2018,7 +2177,8 @@ int main(int argc, char **argv)
         return 4;
     }
     if ((grabbed <= 0 && !pending_gold()) ||
-            (g_source != SOURCE_PHYSICAL && !has_gold_output())) {
+            ((g_source == SOURCE_GOLD || g_source == SOURCE_COMBINED) &&
+             !has_gold_output())) {
         LOGE("no grabbable input devices");
         release_all();
         send_bye(sock, IGRAB_BYE_ERROR);
@@ -2033,6 +2193,8 @@ int main(int argc, char **argv)
         close(sock);
         return 5;
     }
+    if (g_has_android_passthrough)
+        init_android_passthrough_uinput();
     LOGI("immersive helper started: %d controlled/pending device(s), toggle=%d",
          grabbed, toggle);
 

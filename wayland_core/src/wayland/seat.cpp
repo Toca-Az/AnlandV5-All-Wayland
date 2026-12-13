@@ -33,6 +33,51 @@ constexpr uint32_t kKeyRightAlt = 100;
 constexpr uint32_t kKeyNumLock = 69;
 constexpr uint32_t kKeyLeftMeta = 125;
 constexpr uint32_t kKeyRightMeta = 126;
+constexpr uint32_t kKeyF20 = 190;
+constexpr uint32_t kKeyF21 = 191;
+constexpr uint32_t kKeyF22 = 192;
+constexpr uint32_t kKeyF23 = 193;
+constexpr uint32_t kKeyMicMute = 248;
+constexpr uint32_t kKeyFn = 464;
+constexpr uint32_t kKeyTouchpadToggle = 530;
+constexpr uint32_t kKeyTouchpadOn = 531;
+constexpr uint32_t kKeyTouchpadOff = 532;
+constexpr uint32_t kMaxXkbEvdevKeycode = 247;
+
+struct FnMappingEntry {
+    uint32_t raw;
+    uint32_t target;
+};
+
+constexpr std::array<FnMappingEntry, 12> kFnMappings{{
+    {2U, 59U},   /* KEY_1 -> KEY_F1 */
+    {3U, 60U},   /* KEY_2 -> KEY_F2 */
+    {4U, 61U},   /* KEY_3 -> KEY_F3 */
+    {5U, 62U},   /* KEY_4 -> KEY_F4 */
+    {6U, 63U},   /* KEY_5 -> KEY_F5 */
+    {7U, 64U},   /* KEY_6 -> KEY_F6 */
+    {8U, 65U},   /* KEY_7 -> KEY_F7 */
+    {9U, 66U},   /* KEY_8 -> KEY_F8 */
+    {10U, 67U},  /* KEY_9 -> KEY_F9 */
+    {11U, 68U},  /* KEY_0 -> KEY_F10 */
+    {12U, 87U},  /* KEY_MINUS -> KEY_F11 */
+    {13U, 88U},  /* KEY_EQUAL -> KEY_F12 */
+}};
+
+[[nodiscard]] uint32_t map_extended_evdev_key(uint32_t code) noexcept {
+    switch (code) {
+        case kKeyMicMute:
+            return kKeyF20;
+        case kKeyTouchpadToggle:
+            return kKeyF21;
+        case kKeyTouchpadOn:
+            return kKeyF22;
+        case kKeyTouchpadOff:
+            return kKeyF23;
+        default:
+            return code;
+    }
+}
 
 /* Standard XKB modifier bitmasks matching evdev+aliases(qwerty) */
 constexpr uint32_t kModShift = 1U << 0;
@@ -112,6 +157,9 @@ struct SeatManager::Impl {
     std::vector<uint32_t> extended_keys_down{};
     uint32_t mods_depressed{0};
     uint32_t mods_locked{0};
+    bool fn_f23_down{false};
+    bool fn_ext_down{false};
+    std::array<uint32_t, kFnMappings.size()> fn_active_targets{};
 
     std::vector<uint32_t> buttons_down{};
     std::vector<int32_t> active_touches{};
@@ -298,6 +346,9 @@ struct SeatManager::Impl {
                 }
             }
         }
+        fn_f23_down = false;
+        fn_ext_down = false;
+        fn_active_targets.fill(0U);
 
         if (!buttons_down.empty()) {
             for (uint32_t btn : buttons_down) {
@@ -348,6 +399,33 @@ struct SeatManager::Impl {
         }
     }
 
+    [[nodiscard]] bool is_fn_down() const noexcept {
+        return fn_f23_down || fn_ext_down;
+    }
+
+    [[nodiscard]] uint32_t resolve_fn_keycode(uint32_t raw_code, bool pressed) noexcept {
+        for (size_t i = 0; i < kFnMappings.size(); ++i) {
+            if (kFnMappings[i].raw != raw_code) {
+                continue;
+            }
+            if (pressed) {
+                if (fn_active_targets[i] != 0U) {
+                    return fn_active_targets[i];
+                }
+                const uint32_t target = is_fn_down() ? kFnMappings[i].target : raw_code;
+                fn_active_targets[i] = target;
+                return target;
+            }
+            if (fn_active_targets[i] != 0U) {
+                const uint32_t target = fn_active_targets[i];
+                fn_active_targets[i] = 0U;
+                return target;
+            }
+            return raw_code;
+        }
+        return raw_code;
+    }
+
     void handle_key(const wc_input_event_t& ev) noexcept {
         const int32_t raw_code = (ev.type == WC_INPUT_GAMEPAD_BUTTON)
                                      ? ev.u.gamepad.code
@@ -358,8 +436,21 @@ struct SeatManager::Impl {
         if (raw_code < 0) {
             return;
         }
-        const uint32_t keycode = static_cast<uint32_t>(raw_code);
+        const uint32_t raw_u32 = static_cast<uint32_t>(raw_code);
         const bool pressed = (raw_val != 0);
+        if (raw_u32 == kKeyF23) {
+            fn_f23_down = pressed;
+            return;
+        }
+        if (raw_u32 == kKeyFn) {
+            fn_ext_down = pressed;
+            return;
+        }
+        uint32_t keycode = resolve_fn_keycode(raw_u32, pressed);
+        keycode = map_extended_evdev_key(keycode);
+        if (keycode > kMaxXkbEvdevKeycode) {
+            return;
+        }
         ensure_keyboard_focus();
         set_key_down(keycode, pressed);
 

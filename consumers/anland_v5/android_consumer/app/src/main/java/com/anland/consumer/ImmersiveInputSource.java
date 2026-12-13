@@ -13,20 +13,22 @@ enum ImmersiveInputSource {
     DIRECT_EVENT_NODES("direct_event_nodes"),
     EXISTING_UINPUT_BUS("existing_uinput_bus"),
     /** Physical pointers/touch/controllers plus Gold's remapped keyboard output. */
-    DIRECT_PLUS_GOLD_KEYBOARD("direct_plus_gold_keyboard");
+    DIRECT_PLUS_GOLD_KEYBOARD("direct_plus_gold_keyboard"),
+    /** Lightweight mode: exclusively grab physical keyboards & Consumer Control on focus. */
+    KEYBOARD_ONLY("keyboard_only");
 
     /**
      * Whether this source includes physical nodes in addition to Gold output.
      */
     boolean takesDevices() {
-        return this != EXISTING_UINPUT_BUS;
+        return this == DIRECT_EVENT_NODES || this == DIRECT_PLUS_GOLD_KEYBOARD;
     }
 
     /**
      * Whether the helper exclusively reads Gold's output nodes.
      */
     boolean listensToGoldKeyboard() {
-        return this != DIRECT_EVENT_NODES;
+        return this == EXISTING_UINPUT_BUS || this == DIRECT_PLUS_GOLD_KEYBOARD;
     }
 
     /**
@@ -46,12 +48,13 @@ enum ImmersiveInputSource {
         switch (this) {
             case EXISTING_UINPUT_BUS: return "source=gold";
             case DIRECT_PLUS_GOLD_KEYBOARD: return "source=combined";
+            case KEYBOARD_ONLY: return "source=keyboard";
             default: return "source=physical";
         }
     }
 
     boolean allowsUnboundToggle() {
-        return this == EXISTING_UINPUT_BUS;
+        return this == EXISTING_UINPUT_BUS || this == KEYBOARD_ONLY;
     }
 
     static final String KEY_PREFERENCE = "immersive_input_source";
@@ -63,7 +66,7 @@ enum ImmersiveInputSource {
      * has to name it in a message.
      */
     static final ImmersiveInputSource[] ORDER = {
-        DIRECT_EVENT_NODES, EXISTING_UINPUT_BUS, DIRECT_PLUS_GOLD_KEYBOARD,
+        DIRECT_EVENT_NODES, EXISTING_UINPUT_BUS, DIRECT_PLUS_GOLD_KEYBOARD, KEYBOARD_ONLY,
     };
 
     /** Index into {@link #ORDER} and the parallel string array. */

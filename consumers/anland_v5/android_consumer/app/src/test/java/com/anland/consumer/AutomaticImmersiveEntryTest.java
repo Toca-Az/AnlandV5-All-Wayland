@@ -6,9 +6,11 @@ import static org.junit.Assert.*;
 
 public class AutomaticImmersiveEntryTest {
     @Test
-    public void onlyGoldDirectHonorsAutoEntry() {
+    public void onlyGoldDirectAndKeyboardOnlyHonorAutoEntry() {
         assertTrue(AutomaticImmersiveEntry.enabledFor(true, true,
                 ImmersiveInputSource.EXISTING_UINPUT_BUS));
+        assertTrue(AutomaticImmersiveEntry.enabledFor(true, true,
+                ImmersiveInputSource.KEYBOARD_ONLY));
         assertFalse(AutomaticImmersiveEntry.enabledFor(true, true,
                 ImmersiveInputSource.DIRECT_PLUS_GOLD_KEYBOARD));
         assertFalse(AutomaticImmersiveEntry.enabledFor(true, true,

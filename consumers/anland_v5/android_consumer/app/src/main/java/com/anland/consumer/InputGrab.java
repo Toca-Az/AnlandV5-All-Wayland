@@ -405,6 +405,11 @@ final class InputGrab implements InputGrabTransport {
             Log.w(TAG, "refusing to start with an unusable node list");
             return false;
         }
+        final String androidKeysArgument = !source.listensToGoldKeyboard()
+                ? KeyboardKeyPolicy.serializeAndroidKeysArg(
+                        KeyboardKeyPolicy.androidPassthroughCodes(
+                                context.getSharedPreferences("anland_settings", Context.MODE_PRIVATE)))
+                : "";
 
         killToken = Long.toHexString(SystemClock.elapsedRealtimeNanos())
                 + Integer.toHexString(System.identityHashCode(this));
@@ -437,7 +442,8 @@ final class InputGrab implements InputGrabTransport {
         final String helper = context.getApplicationInfo().nativeLibraryDir
                 + "/libinputgrab.so";
         Thread worker = new Thread(() -> run(helper, socketName, toggleScanCode, token,
-                nodesArgument, excludeArgument, source.helperArgument()), "anland-inputgrab");
+                nodesArgument, excludeArgument, source.helperArgument(),
+                androidKeysArgument), "anland-inputgrab");
         worker.setDaemon(true);
         worker.start();
         return true;
@@ -475,7 +481,7 @@ final class InputGrab implements InputGrabTransport {
 
     private void run(String helperPath, String socketName, int toggleScanCode,
                      String token, String nodesArgument, String excludeArgument,
-                     String sourceArgument) {
+                     String sourceArgument, String androidKeysArgument) {
         int reason = REASON_NO_ROOT;
         Process p = null;
         try {
@@ -491,6 +497,8 @@ final class InputGrab implements InputGrabTransport {
                 command.append(' ').append(nodesArgument);
             if (!excludeArgument.isEmpty())
                 command.append(' ').append(excludeArgument);
+            if (!androidKeysArgument.isEmpty())
+                command.append(' ').append(androidKeysArgument);
             command.append(" apk=").append(SuCommand.shellQuote(
                     context.getApplicationInfo().sourceDir));
             command.append(" >/dev/null 2>&1");

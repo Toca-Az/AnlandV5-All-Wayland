@@ -147,6 +147,8 @@ public class SettingsActivity extends Activity {
     // The key-binding row currently counting down, if any: it gets the next key
     // press. The rows themselves live in the page's view hierarchy.
     private KeyBinding listeningBinding;
+    private Runnable stopCustomKeyCapture;
+    private java.util.function.IntConsumer customKeyConsumer;
 
     // Custom extra-keys layout editor (JSON), and the SAF file-picker request code.
     private static final int REQ_EXPORT_HUD_LAYOUT = 2002;
@@ -498,20 +500,25 @@ public class SettingsActivity extends Activity {
         });
 
         setContent(root);
-        // Gold output is discovered by identity; only physical nodes need a picker.
-        if (source == ImmersiveInputSource.EXISTING_UINPUT_BUS) {
+        // Gold output and keyboard-only mode are discovered automatically;
+        // full physical mode needs a node picker.
+        if (source == ImmersiveInputSource.EXISTING_UINPUT_BUS
+                || source == ImmersiveInputSource.KEYBOARD_ONLY) {
             Switch autoEnter = new Switch(this);
             autoEnter.setText(R.string.immersive_auto_enter);
             autoEnter.setTextSize(14);
+            boolean autoDefault = source == ImmersiveInputSource.KEYBOARD_ONLY;
             autoEnter.setChecked(getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                .getBoolean(ImmersiveInputController.KEY_AUTO_ENTER, false));
+                .getBoolean(ImmersiveInputController.KEY_AUTO_ENTER, autoDefault));
             autoEnter.setOnCheckedChangeListener((v, checked) ->
                 getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
                     .putBoolean(ImmersiveInputController.KEY_AUTO_ENTER, checked).apply());
             root.addView(autoEnter);
 
             TextView autoHint = new TextView(this);
-            autoHint.setText(R.string.immersive_auto_enter_hint);
+            autoHint.setText(source == ImmersiveInputSource.KEYBOARD_ONLY
+                ? R.string.immersive_keyboard_only_auto_hint
+                : R.string.immersive_auto_enter_hint);
             autoHint.setTextSize(13);
             autoHint.setTextColor(Color.GRAY);
             autoHint.setPadding(0, 0, 0, dp(8));
@@ -519,12 +526,18 @@ public class SettingsActivity extends Activity {
 
             addSectionHeader(root, R.string.section_immersive_inputs_scope, dp(16));
             TextView scope = new TextView(this);
-            scope.setText(R.string.immersive_inputs_bus_scope);
+            scope.setText(source == ImmersiveInputSource.KEYBOARD_ONLY
+                ? R.string.immersive_inputs_keyboard_only_scope
+                : R.string.immersive_inputs_bus_scope);
             scope.setTextSize(13);
             scope.setTextColor(Color.GRAY);
             root.addView(scope);
+            if (source == ImmersiveInputSource.KEYBOARD_ONLY) {
+                buildKeyboardKeyPolicySection(root);
+            }
         } else {
             buildDirectNodeSection(root, token);
+            buildKeyboardKeyPolicySection(root);
         }
     }
 
@@ -535,6 +548,8 @@ public class SettingsActivity extends Activity {
                 return R.string.immersive_inputs_bus_hint;
             case DIRECT_PLUS_GOLD_KEYBOARD:
                 return R.string.immersive_inputs_combined_hint;
+            case KEYBOARD_ONLY:
+                return R.string.immersive_inputs_keyboard_only_hint;
             case DIRECT_EVENT_NODES:
             default:
                 return R.string.immersive_inputs_direct_blurb;
@@ -2173,10 +2188,150 @@ public class SettingsActivity extends Activity {
             listeningBinding.cancel();
             listeningBinding = null;
         }
+        if (stopCustomKeyCapture != null) {
+            stopCustomKeyCapture.run();
+            stopCustomKeyCapture = null;
+        }
+        customKeyConsumer = null;
+    }
+
+    private void buildKeyboardKeyPolicySection(LinearLayout root) {
+        addSectionHeader(root, R.string.section_kbd_key_policy, dp(20));
+
+        TextView hint = new TextView(this);
+        hint.setText(R.string.kbd_key_policy_hint);
+        hint.setTextSize(13);
+        hint.setTextColor(Color.GRAY);
+        hint.setPadding(0, 0, 0, dp(8));
+        root.addView(hint);
+
+        final SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        final LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+
+        final Button captureBtn = new Button(this);
+        captureBtn.setText(R.string.kbd_key_add_custom);
+        captureBtn.setOnClickListener(v -> {
+            stopListening();
+            captureBtn.setText(R.string.kbd_key_capturing);
+            final CountDownTimer timer = new CountDownTimer(5000, 1000) {
+                @Override public void onTick(long millisUntilFinished) { }
+                @Override public void onFinish() {
+                    stopCustomKeyCapture = null;
+                    customKeyConsumer = null;
+                    captureBtn.setText(R.string.kbd_key_add_custom);
+                }
+            };
+            stopCustomKeyCapture = () -> {
+                timer.cancel();
+                captureBtn.setText(R.string.kbd_key_add_custom);
+            };
+            customKeyConsumer = scanCode -> {
+                timer.cancel();
+                stopCustomKeyCapture = null;
+                customKeyConsumer = null;
+                captureBtn.setText(R.string.kbd_key_add_custom);
+                if (scanCode > 0) {
+                    KeyboardKeyPolicy.addCustomCode(prefs, scanCode);
+                    populateKeyboardKeyPolicyRows(list, prefs);
+                }
+            };
+            timer.start();
+        });
+        root.addView(captureBtn);
+        root.addView(list);
+        populateKeyboardKeyPolicyRows(list, prefs);
+    }
+
+    private void populateKeyboardKeyPolicyRows(LinearLayout list, SharedPreferences prefs) {
+        list.removeAllViews();
+
+        final java.util.List<String> optionLabels = new java.util.ArrayList<>();
+        final java.util.List<String> optionValues = new java.util.ArrayList<>();
+        optionLabels.add(getString(R.string.kbd_key_policy_android));
+        optionValues.add(KeyboardKeyPolicy.MODE_ANDROID);
+        optionLabels.add(getString(R.string.kbd_key_policy_desktop));
+        optionValues.add(KeyboardKeyPolicy.MODE_DESKTOP);
+        for (KeyboardKeyPolicy.TargetSpec target : KeyboardKeyPolicy.BIND_TARGETS) {
+            optionLabels.add(getString(R.string.kbd_key_policy_bind_prefix, target.label));
+            optionValues.add(KeyboardKeyPolicy.MODE_BIND_PREFIX + target.evdevCode);
+        }
+
+        for (KeyboardKeyPolicy.KeySpec spec : KeyboardKeyPolicy.KNOWN_KEYS) {
+            addKeyboardKeyPolicyRow(list, prefs, spec.evdevCode,
+                    getString(spec.labelRes), false, optionLabels, optionValues);
+        }
+        for (int customCode : KeyboardKeyPolicy.customCodes(prefs)) {
+            addKeyboardKeyPolicyRow(list, prefs, customCode,
+                    getString(R.string.kbd_key_custom_label, customCode),
+                    true, optionLabels, optionValues);
+        }
+    }
+
+    private void addKeyboardKeyPolicyRow(LinearLayout list, SharedPreferences prefs,
+                                         int evdevCode, String title, boolean isCustom,
+                                         java.util.List<String> optionLabels,
+                                         java.util.List<String> optionValues) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(6), 0, dp(6));
+
+        TextView label = new TextView(this);
+        label.setText(isCustom ? title : (title + " (" + evdevCode + ")"));
+        label.setTextSize(13);
+        label.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+        row.addView(label);
+
+        Spinner spinner = new Spinner(this);
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_item, optionLabels);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinner.setAdapter(adapter);
+
+        String current = KeyboardKeyPolicy.getPolicy(prefs, evdevCode);
+        int selected = optionValues.indexOf(current);
+        if (selected < 0)
+            selected = 1; // MODE_DESKTOP
+        spinner.setSelection(selected, false);
+        spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                if (pos >= 0 && pos < optionValues.size()) {
+                    KeyboardKeyPolicy.setPolicy(prefs, evdevCode, optionValues.get(pos));
+                }
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) { }
+        });
+        row.addView(spinner);
+
+        if (isCustom) {
+            Button removeBtn = new Button(this);
+            removeBtn.setText("✕");
+            removeBtn.setOnClickListener(v -> {
+                KeyboardKeyPolicy.removeCustomCode(prefs, evdevCode);
+                populateKeyboardKeyPolicyRows(list, prefs);
+            });
+            row.addView(removeBtn);
+        }
+
+        list.addView(row);
     }
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (customKeyConsumer != null) {
+            int scan = event.getScanCode();
+            if (scan <= 0 && keyCode != KeyEvent.KEYCODE_UNKNOWN)
+                scan = KeyCodeMapper.getScanCode(keyCode);
+            if (scan > 0) {
+                java.util.function.IntConsumer consumer = customKeyConsumer;
+                consumer.accept(scan);
+                return true;
+            }
+            return true;
+        }
         if (listeningBinding == null) return super.onKeyDown(keyCode, event);
 
         // Ignore generic Virtual Keyboard keycode (it's a placeholder)

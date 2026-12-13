@@ -162,6 +162,37 @@
     <string name="immersive_inputs_direct_blurb">Currently: Anland takes the physical event nodes itself, and Android cannot see them while it does. Requires root.</string>
     <string name="immersive_inputs_bus_hint">Gold remaps the keyboard; Anland takes its output exclusively and sends it directly to the desktop.</string>
     <string name="immersive_inputs_combined_hint">Anland takes touch, pointers and gamepads together with Gold\'s remapped keyboard output.</string>
+    <string name="immersive_inputs_keyboard_only_hint">Anland exclusively grabs physical keyboards and Consumer Control nodes while leaving touchscreens and pointers with Android.</string>
+    <string name="immersive_inputs_keyboard_only_scope">Requires root. Grabs external/Pogo keyboards and Consumer Control keys (Meta, Fn, media, brightness) on focus, and releases them immediately on focus loss. Touchscreens, mice and Android gestures stay unaffected.</string>
+    <string name="immersive_keyboard_only_auto_hint">Automatically grab keyboards when this app gains focus and release them when switching apps.</string>
+    <string name="section_kbd_key_policy">Media &amp; Function Key Policy</string>
+    <string name="kbd_key_policy_hint">Choose whether each key passes through to Android (brightness, volume, system shortcuts), goes straight to Linux, or binds to another Linux key.</string>
+    <string name="kbd_key_policy_android">Pass through to Android</string>
+    <string name="kbd_key_policy_desktop">Send to Linux desktop</string>
+    <string name="kbd_key_policy_bind_prefix">Bind → %1$s</string>
+    <string name="kbd_key_add_custom">Capture custom key (5s)</string>
+    <string name="kbd_key_capturing">Press any key on your keyboard now…</string>
+    <string name="kbd_key_custom_label">Custom key (evdev %1$d)</string>
+    <string name="kbd_key_brightness_down">Brightness Down</string>
+    <string name="kbd_key_brightness_up">Brightness Up</string>
+    <string name="kbd_key_brightness_menu">Brightness Menu</string>
+    <string name="kbd_key_mute">Mute</string>
+    <string name="kbd_key_volume_down">Volume Down</string>
+    <string name="kbd_key_volume_up">Volume Up</string>
+    <string name="kbd_key_play_pause">Play / Pause</string>
+    <string name="kbd_key_prev_song">Previous Track</string>
+    <string name="kbd_key_next_song">Next Track</string>
+    <string name="kbd_key_stop_cd">Stop Media</string>
+    <string name="kbd_key_app_select">App Switcher / Overview</string>
+    <string name="kbd_key_screen_lock">Screen Lock</string>
+    <string name="kbd_key_sleep">Sleep</string>
+    <string name="kbd_key_mic_mute">Mic Mute</string>
+    <string name="kbd_key_touchpad_toggle">Touchpad Toggle</string>
+    <string name="kbd_key_print_screen">Screenshot (Print)</string>
+    <string name="kbd_key_search">Search</string>
+    <string name="kbd_key_homepage">Home / Browser</string>
+    <string name="kbd_key_back">Back</string>
+    <string name="kbd_key_calc">Calculator</string>
     <string name="immersive_inputs_bus_scope">Requires root and the Gold Keyboard Remaps module. All remapped keyboard keys, including Meta and system shortcuts, go to the desktop during the session. Touch, mouse and Android gestures stay available. Leaving the app or locking the screen releases the keyboard.</string>
     <string name="immersive_inputs_direct_hint">Only the devices ticked below are taken, including gamepads. Devices Gold has confirmed it holds are shown but cannot be selected. Gamepads pause Android input only; the Linux desktop reads them directly through the mounted /dev/input.</string>
     <string name="immersive_inputs_auto">Choose devices automatically</string>
@@ -169,6 +200,7 @@
         <item>Anland takes the devices (direct)</item>
         <item>Gold keyboard directly to desktop</item>
         <item>Direct touch, pointers and gamepads + Gold keyboard</item>
+        <item>Keyboard only (direct, keep touchscreen)</item>
     </string-array>
     <string name="immersive_source_unavailable">Requires the Gold Keyboard Remaps module, which is not installed or not running</string>
     <string name="immersive_auto_enter">Automatically enter immersive mode</string>

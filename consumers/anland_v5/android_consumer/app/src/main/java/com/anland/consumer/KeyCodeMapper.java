@@ -147,9 +147,28 @@ public class KeyCodeMapper {
         MAP.put(KeyEvent.KEYCODE_F23, 193);
         MAP.put(KeyEvent.KEYCODE_F24, 194);
 
-        // Home / End
+        // Home / End / Nav / System
         MAP.put(KeyEvent.KEYCODE_MOVE_HOME, 102);
         MAP.put(KeyEvent.KEYCODE_MOVE_END, 107);
+        MAP.put(KeyEvent.KEYCODE_PAGE_UP, 104);
+        MAP.put(KeyEvent.KEYCODE_PAGE_DOWN, 109);
+        MAP.put(KeyEvent.KEYCODE_INSERT, 110);
+        MAP.put(KeyEvent.KEYCODE_SYSRQ, 99);
+        MAP.put(KeyEvent.KEYCODE_SCROLL_LOCK, 70);
+        MAP.put(KeyEvent.KEYCODE_BREAK, 119);
+        MAP.put(KeyEvent.KEYCODE_MENU, 139);
+        MAP.put(KeyEvent.KEYCODE_FUNCTION, 464);
+
+        // Media / Brightness fallback
+        MAP.put(KeyEvent.KEYCODE_VOLUME_MUTE, 113);
+        MAP.put(KeyEvent.KEYCODE_VOLUME_DOWN, 114);
+        MAP.put(KeyEvent.KEYCODE_VOLUME_UP, 115);
+        MAP.put(KeyEvent.KEYCODE_MEDIA_NEXT, 163);
+        MAP.put(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, 164);
+        MAP.put(KeyEvent.KEYCODE_MEDIA_PREVIOUS, 165);
+        MAP.put(KeyEvent.KEYCODE_MEDIA_STOP, 166);
+        MAP.put(KeyEvent.KEYCODE_BRIGHTNESS_DOWN, 224);
+        MAP.put(KeyEvent.KEYCODE_BRIGHTNESS_UP, 225);
     }
 
     public static int getScanCode(int keyCode) {

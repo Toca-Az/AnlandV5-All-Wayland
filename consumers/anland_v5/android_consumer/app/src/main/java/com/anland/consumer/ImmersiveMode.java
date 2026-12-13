@@ -183,6 +183,8 @@ final class ImmersiveMode implements InputGrabTransport.Listener {
 
     /** Held keys and buttons, so a session can never leave one stuck on the desktop. */
     private final boolean[] keyDown = new boolean[KEY_CODE_LIMIT];
+    private final java.util.Map<Integer, Integer> desktopBindings = new java.util.HashMap<>();
+    private final java.util.Map<Integer, Integer> activeBoundTargets = new java.util.HashMap<>();
 
     // Scratch for MotionEvent synthesis; obtain() copies these out immediately,
     // so one set is reused for every event.
@@ -403,6 +405,9 @@ final class ImmersiveMode implements InputGrabTransport.Listener {
         stopping = false;
         readyMessage = null;
         userExitPending = false;
+        desktopBindings.clear();
+        desktopBindings.putAll(KeyboardKeyPolicy.desktopBindings(prefs()));
+        activeBoundTargets.clear();
         Log.i(TAG, "immersive toggle: configured=" + boundScanCode() + ", session=" + scan);
         if (!grab.start(scan, selectedNodes, excludedNodes, source)) {
             starting = false;
@@ -553,6 +558,8 @@ final class ImmersiveMode implements InputGrabTransport.Listener {
         releaseEverything();
         host.onTouchscreenGrabChanged(false);
         Arrays.fill(devs, null);
+        desktopBindings.clear();
+        activeBoundTargets.clear();
         host.onImmersiveChanged(false);
         if (!wasRunning)
             return;
@@ -679,10 +686,24 @@ final class ImmersiveMode implements InputGrabTransport.Listener {
 
         if (code < 0 || code >= KEY_CODE_LIMIT)
             return;
-        if (keyDown[code] == pressed)
+        int outCode = code;
+        if (pressed) {
+            Integer target = desktopBindings.get(code);
+            if (target != null) {
+                outCode = target;
+                activeBoundTargets.put(code, outCode);
+            }
+        } else {
+            Integer latched = activeBoundTargets.remove(code);
+            if (latched != null)
+                outCode = latched;
+        }
+        if (outCode < 0 || outCode >= KEY_CODE_LIMIT)
+            return;
+        if (keyDown[outCode] == pressed)
             return;   // a repeated state means a record was dropped, not a new press
-        keyDown[code] = pressed;
-        host.sendKey(pressed ? 0 : 1, code);
+        keyDown[outCode] = pressed;
+        host.sendKey(pressed ? 0 : 1, outCode);
     }
 
     /**

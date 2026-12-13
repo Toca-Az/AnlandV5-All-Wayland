@@ -156,6 +156,37 @@
     <string name="immersive_inputs_direct_blurb">当前：Anland 自己接管物理 event 节点，接管期间安卓看不到这些设备。需要 root。</string>
     <string name="immersive_inputs_bus_hint">Gold 按配置重映射键盘，Anland 独占其输出并直接送入桌面。</string>
     <string name="immersive_inputs_combined_hint">Anland 同时接管触摸、指针、手柄和 Gold 重映射后的键盘输出。</string>
+    <string name="immersive_inputs_keyboard_only_hint">Anland 仅独占接管物理键盘和 Consumer Control 节点，触摸屏与指针仍归安卓。</string>
+    <string name="immersive_inputs_keyboard_only_scope">需要 root。获焦时自动独占接管外接/磁吸键盘及 Consumer Control（Meta、Fn、媒体、亮度键），失焦或切后台立即释放。触摸屏、鼠标和安卓手势不受影响。</string>
+    <string name="immersive_keyboard_only_auto_hint">App 获焦时自动独占接管键盘，离开 App 时自动归还。</string>
+    <string name="section_kbd_key_policy">媒体键与功能键穿透/绑定</string>
+    <string name="kbd_key_policy_hint">可为每个按键单独设置：穿透给 Android 系统处理（亮度/音量/系统快捷键）、直接发给 Linux 桌面，或绑定为指定桌面按键。</string>
+    <string name="kbd_key_policy_android">穿透给 Android</string>
+    <string name="kbd_key_policy_desktop">发送到桌面</string>
+    <string name="kbd_key_policy_bind_prefix">绑定 → %1$s</string>
+    <string name="kbd_key_add_custom">捕获自定义按键 (5秒)</string>
+    <string name="kbd_key_capturing">请按一下要添加的键盘按键…</string>
+    <string name="kbd_key_custom_label">自定义按键 (evdev %1$d)</string>
+    <string name="kbd_key_brightness_down">亮度降低</string>
+    <string name="kbd_key_brightness_up">亮度升高</string>
+    <string name="kbd_key_brightness_menu">亮度菜单</string>
+    <string name="kbd_key_mute">静音</string>
+    <string name="kbd_key_volume_down">音量减</string>
+    <string name="kbd_key_volume_up">音量加</string>
+    <string name="kbd_key_play_pause">播放 / 暂停</string>
+    <string name="kbd_key_prev_song">上一曲</string>
+    <string name="kbd_key_next_song">下一曲</string>
+    <string name="kbd_key_stop_cd">停止播放</string>
+    <string name="kbd_key_app_select">多任务 / 应用切换</string>
+    <string name="kbd_key_screen_lock">锁屏</string>
+    <string name="kbd_key_sleep">休眠</string>
+    <string name="kbd_key_mic_mute">麦克风静音</string>
+    <string name="kbd_key_touchpad_toggle">触控板开关</string>
+    <string name="kbd_key_print_screen">截屏 (Print)</string>
+    <string name="kbd_key_search">搜索</string>
+    <string name="kbd_key_homepage">主页 / 浏览器</string>
+    <string name="kbd_key_back">返回</string>
+    <string name="kbd_key_calc">计算器</string>
     <string name="immersive_inputs_bus_scope">需要 root 和 Gold Keyboard Remaps 模块。沉浸期间，重映射后的全部键盘按键（包括 Meta 和系统快捷键）直接送入桌面。触摸、鼠标和安卓手势仍可使用；离开 App 或锁屏时归还键盘。</string>
     <string name="immersive_inputs_direct_hint">只有下面勾选的设备会被接管，包括手柄。Gold 已确认占用的设备会显示，但无法选择。手柄仅暂停安卓侧输入，Linux 桌面通过挂载的 /dev/input 直接读取。</string>
     <string name="immersive_inputs_auto">自动选择设备</string>
@@ -163,6 +194,7 @@
         <item>Anland 接管设备（直连）</item>
         <item>Gold 键盘直连桌面</item>
         <item>触摸、指针、手柄直连 + Gold 键盘</item>
+        <item>仅独占键盘（直连，保留触摸屏）</item>
     </string-array>
     <string name="immersive_source_unavailable">需要 Gold Keyboard Remaps 模块，当前未安装或未运行</string>
     <string name="immersive_auto_enter">自动进入沉浸模式</string>
