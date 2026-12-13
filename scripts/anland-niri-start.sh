@@ -8,11 +8,13 @@ fi
 
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/root
+export TMPDIR=/tmp
 export SHELL=/bin/bash
 export XDG_RUNTIME_DIR=/run/user/1000
 export PIPEWIRE_RUNTIME_DIR=/tmp/pw-runtime
 export PULSE_SERVER=unix:/run/user/1000/pulse/native
-export WAYLAND_DISPLAY=wayland-0
+export WAYLAND_DISPLAY=wayland-1
+export XDG_CURRENT_DESKTOP=gtk
 export MESA_LOADER_DRIVER_OVERRIDE=kgsl
 export FD_KGSL_ENABLE_DMABUF=1
 export WINE_NTSYNC=1
@@ -59,8 +61,18 @@ ensure_session_services() {
         sleep 0.2
         /usr/bin/pw-metadata -n settings 0 clock.force-quantum 512 >/dev/null 2>&1 || true
     fi
-    if ! pgrep -x anland-wayland-bridge >/dev/null 2>&1; then
+    if ! pgrep -f "^/usr/local/bin/anland-wayland-bridge" >/dev/null 2>&1; then
         /usr/local/bin/anland-wayland-bridge --runtime-dir /run/user/1000 </dev/null >/tmp/anland-bridge.log 2>&1 &
+    fi
+    if [ -x /usr/libexec/xdg-desktop-portal ] && ! pgrep -f "^/usr/libexec/xdg-desktop-portal" >/dev/null 2>&1; then
+        /usr/libexec/xdg-desktop-portal </dev/null >/tmp/xdg-portal.log 2>&1 &
+    fi
+    if command -v wpctl >/dev/null 2>&1; then
+        local spk_id mic_id
+        spk_id=$(wpctl status 2>/dev/null | sed -n 's/.*[^0-9]\([0-9][0-9]*\)\.\s*Anland remote speaker.*/\1/p' | head -n 1)
+        mic_id=$(wpctl status 2>/dev/null | sed -n 's/.*[^0-9]\([0-9][0-9]*\)\.\s*Anland remote microphone.*/\1/p' | head -n 1)
+        [ -n "$spk_id" ] && wpctl set-mute "$spk_id" 0 >/dev/null 2>&1 || true
+        [ -n "$mic_id" ] && wpctl set-default "$mic_id" >/dev/null 2>&1 || true
     fi
 }
 
@@ -78,9 +90,9 @@ while [ "$STOP_REQUESTED" -eq 0 ]; do
     START_TS=$(date +%s)
 
     if [ -f /usr/local/lib/libanland_dmabuf_preload.so ]; then
-        ANLAND_PRELOAD_ONCE=1 LD_PRELOAD=/usr/local/lib/libanland_dmabuf_preload.so /usr/local/bin/niri >/tmp/niri.log 2>&1 &
+        WAYLAND_DISPLAY=wayland-0 ANLAND_PRELOAD_ONCE=1 LD_PRELOAD=/usr/local/lib/libanland_dmabuf_preload.so /usr/local/bin/niri >/tmp/niri.log 2>&1 &
     else
-        /usr/local/bin/niri >/tmp/niri.log 2>&1 &
+        WAYLAND_DISPLAY=wayland-0 /usr/local/bin/niri >/tmp/niri.log 2>&1 &
     fi
     NIRI_PID=$!
     tune_perf_pid "$NIRI_PID"

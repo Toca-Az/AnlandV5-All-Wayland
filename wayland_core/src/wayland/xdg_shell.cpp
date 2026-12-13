@@ -67,14 +67,14 @@ struct XdgShellManager::Impl {
     std::atomic<bool> vsync_post_requested{false};
     std::atomic<bool> vsync_fired{false};
     std::atomic<uint32_t> vsync_ts_msec{0};
-    bool vsync_armed{false};
+    std::atomic<bool> vsync_armed{false};
 
     static void on_choreographer_vsync(int64_t frame_time_nanos, void* data) noexcept {
         auto* impl = static_cast<Impl*>(data);
         if (impl == nullptr) {
             return;
         }
-        impl->vsync_armed = false;
+        impl->vsync_armed.store(false, std::memory_order_release);
         const uint32_t ts = frame_time_nanos > 0
             ? static_cast<uint32_t>(static_cast<uint64_t>(frame_time_nanos) / 1000000ULL)
             : monotonic_msec();
@@ -113,8 +113,8 @@ struct XdgShellManager::Impl {
                     break;
                 }
                 if (vsync_post_requested.exchange(false, std::memory_order_acq_rel) &&
-                    !vsync_armed && ch != nullptr) {
-                    vsync_armed = true;
+                    !vsync_armed.load(std::memory_order_acquire) && ch != nullptr) {
+                    vsync_armed.store(true, std::memory_order_release);
                     AChoreographer_postFrameCallback64(ch, on_choreographer_vsync, this);
                 }
                 (void)ALooper_pollOnce(-1, nullptr, nullptr, nullptr);
@@ -143,7 +143,7 @@ struct XdgShellManager::Impl {
         if (looper != nullptr) {
             ALooper_release(looper);
         }
-        vsync_armed = false;
+        vsync_armed.store(false, std::memory_order_relaxed);
         vsync_post_requested.store(false, std::memory_order_relaxed);
         vsync_fired.store(false, std::memory_order_relaxed);
     }
@@ -344,6 +344,9 @@ struct XdgShellManager::Impl {
         wl_list_init(&impl->pending_callbacks);
 
         if (!impl->has_pending_buffer || impl->pending_buffer == nullptr) {
+            if (wl_list_empty(&impl->active_callbacks) == 0 && impl->core != nullptr) {
+                impl->core->xdg_mgr.notify_frame_presented(0);
+            }
             return;
         }
 
