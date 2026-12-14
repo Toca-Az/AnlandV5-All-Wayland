@@ -52,7 +52,12 @@ ensure_session_services() {
     if [ ! -S /tmp/dbus-anland ]; then
         /usr/bin/dbus-daemon --session --fork --address=unix:path=/tmp/dbus-anland || true
     fi
-    mkdir -p -m 0700 /tmp/pw-runtime
+    mkdir -p -m 0700 /tmp/pw-runtime /tmp/runtime-root
+    ln -sfn /run/user/1000/wayland-1 /tmp/runtime-root/wayland-1
+    ln -sfn /run/user/1000/pulse /tmp/runtime-root/pulse
+    ln -sfn /tmp/pw-runtime/pipewire-0 /tmp/runtime-root/pipewire-0
+    ln -sfn /tmp/pw-runtime/pipewire-0-manager /tmp/runtime-root/pipewire-0-manager
+    ln -sfn /run/user/1000/anland-clipboard.sock /tmp/runtime-root/anland-clipboard.sock
     if ! pgrep -x pipewire >/dev/null 2>&1; then
         /usr/bin/pipewire </dev/null >/tmp/pipewire.log 2>&1 &
         sleep 0.2
@@ -63,6 +68,9 @@ ensure_session_services() {
     fi
     if ! pgrep -f "^/usr/local/bin/anland-wayland-bridge" >/dev/null 2>&1; then
         /usr/local/bin/anland-wayland-bridge --runtime-dir /run/user/1000 </dev/null >/tmp/anland-bridge.log 2>&1 &
+    fi
+    if [ -x /usr/local/bin/anland-input-udev-sync ] && ! pgrep -f "^/usr/local/bin/anland-input-udev-sync" >/dev/null 2>&1; then
+        /usr/local/bin/anland-input-udev-sync </dev/null >/tmp/anland-udev-sync.log 2>&1 &
     fi
     if [ -x /usr/libexec/xdg-desktop-portal ] && ! pgrep -f "^/usr/libexec/xdg-desktop-portal" >/dev/null 2>&1; then
         /usr/libexec/xdg-desktop-portal </dev/null >/tmp/xdg-portal.log 2>&1 &
