@@ -51,11 +51,7 @@ public class MainActivity extends Activity
 
     private SurfaceView surfaceView;
     private boolean surfaceReady = false;
-    // Snapshotted for this window: changing the setting must never switch only
-    // the Android end while its paired KDE compositor is still running.
-    private boolean hdrEnabled;
     private boolean displayFailed;
-    static final String KEY_EXPERIMENTAL_HDR = "experimental_hdr";
     // System-clipboard bridge; also the target for the native clipboard callbacks.
     private Clipboard clipboard;
     private static final String PREFS_NAME = "anland_settings";
@@ -116,7 +112,6 @@ public class MainActivity extends Activity
                     if (systemIme != null) {
                         systemIme.setNative(mNative);
                     }
-                    applyHdrBrightness(getSharedPreferences(PREFS_NAME, MODE_PRIVATE));
                     if (surfaceReady && surfaceView != null) {
                         if (viewWidth > 0 && viewHeight > 0) {
                             mNative.setScreenSize(viewWidth, viewHeight);
@@ -130,23 +125,6 @@ public class MainActivity extends Activity
                     mSessionService = null;
                 }
             };
-    // Keep the listener strongly referenced for this window's entire lifetime.
-    // Paused HDR windows must also receive changes made from Settings.
-    private final SharedPreferences.OnSharedPreferenceChangeListener hdrBrightnessListener =
-            (prefs, key) -> {
-                if (HdrBrightness.KEY_SDR_WHITE_NITS.equals(key)
-                        || HdrContentGain.KEY_PERCENT.equals(key))
-                    applyHdrBrightness(prefs);
-            };
-
-    private void applyHdrBrightness(SharedPreferences prefs) {
-        if (hdrEnabled && mNative != null) {
-            mNative.setHdrSdrWhiteNits(HdrBrightness.clamp(prefs.getInt(
-                    HdrBrightness.KEY_SDR_WHITE_NITS, HdrBrightness.DEFAULT_NITS)));
-            mNative.setHdrContentGainPercent(HdrContentGain.clamp(prefs.getInt(
-                    HdrContentGain.KEY_PERCENT, HdrContentGain.DEFAULT_PERCENT)));
-        }
-    }
     private final TabletInput tabletInput = new TabletInput(frame -> {
         if (mNative != null) {
             mNative.sendTabletSample(frame.toolId, frame.toolType, frame.capabilities,
@@ -353,8 +331,6 @@ public class MainActivity extends Activity
                 if (d != null && d.getDisplayId() == displayId) {
                     pushRefreshRate();
                     updateDisplayRotation();
-                    if (hdrEnabled && !supportsHdr10())
-                        onDisplayError(1);
                 }
             }
         };
@@ -439,27 +415,7 @@ public class MainActivity extends Activity
             mNative.setRefreshRate(d.getRefreshRate());
     }
 
-    @SuppressWarnings("deprecation")
-    private boolean supportsHdr10() {
-        Display display = getDisplay();
-        if (display == null)
-            return false;
-        int[] types;
-        if (Build.VERSION.SDK_INT >= 34) {
-            types = display.getMode().getSupportedHdrTypes();
-        } else {
-            Display.HdrCapabilities caps = display.getHdrCapabilities();
-            types = caps == null ? new int[0] : caps.getSupportedHdrTypes();
-        }
-        for (int type : types) {
-            if (type == Display.HdrCapabilities.HDR_TYPE_HDR10)
-                return true;
-        }
-        return false;
-    }
-
-    // Called by the native render thread. A failed HDR request is terminal for
-    // this window; falling back independently would mislabel KDE's PQ pixels.
+    // Called by the native render thread on fatal display/surface error.
     public void onDisplayError(int error) {
         lifecycleHandler.post(() -> {
             if (displayFailed || isFinishing() || isDestroyed())
@@ -494,8 +450,7 @@ public class MainActivity extends Activity
         String topAppStops = prefs.getString(KEY_TOPAPP_STOPS, "").trim();
         String topAppPath = getApplicationInfo().nativeLibraryDir + "/libsettopapp.so";
         mNative.configure(sock, useRoot, helperPath, bridgePath, topApp, topAppPath,
-                topAppMode, topAppStops, hdrEnabled, supportsHdr10());
-        applyHdrBrightness(prefs);
+                topAppMode, topAppStops, false, false);
         int customW = prefs.getInt("custom_width", 0);
         int customH = prefs.getInt("custom_height", 0);
         customScreenWidth = prefs.getInt("custom_width", 0);
@@ -528,10 +483,6 @@ public class MainActivity extends Activity
     private void startNative(android.view.Surface surface) {
         if (displayFailed)
             return;
-        if (hdrEnabled && !supportsHdr10()) {
-            onDisplayError(1);
-            return;
-        }
         // wayland_core creates/listens on the Wayland socket itself, so do not
         // redirect to SettingsActivity when the socket file does not exist yet.
         if (false && !isSocketFile(resolveSocketPath())) {
@@ -826,13 +777,7 @@ public class MainActivity extends Activity
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        hdrEnabled = savedInstanceState != null
-                ? savedInstanceState.getBoolean(KEY_EXPERIMENTAL_HDR, false)
-                : getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                        .getBoolean(KEY_EXPERIMENTAL_HDR, false);
-
         setupMediaAudio();
-        applyOrientation();
 
         // Apply the launch parameters: socket path (overrides the saved pref) and
         // window name (task title). Read them before anything else so the dedup
@@ -882,8 +827,6 @@ public class MainActivity extends Activity
         Intent sessionIntent = new Intent(this, DisplaySessionService.class);
         startForegroundService(sessionIntent);
         mSessionBound = bindService(sessionIntent, mSessionConnection, BIND_AUTO_CREATE);
-        SharedPreferences hdrPrefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        hdrPrefs.registerOnSharedPreferenceChangeListener(hdrBrightnessListener);
         setTaskDescription(new ActivityManager.TaskDescription(mWindowName));
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -1105,6 +1048,10 @@ public class MainActivity extends Activity
             Log.d("VirtualKeyboard", "root layout changed: " + newW + "x" + newH
                     + " (was " + oldW + "x" + oldH + ")");
             if (newW != oldW || newH != oldH) {
+                relayout();
+                if (surfaceReady && mNative != null && surfaceView != null) {
+                    v.post(this::syncScreenSizeToSurface);
+                }
                 if (virtualKeyboardView != null
                         && virtualKeyboardView.getVisibility() == View.VISIBLE) {
                     positionVirtualKeyboard();
@@ -2096,8 +2043,6 @@ public class MainActivity extends Activity
             tabletDeviceListenerRegistered = true;
         }
 
-        applyOrientation();
-
         requestMediaAudioFocus();
 
         // Show settings notification while in foreground, unless disabled in Settings.
@@ -2131,6 +2076,22 @@ public class MainActivity extends Activity
             if (virtualKeyboardView.getVisibility() == View.VISIBLE)
                 virtualKeyboardView.post(this::positionVirtualKeyboard);
         }
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        autoStretch = prefs.getBoolean(KEY_AUTO_STRETCH, true);
+        int newCustomW = prefs.getInt("custom_width", 0);
+        int newCustomH = prefs.getInt("custom_height", 0);
+        int newScale120 = prefs.getInt(SettingsActivity.KEY_DISPLAY_SCALE_120, 120);
+        if (mNative != null) {
+            if (newCustomW != customScreenWidth || newCustomH != customScreenHeight) {
+                customScreenWidth = newCustomW;
+                customScreenHeight = newCustomH;
+                mNative.setCustomResolution(customScreenWidth, customScreenHeight);
+            }
+            if (newScale120 != displayScale120) {
+                displayScale120 = newScale120;
+                mNative.setDisplayScale(displayScale120);
+            }
+        }
         relayout();
 
         setupFullscreen();
@@ -2138,8 +2099,6 @@ public class MainActivity extends Activity
         if (dm != null)
             dm.registerDisplayListener(displayListener, null);
         updateDisplayRotation();
-        if (hdrEnabled && !supportsHdr10())
-            onDisplayError(1);
         // Bring the camera service up (or confirm it disabled) BEFORE nativeStart, so
         // the render thread's do_connect() sees a settled camera_service_is_ready()
         // and registers SERVICE_TYPE_CAMERA on the very first connect rather than a
@@ -2164,7 +2123,6 @@ public class MainActivity extends Activity
         }
 
         // ===== 重新读取触摸板设置 =====
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         isTouchpadMode = prefs.getBoolean(KEY_TOUCHPAD_MODE, false);
         applyTouchpadPrefs(prefs);
         pointerCaptureEnabled = prefs.getBoolean(KEY_POINTER_CAPTURE, false);
@@ -2173,22 +2131,6 @@ public class MainActivity extends Activity
         pointerCaptureSuppressed = false;
         if (mRoot != null)
             mRoot.post(this::syncPointerCapture);
-        autoStretch = prefs.getBoolean(KEY_AUTO_STRETCH, true);
-        int newCustomW = prefs.getInt("custom_width", 0);
-        int newCustomH = prefs.getInt("custom_height", 0);
-        int newScale120 = prefs.getInt(SettingsActivity.KEY_DISPLAY_SCALE_120, 120);
-        if (mNative != null) {
-            if (newCustomW != customScreenWidth || newCustomH != customScreenHeight) {
-                customScreenWidth = newCustomW;
-                customScreenHeight = newCustomH;
-                mNative.setCustomResolution(customScreenWidth, customScreenHeight);
-            }
-            if (newScale120 != displayScale120) {
-                displayScale120 = newScale120;
-                mNative.setDisplayScale(displayScale120);
-            }
-        }
-        relayout();
 
         // Warm the occupancy cache off the critical path, so the immersive
         // toggle never has to wait on an su round trip to know what Gold holds.
@@ -2203,7 +2145,6 @@ public class MainActivity extends Activity
 
     @Override
     protected void onSaveInstanceState(Bundle outState) {
-        outState.putBoolean(KEY_EXPERIMENTAL_HDR, hdrEnabled);
         super.onSaveInstanceState(outState);
     }
 
@@ -2277,8 +2218,6 @@ public class MainActivity extends Activity
     @Override
     protected void onDestroy() {
         Log.i(TAG, "onDestroy: releasing native and immersive input");
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                .unregisterOnSharedPreferenceChangeListener(hdrBrightnessListener);
         cancelPendingReconnect();
         lifecycleHandler.removeCallbacks(delayedFocusStop);
         lifecycleHandler.removeCallbacks(delayedSurfaceStop);
@@ -2460,8 +2399,7 @@ public class MainActivity extends Activity
     public void onConfigurationChanged(android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         updateDisplayRotation();
-        if (hdrEnabled && !supportsHdr10())
-            onDisplayError(1);
+        setupFullscreen();
         if (mRoot != null) {
             mRoot.post(() -> {
                 WindowInsets insets = mRoot.getRootWindowInsets();
@@ -2480,6 +2418,27 @@ public class MainActivity extends Activity
                 }
             });
             mRoot.postDelayed(this::syncScreenSizeToSurface, 400L);
+        } else {
+            relayout();
+        }
+    }
+
+    @Override
+    public void onMultiWindowModeChanged(boolean isInMultiWindowMode,
+                                         android.content.res.Configuration newConfig) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig);
+        if (!isInMultiWindowMode) {
+            setupFullscreen();
+        }
+        if (mRoot != null) {
+            mRoot.post(() -> {
+                WindowInsets insets = mRoot.getRootWindowInsets();
+                if (insets != null)
+                    applyImeInset(insets);
+                else
+                    relayout();
+            });
+            mRoot.postDelayed(this::syncScreenSizeToSurface, 200L);
         } else {
             relayout();
         }
@@ -2540,69 +2499,96 @@ public class MainActivity extends Activity
     // Floating mode: the soft keyboard overlays the display, so the surface
     // keeps its full size (target 0). Default mode: shrink it above the IME.
     private void relayout() {
+        if (surfaceView == null) return;
         int target = mKeyboardFloating ? 0 : mImeBottom;
 
         FrameLayout.LayoutParams lp =
             (FrameLayout.LayoutParams) surfaceView.getLayoutParams();
-        
+
         if (autoStretch) {
+            boolean changed = lp.width != FrameLayout.LayoutParams.MATCH_PARENT
+                    || lp.height != FrameLayout.LayoutParams.MATCH_PARENT
+                    || lp.gravity != Gravity.NO_GRAVITY
+                    || lp.leftMargin != 0
+                    || lp.topMargin != 0
+                    || lp.bottomMargin != target;
             lp.width = FrameLayout.LayoutParams.MATCH_PARENT;
             lp.height = FrameLayout.LayoutParams.MATCH_PARENT;
             lp.gravity = Gravity.NO_GRAVITY;
             lp.leftMargin = 0;
             lp.topMargin = 0;
-            if (lp.bottomMargin != target) {
-                lp.bottomMargin = target;
+            lp.bottomMargin = target;
+            surfaceOffsetX = 0f;
+            surfaceOffsetY = 0f;
+            surfaceScale = 1f;
+            if (changed) {
                 surfaceView.setLayoutParams(lp);
             }
         } else {
-            lp.bottomMargin = target;
-            adjustSurfaceViewLayout(lp);
+            adjustSurfaceViewLayout(lp, target);
         }
-        
     }
-    
-    private void adjustSurfaceViewLayout(FrameLayout.LayoutParams lp) {
+
+    private void adjustSurfaceViewLayout(FrameLayout.LayoutParams lp, int bottomMargin) {
         if (customScreenWidth <= 0 || customScreenHeight <= 0 || mRoot == null) {
+            boolean changed = lp.width != FrameLayout.LayoutParams.MATCH_PARENT
+                    || lp.height != FrameLayout.LayoutParams.MATCH_PARENT
+                    || lp.gravity != Gravity.NO_GRAVITY
+                    || lp.leftMargin != 0
+                    || lp.topMargin != 0
+                    || lp.bottomMargin != bottomMargin;
             lp.width = FrameLayout.LayoutParams.MATCH_PARENT;
             lp.height = FrameLayout.LayoutParams.MATCH_PARENT;
             lp.gravity = Gravity.NO_GRAVITY;
             lp.leftMargin = 0;
             lp.topMargin = 0;
-            surfaceView.setLayoutParams(lp);
+            lp.bottomMargin = bottomMargin;
+            if (changed) {
+                surfaceView.setLayoutParams(lp);
+            }
             surfaceOffsetX = 0f;
             surfaceOffsetY = 0f;
             surfaceScale = 1f;
             return;
         }
-        
+
         int parentW = mRoot.getWidth();
         int parentH = mRoot.getHeight();
         if (parentW <= 0 || parentH <= 0) {
             return;
         }
-        
+        int availH = Math.max(1, parentH - bottomMargin);
+
         float customRatio = (float) customScreenWidth / customScreenHeight;
-        float screenRatio = (float) parentW / parentH;
-        
+        float screenRatio = (float) parentW / availH;
+
         int surfaceW, surfaceH;
         if (customRatio > screenRatio) {
             surfaceW = parentW;
-            surfaceH = (int) (parentW / customRatio);
+            surfaceH = Math.max(1, (int) (parentW / customRatio));
         } else {
-            surfaceH = parentH;
-            surfaceW = (int) (parentH * customRatio);
+            surfaceH = availH;
+            surfaceW = Math.max(1, (int) (availH * customRatio));
         }
-        
+
+        boolean changed = lp.width != surfaceW
+                || lp.height != surfaceH
+                || lp.gravity != Gravity.CENTER
+                || lp.leftMargin != 0
+                || lp.topMargin != 0
+                || lp.bottomMargin != bottomMargin;
         lp.width = surfaceW;
         lp.height = surfaceH;
         lp.gravity = Gravity.CENTER;
         lp.leftMargin = 0;
         lp.topMargin = 0;
-        surfaceView.setLayoutParams(lp);
-        
+        lp.bottomMargin = bottomMargin;
+        if (changed) {
+            surfaceView.setLayoutParams(lp);
+        }
+
         surfaceOffsetX = (parentW - surfaceW) / 2f;
-        surfaceOffsetY = (parentH - surfaceH) / 2f;
+        surfaceOffsetY = (availH - surfaceH) / 2f;
         surfaceScale = (float) surfaceW / customScreenWidth;
     }
 
@@ -2642,23 +2628,6 @@ public class MainActivity extends Activity
         // the release to continue through the normal dispatch path can send a
         // stray key-up to Linux and leave its key state stuck.
         return true;
-    }
-
-    // Apply the screen-orientation preference (default / landscape / portrait).
-    private void applyOrientation() {
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        String mode = prefs.getString("screen_orientation", "default");
-        switch (mode) {
-            case "landscape":
-                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
-                break;
-            case "portrait":
-                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
-                break;
-            default:
-                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
-                break;
-        }
     }
 
     // ---- SystemIME.Host ----

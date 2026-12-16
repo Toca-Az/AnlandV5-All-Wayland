@@ -380,7 +380,9 @@ void process_commands(wc_core* core) noexcept {
                 }
                 core->renderer.notify_output_resize(
                     cmd.width, cmd.height, cmd.refresh_mhz);
-                core->xdg_mgr.request_resize(cmd.width, cmd.height);
+                core->xdg_mgr.request_resize(
+                    wc_core::logical_dim(cmd.width, core->output_scale_120),
+                    wc_core::logical_dim(cmd.height, core->output_scale_120));
                 break;
             }
             case wc::CoreCommandType::kSetOutputViewport: {
@@ -393,6 +395,9 @@ void process_commands(wc_core* core) noexcept {
                 for (wl_resource* res : core->output_resources) {
                     send_output_state(core, res);
                 }
+                core->xdg_mgr.request_resize(
+                    wc_core::logical_dim(core->output_width, core->output_scale_120),
+                    wc_core::logical_dim(core->output_height, core->output_scale_120));
                 break;
             }
             case wc::CoreCommandType::kAdoptClientFd: {
@@ -783,9 +788,11 @@ WC_EXPORT wc_core_t* wc_create(const wc_config_t* cfg) {
         wc_destroy(core);
         return nullptr;
     }
-    if (!core->xdg_mgr.init(core->display, core->output_global,
-                            &core->dmabuf_mgr, &core->sync_mgr, core,
-                            core->output_width, core->output_height)) {
+    if (!core->xdg_mgr.init(
+            core->display, core->output_global,
+            &core->dmabuf_mgr, &core->sync_mgr, core,
+            wc_core::logical_dim(core->output_width, core->output_scale_120),
+            wc_core::logical_dim(core->output_height, core->output_scale_120))) {
         wc_destroy(core);
         return nullptr;
     }

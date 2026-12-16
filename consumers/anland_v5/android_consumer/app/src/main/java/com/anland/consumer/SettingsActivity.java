@@ -84,8 +84,6 @@ public class SettingsActivity extends Activity {
     private static final String KEY_USE_HUD_OVERLAY = "use_hud_overlay";
     private static final String KEY_HUD_LAYOUT_PROFILE = "hud_layout_profile_v2";
     private static final String KEY_NOTIFICATION_ENABLED = "settings_notification";
-    private static final String KEY_ORIENTATION = "screen_orientation";
-    private static final String[] ORIENTATION_VALUES = {"default", "landscape", "portrait"};
     private static final String LEGACY_DAEMON_SOCKET = "/data/local/tmp/display_daemon.sock";
     private static final int UNBOUND = -1;
 
@@ -359,8 +357,6 @@ public class SettingsActivity extends Activity {
         currentPage = Page.DISPLAY;
         LinearLayout root = newPage(R.string.cat_display_title);
         addResolutionSection(root);
-        buildOrientationSection(root);
-        addHdrSection(root);
         setContent(root);
     }
 
@@ -1072,45 +1068,6 @@ public class SettingsActivity extends Activity {
         }
     }
 
-    private void buildOrientationSection(LinearLayout root) {
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-
-        TextView header = new TextView(this);
-        header.setText(R.string.section_orientation);
-        header.setTextSize(16);
-        header.setTypeface(null, Typeface.BOLD);
-        header.setPadding(0, 0, 0, dp(8));
-        root.addView(header);
-
-        TextView label = new TextView(this);
-        label.setText(R.string.orientation_label);
-        label.setTextSize(14);
-        label.setPadding(0, dp(8), 0, dp(4));
-        root.addView(label);
-
-        Spinner spinner = new Spinner(this);
-        spinner.setAdapter(new ArrayAdapter<>(this,
-            android.R.layout.simple_spinner_dropdown_item,
-            getResources().getStringArray(R.array.orientation_options)));
-
-        String cur = prefs.getString(KEY_ORIENTATION, "default");
-        int idx = 0;
-        for (int i = 0; i < ORIENTATION_VALUES.length; i++) {
-            if (ORIENTATION_VALUES[i].equals(cur)) { idx = i; break; }
-        }
-        spinner.setSelection(idx);
-        spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) {
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                    .putString(KEY_ORIENTATION, ORIENTATION_VALUES[pos]).apply();
-            }
-            @Override
-            public void onNothingSelected(AdapterView<?> parent) {}
-        });
-        root.addView(spinner);
-    }
-
     private void showLanguagePickerDialog() {
         String[] langOptions = getResources().getStringArray(R.array.language_options);
         int curIdx = LocaleHelper.indexOf(LocaleHelper.getSavedLanguage(this));
@@ -1530,26 +1487,6 @@ public class SettingsActivity extends Activity {
             hint.setPadding(0, dp(2), 0, dp(12));
             root.addView(hint);
         }
-    }
-
-    private void addHdrSection(LinearLayout root) {
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        addSectionHeader(root, R.string.section_hdr, dp(20));
-
-        Switch hdrSwitch = new Switch(this);
-        hdrSwitch.setText(R.string.hdr_switch);
-        hdrSwitch.setTextSize(14);
-        hdrSwitch.setChecked(prefs.getBoolean(MainActivity.KEY_EXPERIMENTAL_HDR, false));
-        hdrSwitch.setOnCheckedChangeListener((view, checked) ->
-                prefs.edit().putBoolean(MainActivity.KEY_EXPERIMENTAL_HDR, checked).apply());
-        root.addView(hdrSwitch);
-
-        TextView hint = new TextView(this);
-        hint.setText(R.string.hdr_hint);
-        hint.setTextSize(12);
-        hint.setTextColor(Color.GRAY);
-        hint.setPadding(0, dp(4), 0, dp(12));
-        root.addView(hint);
     }
 
     private void addAudioCameraSection(LinearLayout root) {

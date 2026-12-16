@@ -154,8 +154,9 @@ struct TabletManager::Impl {
             in_proximity = true;
         }
 
-        const wl_fixed_t fx = wl_fixed_from_double(static_cast<double>(ev.u.tablet.x));
-        const wl_fixed_t fy = wl_fixed_from_double(static_cast<double>(ev.u.tablet.y));
+        const double inv = core != nullptr ? core->inv_scale() : 1.0;
+        const wl_fixed_t fx = wl_fixed_from_double(static_cast<double>(ev.u.tablet.x) * inv);
+        const wl_fixed_t fy = wl_fixed_from_double(static_cast<double>(ev.u.tablet.y) * inv);
         const uint32_t pressure = clamp_norm_u16(ev.u.tablet.pressure);
         const uint32_t distance = clamp_norm_u16(ev.u.tablet.distance);
         const wl_fixed_t tx = wl_fixed_from_double(static_cast<double>(ev.u.tablet.tilt_x));

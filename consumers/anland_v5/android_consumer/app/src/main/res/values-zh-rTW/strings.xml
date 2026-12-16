@@ -21,7 +21,7 @@
     <!-- Settings home: category rows and back navigation -->
     <string name="nav_back">‹ 返回</string>
     <string name="cat_display_title">顯示與畫面</string>
-    <string name="cat_display_subtitle">解析度、DPI 縮放、螢幕方向與 10bit HDR</string>
+    <string name="cat_display_subtitle">解析度、自動延展與 DPI 縮放</string>
     <string name="cat_audio_camera_title">音訊與相機</string>
     <string name="cat_audio_camera_subtitle">麥克風、相機、音訊保活與延遲預設</string>
     <string name="cat_keyboard_title">鍵盤與 HUD</string>

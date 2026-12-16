@@ -433,6 +433,19 @@ struct wc_core {
     uint32_t output_refresh_mhz{0};
     uint32_t output_scale_120{120U};
 
+    [[nodiscard]] static uint32_t logical_dim(uint32_t phys, uint32_t scale_120) noexcept {
+        const uint32_t s = scale_120 > 0U ? scale_120 : 120U;
+        const uint32_t val = (phys * 120U + (s / 2U)) / s;
+        return val > 0U ? val : 1U;
+    }
+
+    [[nodiscard]] double inv_scale() const noexcept {
+        if (output_scale_120 == 0U || output_scale_120 == 120U) {
+            return 1.0;
+        }
+        return 120.0 / static_cast<double>(output_scale_120);
+    }
+
     std::string socket_path{};
     std::string alloc_socket_path{};
     wc::UniqueFd alloc_listen_fd{};

@@ -382,10 +382,12 @@ struct SeatManager::Impl {
 
     void clamp_pointer() noexcept {
         const double max_w = core != nullptr && core->output_width > 0U
-                                 ? static_cast<double>(core->output_width)
+                                 ? static_cast<double>(wc_core::logical_dim(
+                                       core->output_width, core->output_scale_120))
                                  : 1920.0;
         const double max_h = core != nullptr && core->output_height > 0U
-                                 ? static_cast<double>(core->output_height)
+                                 ? static_cast<double>(wc_core::logical_dim(
+                                       core->output_height, core->output_scale_120))
                                  : 1080.0;
         if (pointer_x < 0.0) {
             pointer_x = 0.0;
@@ -486,8 +488,9 @@ struct SeatManager::Impl {
     void handle_pointer_motion(const wc_input_event_t& ev, bool is_abs) noexcept {
         ensure_pointer_focus();
 
-        const double dx = static_cast<double>(ev.u.motion.dx_unaccel);
-        const double dy = static_cast<double>(ev.u.motion.dy_unaccel);
+        const double inv = core != nullptr ? core->inv_scale() : 1.0;
+        const double dx = static_cast<double>(ev.u.motion.dx_unaccel) * inv;
+        const double dy = static_cast<double>(ev.u.motion.dy_unaccel) * inv;
         if ((dx != 0.0 || dy != 0.0) && !rel_pointers.empty()) {
             const uint64_t utime = static_cast<uint64_t>(ev.time_msec) * 1000ULL;
             const uint32_t utime_hi = static_cast<uint32_t>(utime >> 32U);
@@ -502,8 +505,8 @@ struct SeatManager::Impl {
 
         if (locked_pointer == nullptr) {
             if (is_abs) {
-                pointer_x = static_cast<double>(ev.u.motion.x);
-                pointer_y = static_cast<double>(ev.u.motion.y);
+                pointer_x = static_cast<double>(ev.u.motion.x) * inv;
+                pointer_y = static_cast<double>(ev.u.motion.y) * inv;
             } else {
                 pointer_x += dx;
                 pointer_y += dy;
@@ -651,16 +654,18 @@ struct SeatManager::Impl {
                     active_touches.push_back(ev.u.touch.slot);
                 }
                 const uint32_t serial = next_serial();
-                const wl_fixed_t fx = wl_fixed_from_double(static_cast<double>(ev.u.touch.x));
-                const wl_fixed_t fy = wl_fixed_from_double(static_cast<double>(ev.u.touch.y));
+                const double inv = core != nullptr ? core->inv_scale() : 1.0;
+                const wl_fixed_t fx = wl_fixed_from_double(static_cast<double>(ev.u.touch.x) * inv);
+                const wl_fixed_t fy = wl_fixed_from_double(static_cast<double>(ev.u.touch.y) * inv);
                 for (wl_resource* t : touches) {
                     wl_touch_send_down(t, serial, ev.time_msec, focused_surface, ev.u.touch.slot, fx, fy);
                 }
                 break;
             }
             case WC_INPUT_TOUCH_MOTION: {
-                const wl_fixed_t fx = wl_fixed_from_double(static_cast<double>(ev.u.touch.x));
-                const wl_fixed_t fy = wl_fixed_from_double(static_cast<double>(ev.u.touch.y));
+                const double inv = core != nullptr ? core->inv_scale() : 1.0;
+                const wl_fixed_t fx = wl_fixed_from_double(static_cast<double>(ev.u.touch.x) * inv);
+                const wl_fixed_t fy = wl_fixed_from_double(static_cast<double>(ev.u.touch.y) * inv);
                 for (wl_resource* t : touches) {
                     wl_touch_send_motion(t, ev.time_msec, ev.u.touch.slot, fx, fy);
                 }
@@ -1045,8 +1050,10 @@ bool SeatManager::init(wl_display* display, wc_core* core) noexcept {
     }
     impl->display = display;
     impl->core = core;
-    impl->pointer_x = static_cast<double>(core->output_width) * 0.5;
-    impl->pointer_y = static_cast<double>(core->output_height) * 0.5;
+    impl->pointer_x = static_cast<double>(
+        wc_core::logical_dim(core->output_width, core->output_scale_120)) * 0.5;
+    impl->pointer_y = static_cast<double>(
+        wc_core::logical_dim(core->output_height, core->output_scale_120)) * 0.5;
 
     impl->seat_global = wl_global_create(
         display, &wl_seat_interface, 5, impl, Impl::bind_seat);

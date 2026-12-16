@@ -23,7 +23,7 @@
     <!-- Settings home: category rows and back navigation -->
     <string name="nav_back">‹ Back</string>
     <string name="cat_display_title">Display &amp; Picture</string>
-    <string name="cat_display_subtitle">Resolution, DPI scale, orientation &amp; 10bit HDR</string>
+    <string name="cat_display_subtitle">Resolution, auto-stretch &amp; DPI scale</string>
     <string name="cat_audio_camera_title">Audio &amp; Camera</string>
     <string name="cat_audio_camera_subtitle">Microphone, camera, audio keep-alive &amp; latency</string>
     <string name="cat_keyboard_title">Keyboard &amp; HUD</string>
