@@ -6,17 +6,36 @@
     <string name="section_virtual_keyboard">虛擬鍵盤切換鍵</string>
     <string name="section_connection">連線</string>
     <string name="section_resolution">顯示解析度</string>
+    <string name="section_language">介面語言</string>
+    <string name="language_label">應用程式介面語言</string>
+    <string name="language_hint">可固定介面語言（简体中文 / 繁體中文 / English），或跟隨系統設定。</string>
+    <string-array name="language_options">
+        <item>跟隨系統</item>
+        <item>简体中文</item>
+        <item>繁體中文</item>
+        <item>English</item>
+    </string-array>
+    <string name="toast_daemon_down">背景服務已中斷</string>
+    <string name="toast_socket_not_found">找不到 Socket</string>
     <string name="section_notification">設定通知</string>
     <!-- Settings home: category rows and back navigation -->
     <string name="nav_back">‹ 返回</string>
-    <string name="cat_keyboard_title">鍵盤與按鍵</string>
-    <string name="cat_keyboard_subtitle">按鍵綁定、無障礙、虛擬鍵盤與 HUD 控制項</string>
+    <string name="cat_display_title">顯示與畫面</string>
+    <string name="cat_display_subtitle">解析度、DPI 縮放、螢幕方向與 10bit HDR</string>
+    <string name="cat_audio_camera_title">音訊與相機</string>
+    <string name="cat_audio_camera_subtitle">麥克風、相機、音訊保活與延遲預設</string>
+    <string name="cat_keyboard_title">鍵盤與 HUD</string>
+    <string name="cat_keyboard_subtitle">虛擬鍵盤外觀、切換鍵與浮動 HUD 控制項</string>
     <string name="cat_touchpad_title">觸控板與滑鼠</string>
-    <string name="cat_touchpad_subtitle">觸控板模式、指標擷取與靈敏度</string>
+    <string name="cat_touchpad_subtitle">觸控板模式、指標擷取、手勢與靈敏度</string>
     <string name="cat_connection_subtitle">socket、root、麥克風、相機與音訊延遲</string>
     <string name="cat_resolution_subtitle">輸出解析度與預設</string>
-    <string name="cat_general_title">一般</string>
-    <string name="cat_general_subtitle">螢幕方向與設定通知</string>
+    <string name="cat_general_title">工作階段、效能與一般</string>
+    <string name="cat_general_subtitle">Wayland Socket、多視窗、排程、通知與背景保活</string>
+    <string name="section_hdr">HDR 顯示</string>
+    <string name="section_debug">偵錯與診斷</string>
+    <string name="section_session_multiwindow">工作階段與多視窗</string>
+    <string name="section_performance">效能排程</string>
     <!-- Screen orientation -->
     <string name="section_orientation">螢幕方向</string>
     <string name="orientation_label">強制螢幕方向</string>

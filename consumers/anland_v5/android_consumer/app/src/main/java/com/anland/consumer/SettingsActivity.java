@@ -46,9 +46,7 @@ import android.widget.Toast;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.List;
 import java.util.Set;
@@ -60,13 +58,13 @@ public class SettingsActivity extends Activity {
     private static final String PREFS_NAME = "anland_settings";
     private static final String KEY_BOUND_KEYCODE = "bound_keycode";
     private static final String KEY_SOCKET_PATH = "socket_path";
-    private static final String KEY_USE_ROOT = "use_root";
+    private static final String KEY_SECOND_WINDOW_NAME = "second_window_name";
+    private static final String KEY_SECOND_WINDOW_SOCKET = "second_window_socket";
     private static final String KEY_MIC_ENABLED = "mic_enabled";
     private static final String KEY_CAMERA_ENABLED = "camera_enabled";
     private static final String KEY_AUDIO_KEEPALIVE = "audio_keepalive";
     private static final String KEY_SPEAKER_LATENCY_MS = "speaker_latency_ms";
     private static final String KEY_MIC_LATENCY_MS = "mic_latency_ms";
-    private static final String KEY_ACCESSIBILITY_ENABLED = "accessibility_key_intercept";
     private static final String KEY_IMMERSIVE_ENABLED = ImmersiveMode.KEY_ENABLED;
     private static final String KEY_IMMERSIVE_KEYCODE = ImmersiveMode.KEY_KEYCODE;
     private static final String KEY_IMMERSIVE_SCANCODE = ImmersiveMode.KEY_SCANCODE;
@@ -88,7 +86,7 @@ public class SettingsActivity extends Activity {
     private static final String KEY_NOTIFICATION_ENABLED = "settings_notification";
     private static final String KEY_ORIENTATION = "screen_orientation";
     private static final String[] ORIENTATION_VALUES = {"default", "landscape", "portrait"};
-    private static final String DEFAULT_SOCKET_PATH = "/data/local/tmp/display_daemon.sock";
+    private static final String LEGACY_DAEMON_SOCKET = "/data/local/tmp/display_daemon.sock";
     private static final int UNBOUND = -1;
 
     // ===== 新增：触摸板 Key =====
@@ -113,8 +111,8 @@ public class SettingsActivity extends Activity {
     // Which secondary page is on screen. Back walks up to the parent page;
     // Back from HOME exits the activity.
     private enum Page {
-        HOME, KEYBOARD, TOUCHPAD, CONNECTION, RESOLUTION, GENERAL,
-        IMMERSIVE, IMMERSIVE_INPUTS
+        HOME, DISPLAY, AUDIO_CAMERA, KEYBOARD, TOUCHPAD,
+        IMMERSIVE, IMMERSIVE_INPUTS, GENERAL
     }
     private Page currentPage = Page.HOME;
 
@@ -142,7 +140,6 @@ public class SettingsActivity extends Activity {
      * disabled — until the user left the page and came back.
      */
     private List<InputGrab.DiscoveredDevice> immersiveDevices;
-    private GoldInputStatusClient.Result immersiveGold;
 
     // The key-binding row currently counting down, if any: it gets the next key
     // press. The rows themselves live in the page's view hierarchy.
@@ -154,6 +151,11 @@ public class SettingsActivity extends Activity {
     private static final int REQ_EXPORT_HUD_LAYOUT = 2002;
     private static final int REQ_IMPORT_HUD_LAYOUT = 2003;
     private String pendingHudExport;
+
+    @Override
+    protected void attachBaseContext(Context newBase) {
+        super.attachBaseContext(LocaleHelper.wrap(newBase));
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -205,22 +207,45 @@ public class SettingsActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
 
+        LinearLayout headerRow = new LinearLayout(this);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        headerRow.setPadding(0, 0, 0, dp(24));
+
         TextView title = new TextView(this);
         title.setText(R.string.settings_title);
         title.setTextSize(24);
         title.setTypeface(null, Typeface.BOLD);
         title.setGravity(Gravity.START);
-        title.setPadding(0, 0, 0, dp(24));
-        root.addView(title);
+        title.setLayoutParams(new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        headerRow.addView(title);
 
+        String[] langOptions = getResources().getStringArray(R.array.language_options);
+        int curLangIdx = LocaleHelper.indexOf(LocaleHelper.getSavedLanguage(this));
+        TextView langBtn = new TextView(this);
+        langBtn.setText(langOptions[curLangIdx] + " ▾");
+        langBtn.setTextSize(13);
+        langBtn.setTextColor(0xFF1565C0);
+        langBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+        langBtn.setClickable(true);
+        TypedValue langTv = new TypedValue();
+        if (getTheme().resolveAttribute(android.R.attr.selectableItemBackground, langTv, true)) {
+            langBtn.setBackgroundResource(langTv.resourceId);
+        }
+        langBtn.setOnClickListener(v -> showLanguagePickerDialog());
+        headerRow.addView(langBtn);
+
+        root.addView(headerRow);
+
+        addCategoryRow(root, R.string.cat_display_title,
+            R.string.cat_display_subtitle, this::showDisplayPage);
+        addCategoryRow(root, R.string.cat_audio_camera_title,
+            R.string.cat_audio_camera_subtitle, this::showAudioCameraPage);
         addCategoryRow(root, R.string.cat_keyboard_title,
             R.string.cat_keyboard_subtitle, this::showKeyboardPage);
         addCategoryRow(root, R.string.cat_touchpad_title,
             R.string.cat_touchpad_subtitle, this::showTouchpadPage);
-        addCategoryRow(root, R.string.section_connection,
-            R.string.cat_connection_subtitle, this::showConnectionPage);
-        addCategoryRow(root, R.string.section_resolution,
-            R.string.cat_resolution_subtitle, this::showResolutionPage);
         addCategoryRow(root, R.string.cat_immersive_title,
             R.string.cat_immersive_subtitle, this::showImmersivePage);
         addCategoryRow(root, R.string.cat_general_title,
@@ -318,10 +343,10 @@ public class SettingsActivity extends Activity {
     /** Dispatches to a page by enum, for nested Back navigation. */
     private void showPage(Page page) {
         switch (page) {
+            case DISPLAY: showDisplayPage(); break;
+            case AUDIO_CAMERA: showAudioCameraPage(); break;
             case KEYBOARD: showKeyboardPage(); break;
             case TOUCHPAD: showTouchpadPage(); break;
-            case CONNECTION: showConnectionPage(); break;
-            case RESOLUTION: showResolutionPage(); break;
             case GENERAL: showGeneralPage(); break;
             case IMMERSIVE: showImmersivePage(); break;
             case IMMERSIVE_INPUTS: showImmersiveInputsPage(); break;
@@ -330,11 +355,26 @@ public class SettingsActivity extends Activity {
         }
     }
 
+    private void showDisplayPage() {
+        currentPage = Page.DISPLAY;
+        LinearLayout root = newPage(R.string.cat_display_title);
+        addResolutionSection(root);
+        buildOrientationSection(root);
+        addHdrSection(root);
+        setContent(root);
+    }
+
+    private void showAudioCameraPage() {
+        currentPage = Page.AUDIO_CAMERA;
+        LinearLayout root = newPage(R.string.cat_audio_camera_title);
+        addAudioCameraSection(root);
+        setContent(root);
+    }
+
     private void showKeyboardPage() {
         currentPage = Page.KEYBOARD;
         LinearLayout root = newPage(R.string.cat_keyboard_title);
         buildVirtualKeyboardSection(root);
-        buildAccessibilitySection(root);
         setContent(root);
     }
 
@@ -345,25 +385,11 @@ public class SettingsActivity extends Activity {
         setContent(root);
     }
 
-    private void showConnectionPage() {
-        currentPage = Page.CONNECTION;
-        LinearLayout root = newPage(R.string.section_connection);
-        addConnectionSection(root);
-        setContent(root);
-    }
-
-    private void showResolutionPage() {
-        currentPage = Page.RESOLUTION;
-        LinearLayout root = newPage(R.string.section_resolution);
-        addResolutionSection(root);
-        addHdrSection(root);
-        setContent(root);
-    }
-
     private void showGeneralPage() {
         currentPage = Page.GENERAL;
         LinearLayout root = newPage(R.string.cat_general_title);
-        buildOrientationSection(root);
+        addSessionPerformanceSection(root);
+        buildLanguageSection(root);
         buildNotificationSection(root);
         buildKeepaliveSection(root);
         setContent(root);
@@ -388,54 +414,34 @@ public class SettingsActivity extends Activity {
         // answers it was going to fill in belong to it too.
         final int token = ++immersivePageToken;
         immersiveDevices = null;
-        immersiveGold = null;
 
         LinearLayout root = newPage(R.string.immersive_inputs_title);
         addSectionHeader(root, R.string.section_immersive_inputs_source, dp(8));
 
         ImmersiveInputSource source = ImmersiveInputSource.read(
             getSharedPreferences(PREFS_NAME, MODE_PRIVATE));
+        if (source.listensToGoldKeyboard()) {
+            source = ImmersiveInputSource.DIRECT_EVENT_NODES;
+        }
 
-        // Three ways to get input, in the order the string-array lists them.
-        final ImmersiveInputSource[] sources = ImmersiveInputSource.ORDER;
-        int selectedIndex = source.menuIndex();
+        final ImmersiveInputSource[] sources = {
+            ImmersiveInputSource.KEYBOARD_ONLY,
+            ImmersiveInputSource.DIRECT_EVENT_NODES,
+        };
+        int selectedIndex = (source == ImmersiveInputSource.KEYBOARD_ONLY) ? 0 : 1;
+
+        String[] allSourceLabels = getResources().getStringArray(R.array.immersive_source_options);
+        String[] sourceLabels = new String[sources.length];
+        for (int i = 0; i < sources.length; i++) {
+            int idx = sources[i].menuIndex();
+            sourceLabels[i] = (idx >= 0 && idx < allSourceLabels.length)
+                    ? allSourceLabels[idx]
+                    : sources[i].name();
+        }
 
         Spinner sourcePicker = new Spinner(this);
-        // Which sources need the Gold module, resolved once: it is a device
-        // lookup, not a preference read.
-        final boolean goldAvailable = GoldKeyboard.goldKeyboardPresent(this);
-        final boolean[] sourceUsable = new boolean[sources.length];
-        for (int index = 0; index < sources.length; index++)
-            sourceUsable[index] = sources[index].isAvailable(this);
-        // The unavailable ones stay on the list, greyed and unselectable. An
-        // option that vanished would leave the user wondering where it went;
-        // an option that can be picked but does nothing is worse than both.
-        ArrayAdapter<String> adapter = new ArrayAdapter<String>(this,
-            android.R.layout.simple_spinner_item,
-            getResources().getStringArray(R.array.immersive_source_options)) {
-            @Override
-            public boolean isEnabled(int position) {
-                return position >= 0 && position < sourceUsable.length && sourceUsable[position];
-            }
-
-            @Override
-            public View getView(int position, View convertView, ViewGroup parent) {
-                return greyWhenUnusable(super.getView(position, convertView, parent), position);
-            }
-
-            @Override
-            public View getDropDownView(int position, View convertView, ViewGroup parent) {
-                return greyWhenUnusable(
-                        super.getDropDownView(position, convertView, parent), position);
-            }
-
-            private View greyWhenUnusable(View row, int position) {
-                if (row instanceof TextView)
-                    ((TextView) row).setTextColor(isEnabled(position) ? Color.BLACK : Color.GRAY);
-                row.setEnabled(isEnabled(position));
-                return row;
-            }
-        };
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
+            android.R.layout.simple_spinner_item, sourceLabels);
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         sourcePicker.setAdapter(adapter);
         // Set before the listener, so restoring the stored value does not look
@@ -500,25 +506,21 @@ public class SettingsActivity extends Activity {
         });
 
         setContent(root);
-        // Gold output and keyboard-only mode are discovered automatically;
+        // Keyboard-only mode is discovered automatically;
         // full physical mode needs a node picker.
-        if (source == ImmersiveInputSource.EXISTING_UINPUT_BUS
-                || source == ImmersiveInputSource.KEYBOARD_ONLY) {
+        if (source == ImmersiveInputSource.KEYBOARD_ONLY) {
             Switch autoEnter = new Switch(this);
             autoEnter.setText(R.string.immersive_auto_enter);
             autoEnter.setTextSize(14);
-            boolean autoDefault = source == ImmersiveInputSource.KEYBOARD_ONLY;
             autoEnter.setChecked(getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                .getBoolean(ImmersiveInputController.KEY_AUTO_ENTER, autoDefault));
+                .getBoolean(ImmersiveInputController.KEY_AUTO_ENTER, true));
             autoEnter.setOnCheckedChangeListener((v, checked) ->
                 getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
                     .putBoolean(ImmersiveInputController.KEY_AUTO_ENTER, checked).apply());
             root.addView(autoEnter);
 
             TextView autoHint = new TextView(this);
-            autoHint.setText(source == ImmersiveInputSource.KEYBOARD_ONLY
-                ? R.string.immersive_keyboard_only_auto_hint
-                : R.string.immersive_auto_enter_hint);
+            autoHint.setText(R.string.immersive_keyboard_only_auto_hint);
             autoHint.setTextSize(13);
             autoHint.setTextColor(Color.GRAY);
             autoHint.setPadding(0, 0, 0, dp(8));
@@ -526,15 +528,11 @@ public class SettingsActivity extends Activity {
 
             addSectionHeader(root, R.string.section_immersive_inputs_scope, dp(16));
             TextView scope = new TextView(this);
-            scope.setText(source == ImmersiveInputSource.KEYBOARD_ONLY
-                ? R.string.immersive_inputs_keyboard_only_scope
-                : R.string.immersive_inputs_bus_scope);
+            scope.setText(R.string.immersive_inputs_keyboard_only_scope);
             scope.setTextSize(13);
             scope.setTextColor(Color.GRAY);
             root.addView(scope);
-            if (source == ImmersiveInputSource.KEYBOARD_ONLY) {
-                buildKeyboardKeyPolicySection(root);
-            }
+            buildKeyboardKeyPolicySection(root);
         } else {
             buildDirectNodeSection(root, token);
             buildKeyboardKeyPolicySection(root);
@@ -598,7 +596,7 @@ public class SettingsActivity extends Activity {
     private void renderImmersiveInputRows(TextView status, LinearLayout list) {
         if (immersiveDevices == null)
             return;
-        showImmersiveInputRows(status, list, immersiveDevices, immersiveGold);
+        showImmersiveInputRows(status, list, immersiveDevices);
     }
 
     /** The device type, in the same terms Gold's own list uses. */
@@ -657,15 +655,12 @@ public class SettingsActivity extends Activity {
         Thread worker = new Thread(() -> {
             final List<InputGrab.DiscoveredDevice> devices =
                 InputGrab.discoverDevices(appContext);
-            final GoldInputStatusClient.Result gold = new GoldInputStatusClient(
-                new GoldController(new SuCommand.SuRunner(), GoldController.DEFAULT_CONTROLLER,
-                    new SecureRandom())).query();
             runOnUiThread(() -> {
                 // The page may have been rebuilt or left while this was in
                 // flight; its views are gone and must not be touched.
                 if (token != immersivePageToken)
                     return;
-                showImmersiveInputRows(status, list, devices, gold);
+                showImmersiveInputRows(status, list, devices);
             });
         }, "anland-immersive-discovery");
         worker.setDaemon(true);
@@ -673,10 +668,8 @@ public class SettingsActivity extends Activity {
     }
 
     private void showImmersiveInputRows(TextView status, LinearLayout list,
-                                        List<InputGrab.DiscoveredDevice> devices,
-                                        GoldInputStatusClient.Result gold) {
+                                        List<InputGrab.DiscoveredDevice> devices) {
         immersiveDevices = devices;
-        immersiveGold = gold;
         list.removeAllViews();
 
         if (devices == null) {
@@ -684,18 +677,7 @@ public class SettingsActivity extends Activity {
             return;
         }
 
-        // Only a verified snapshot may mark anything as Gold's. An unreadable
-        // Gold marks nothing and says so, rather than looking like an idle Gold.
-        //
-        // The whole claimed set, not just the held node: a keyboard offered over
-        // two transports is Gold's whichever one it happens to be holding.
-        Set<String> occupied = new LinkedHashSet<>();
-        if (gold.state == GoldInputStatusClient.State.VERIFIED)
-            occupied.addAll(gold.snapshot.claimed);
-
-        if (gold.state == GoldInputStatusClient.State.UNKNOWN)
-            status.setText(R.string.immersive_inputs_unknown);
-        else if (devices.isEmpty())
+        if (devices.isEmpty())
             status.setText(R.string.immersive_inputs_none);
         else
             status.setText(R.string.immersive_inputs_found);
@@ -719,20 +701,12 @@ public class SettingsActivity extends Activity {
         }
 
         for (InputGrab.DiscoveredDevice device : visible) {
-            boolean held = occupied.contains(device.node);
             CheckBox row = new CheckBox(this);
             String label = device.node + "  ·  " + device.name
                 + "  ·  " + deviceTypeLabel(device)
                 + "  ·  " + deviceBusLabel(device);
             if (!InputGrab.isSelectable(device)) {
                 row.setText(getString(R.string.immersive_inputs_system_power, label));
-                row.setChecked(false);
-                row.setEnabled(false);
-            } else if (held) {
-                // Gold's. Deliberately not ticked: a tick reads as "you selected
-                // this", which is the opposite of what the row means. It is
-                // marked as unavailable instead.
-                row.setText(getString(R.string.immersive_inputs_occupied, label));
                 row.setChecked(false);
                 row.setEnabled(false);
             } else if (automatic) {
@@ -756,27 +730,6 @@ public class SettingsActivity extends Activity {
             }
             list.addView(row);
         }
-
-        // Saved intent that the current occupancy cannot honour is still the
-        // user's intent. Show the difference; never rewrite what they saved.
-        Set<String> effective = new TreeSet<>(saved);
-        effective.removeAll(occupied);
-        if (!saved.isEmpty() && effective.isEmpty()) {
-            addNote(list, getString(R.string.immersive_inputs_all_filtered));
-        } else if (effective.size() != saved.size()) {
-            addNote(list, getString(R.string.immersive_inputs_remembered,
-                TextUtils.join(", ", new TreeSet<>(saved)),
-                TextUtils.join(", ", effective)));
-        }
-    }
-
-    private void addNote(LinearLayout parent, String text) {
-        TextView note = new TextView(this);
-        note.setText(text);
-        note.setTextSize(13);
-        note.setTextColor(0xFFC62828);
-        note.setPadding(0, dp(12), 0, 0);
-        parent.addView(note);
     }
 
     /** Persists the selection sorted, so the stored value never depends on row order. */
@@ -1119,33 +1072,6 @@ public class SettingsActivity extends Activity {
         }
     }
 
-    private void buildAccessibilitySection(LinearLayout root) {
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-
-        Switch accessibilitySwitch = new Switch(this);
-        accessibilitySwitch.setText(R.string.accessibility_switch);
-        accessibilitySwitch.setTextSize(14);
-        accessibilitySwitch.setPadding(0, dp(16), 0, 0);
-        accessibilitySwitch.setChecked(prefs.getBoolean(KEY_ACCESSIBILITY_ENABLED, false));
-        accessibilitySwitch.setOnCheckedChangeListener((v, checked) -> {
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                .putBoolean(KEY_ACCESSIBILITY_ENABLED, checked).apply();
-            if (checked) {
-                KeyInterceptor.launch(SettingsActivity.this);
-            } else {
-                KeyInterceptor.shutdown(false);
-            }
-        });
-        root.addView(accessibilitySwitch);
-
-        TextView accessibilityHint = new TextView(this);
-        accessibilityHint.setText(R.string.accessibility_hint);
-        accessibilityHint.setTextSize(12);
-        accessibilityHint.setTextColor(Color.GRAY);
-        accessibilityHint.setPadding(0, dp(4), 0, dp(8));
-        root.addView(accessibilityHint);
-    }
-
     private void buildOrientationSection(LinearLayout root) {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
 
@@ -1183,6 +1109,64 @@ public class SettingsActivity extends Activity {
             public void onNothingSelected(AdapterView<?> parent) {}
         });
         root.addView(spinner);
+    }
+
+    private void showLanguagePickerDialog() {
+        String[] langOptions = getResources().getStringArray(R.array.language_options);
+        int curIdx = LocaleHelper.indexOf(LocaleHelper.getSavedLanguage(this));
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.section_language)
+                .setSingleChoiceItems(langOptions, curIdx, (dialog, which) -> {
+                    dialog.dismiss();
+                    if (which >= 0 && which < LocaleHelper.LANGUAGE_VALUES.length && which != curIdx) {
+                        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                                .putString(LocaleHelper.KEY_APP_LANGUAGE, LocaleHelper.LANGUAGE_VALUES[which])
+                                .apply();
+                        recreate();
+                    }
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void buildLanguageSection(LinearLayout root) {
+        addSectionHeader(root, R.string.section_language, dp(20));
+
+        TextView label = new TextView(this);
+        label.setText(R.string.language_label);
+        label.setTextSize(14);
+        label.setPadding(0, dp(4), 0, dp(4));
+        root.addView(label);
+
+        String saved = LocaleHelper.getSavedLanguage(this);
+        final int currentIdx = LocaleHelper.indexOf(saved);
+
+        Spinner spinner = new Spinner(this);
+        spinner.setAdapter(new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_dropdown_item,
+                getResources().getStringArray(R.array.language_options)));
+        spinner.setSelection(currentIdx, false);
+        spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) {
+                if (pos < 0 || pos >= LocaleHelper.LANGUAGE_VALUES.length || pos == currentIdx) {
+                    return;
+                }
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                        .putString(LocaleHelper.KEY_APP_LANGUAGE, LocaleHelper.LANGUAGE_VALUES[pos])
+                        .apply();
+                recreate();
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
+        root.addView(spinner);
+
+        TextView hint = new TextView(this);
+        hint.setText(R.string.language_hint);
+        hint.setTextSize(12);
+        hint.setTextColor(Color.GRAY);
+        hint.setPadding(0, dp(4), 0, dp(8));
+        root.addView(hint);
     }
 
     private void buildNotificationSection(LinearLayout root) {
@@ -1381,15 +1365,6 @@ public class SettingsActivity extends Activity {
         });
         root.addView(guardSeek);
 
-        Switch padDebug = new Switch(this);
-        padDebug.setText(R.string.pad_debug);
-        padDebug.setTextSize(14);
-        padDebug.setPadding(0, dp(8), 0, 0);
-        padDebug.setChecked(prefs.getBoolean(KEY_PAD_DEBUG, false));
-        padDebug.setOnCheckedChangeListener((v, checked) ->
-                prefs.edit().putBoolean(KEY_PAD_DEBUG, checked).apply());
-        root.addView(padDebug);
-
         // External mouse pointer capture.  This is opt-in because it changes
         // Android's mouse event mode from absolute coordinates to relative motion.
         Switch pointerCaptureSwitch = new Switch(this);
@@ -1492,6 +1467,16 @@ public class SettingsActivity extends Activity {
         addFloatSlider(root, R.string.gesture_scale_label, R.string.gesture_scale_value,
                 R.string.gesture_scale_hint,
                 KEY_GESTURE_SCALE, 100f, 3000f, 20f, 800f);
+
+        addSectionHeader(root, R.string.section_debug, dp(16));
+        Switch padDebug = new Switch(this);
+        padDebug.setText(R.string.pad_debug);
+        padDebug.setTextSize(14);
+        padDebug.setPadding(0, dp(4), 0, 0);
+        padDebug.setChecked(prefs.getBoolean(KEY_PAD_DEBUG, false));
+        padDebug.setOnCheckedChangeListener((v, checked) ->
+                prefs.edit().putBoolean(KEY_PAD_DEBUG, checked).apply());
+        root.addView(padDebug);
     }
 
     /**
@@ -1549,44 +1534,15 @@ public class SettingsActivity extends Activity {
 
     private void addHdrSection(LinearLayout root) {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(16), 0, 0);
+        addSectionHeader(root, R.string.section_hdr, dp(20));
+
         Switch hdrSwitch = new Switch(this);
         hdrSwitch.setText(R.string.hdr_switch);
         hdrSwitch.setTextSize(14);
-        hdrSwitch.setMinWidth(0);
-        hdrSwitch.setPadding(0, 0, dp(8), 0);
         hdrSwitch.setChecked(prefs.getBoolean(MainActivity.KEY_EXPERIMENTAL_HDR, false));
-        row.addView(hdrSwitch, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        Button brightness = new Button(this);
-        brightness.setTextSize(12);
-        brightness.setAllCaps(false);
-        brightness.setMinWidth(0);
-        brightness.setMinimumWidth(0);
-        brightness.setMaxWidth(dp(148));
-        brightness.setPadding(dp(8), 0, dp(8), 0);
-        updateHdrBrightnessButton(brightness, prefs);
-        brightness.setEnabled(hdrSwitch.isChecked());
-        brightness.setOnClickListener(view -> showHdrBrightnessDialog(brightness, prefs));
-        row.addView(brightness, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        Button contentGain = new Button(this);
-        contentGain.setTextSize(14);
-        contentGain.setAllCaps(false);
-        updateHdrContentGainButton(contentGain, prefs);
-        contentGain.setEnabled(hdrSwitch.isChecked());
-        contentGain.setOnClickListener(view -> showHdrContentGainDialog(contentGain, prefs));
-        hdrSwitch.setOnCheckedChangeListener((view, checked) -> {
-            prefs.edit().putBoolean(MainActivity.KEY_EXPERIMENTAL_HDR, checked).apply();
-            brightness.setEnabled(checked);
-            contentGain.setEnabled(checked);
-        });
-        root.addView(row);
-        root.addView(contentGain, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        hdrSwitch.setOnCheckedChangeListener((view, checked) ->
+                prefs.edit().putBoolean(MainActivity.KEY_EXPERIMENTAL_HDR, checked).apply());
+        root.addView(hdrSwitch);
 
         TextView hint = new TextView(this);
         hint.setText(R.string.hdr_hint);
@@ -1596,322 +1552,14 @@ public class SettingsActivity extends Activity {
         root.addView(hint);
     }
 
-    private void updateHdrContentGainButton(Button button, SharedPreferences prefs) {
-        int percent = HdrContentGain.clamp(prefs.getInt(
-                HdrContentGain.KEY_PERCENT, HdrContentGain.DEFAULT_PERCENT));
-        button.setText(getString(R.string.hdr_content_gain_button, percent / 100.0f));
-        button.setContentDescription(getString(
-                R.string.hdr_content_gain_accessibility, percent / 100.0f));
-    }
-
-    private void showHdrContentGainDialog(Button button, SharedPreferences prefs) {
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(24), dp(12), dp(24), 0);
-        TextView explanation = new TextView(this);
-        explanation.setText(R.string.hdr_content_gain_hint);
-        explanation.setTextSize(14);
-        content.addView(explanation);
-
-        TextView value = new TextView(this);
-        value.setTextSize(20);
-        value.setPadding(0, dp(16), 0, dp(8));
-        content.addView(value);
-        SeekBar seek = new SeekBar(this);
-        seek.setContentDescription(getString(R.string.hdr_content_gain_title));
-        seek.setMax((HdrContentGain.MAX_PERCENT - HdrContentGain.MIN_PERCENT)
-                / HdrContentGain.STEP_PERCENT);
-        int current = HdrContentGain.clamp(prefs.getInt(
-                HdrContentGain.KEY_PERCENT, HdrContentGain.DEFAULT_PERCENT));
-        seek.setProgress((current - HdrContentGain.MIN_PERCENT) / HdrContentGain.STEP_PERCENT);
-        value.setText(getString(R.string.hdr_content_gain_value, current / 100.0f));
-        seek.setStateDescription(value.getText());
-        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
-                int percent = HdrContentGain.MIN_PERCENT + progress * HdrContentGain.STEP_PERCENT;
-                value.setText(getString(R.string.hdr_content_gain_value, percent / 100.0f));
-                seek.setStateDescription(value.getText());
-                prefs.edit().putInt(HdrContentGain.KEY_PERCENT, percent).apply();
-                updateHdrContentGainButton(button, prefs);
-            }
-            @Override public void onStartTrackingTouch(SeekBar bar) { }
-            @Override public void onStopTrackingTouch(SeekBar bar) { }
-        });
-        content.addView(seek, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        LinearLayout presets = new LinearLayout(this);
-        for (int percent : new int[] {50, 100, 150, 200}) {
-            Button preset = new Button(this);
-            preset.setText(getString(R.string.hdr_content_gain_value, percent / 100.0f));
-            preset.setTextSize(12);
-            preset.setAllCaps(false);
-            preset.setMinWidth(0);
-            preset.setMinimumWidth(0);
-            preset.setPadding(dp(4), 0, dp(4), 0);
-            preset.setOnClickListener(view -> seek.setProgress(
-                    (percent - HdrContentGain.MIN_PERCENT) / HdrContentGain.STEP_PERCENT));
-            presets.addView(preset, new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        }
-        content.addView(presets);
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(content);
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle(R.string.hdr_content_gain_title)
-                .setView(scroll)
-                .setNeutralButton(R.string.hdr_content_gain_reset, null)
-                .setPositiveButton(android.R.string.ok, null)
-                .create();
-        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
-                .setOnClickListener(view -> seek.setProgress(
-                        (HdrContentGain.DEFAULT_PERCENT - HdrContentGain.MIN_PERCENT)
-                                / HdrContentGain.STEP_PERCENT)));
-        dialog.show();
-    }
-
-    private void updateHdrBrightnessButton(Button button, SharedPreferences prefs) {
-        int nits = HdrBrightness.clamp(prefs.getInt(
-                HdrBrightness.KEY_SDR_WHITE_NITS, HdrBrightness.DEFAULT_NITS));
-        button.setText(getString(R.string.hdr_brightness_button, nits));
-        button.setContentDescription(getString(R.string.hdr_brightness_accessibility, nits));
-    }
-
-    private void showHdrBrightnessDialog(Button button, SharedPreferences prefs) {
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(24), dp(12), dp(24), 0);
-        TextView explanation = new TextView(this);
-        explanation.setText(R.string.hdr_brightness_hint);
-        explanation.setTextSize(14);
-        content.addView(explanation);
-
-        TextView value = new TextView(this);
-        value.setTextSize(20);
-        value.setPadding(0, dp(16), 0, dp(8));
-        content.addView(value);
-        SeekBar seek = new SeekBar(this);
-        seek.setContentDescription(getString(R.string.hdr_brightness_title));
-        seek.setMin(HdrBrightness.MIN_NITS);
-        seek.setMax(HdrBrightness.MAX_NITS);
-        int current = HdrBrightness.clamp(prefs.getInt(
-                HdrBrightness.KEY_SDR_WHITE_NITS, HdrBrightness.DEFAULT_NITS));
-        seek.setProgress(current);
-        seek.setStateDescription(getString(R.string.hdr_brightness_value, current));
-        value.setText(getString(R.string.hdr_brightness_value, current));
-        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
-                int nits = progress;
-                value.setText(getString(R.string.hdr_brightness_value, nits));
-                seek.setStateDescription(getString(R.string.hdr_brightness_value, nits));
-                prefs.edit().putInt(HdrBrightness.KEY_SDR_WHITE_NITS, nits).apply();
-                updateHdrBrightnessButton(button, prefs);
-            }
-            @Override public void onStartTrackingTouch(SeekBar bar) { }
-            @Override public void onStopTrackingTouch(SeekBar bar) { }
-        });
-        content.addView(seek, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        LinearLayout presets = new LinearLayout(this);
-        for (int nits : new int[] {HdrBrightness.DEFAULT_NITS, 300, 400}) {
-            Button preset = new Button(this);
-            preset.setText(getString(R.string.hdr_brightness_value, nits));
-            preset.setTextSize(12);
-            preset.setAllCaps(false);
-            preset.setMinWidth(0);
-            preset.setMinimumWidth(0);
-            preset.setPadding(dp(4), 0, dp(4), 0);
-            preset.setOnClickListener(view -> seek.setProgress(nits));
-            presets.addView(preset, new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        }
-        content.addView(presets);
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(content);
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle(R.string.hdr_brightness_title)
-                .setView(scroll)
-                .setNeutralButton(R.string.hdr_brightness_reset, null)
-                .setPositiveButton(android.R.string.ok, null)
-                .create();
-        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
-                .setOnClickListener(view -> seek.setProgress(
-                        HdrBrightness.DEFAULT_NITS)));
-        dialog.show();
-    }
-
-    // Connection settings: a custom daemon socket path and a "connect with root"
-    // toggle. In root mode the app launches the bundled helper via `su -c`, which
-    // connects to the socket and passes the fd back (see MainActivity).
-    private void addConnectionSection(LinearLayout root) {
+    private void addAudioCameraSection(LinearLayout root) {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
 
-        // Socket path
-        TextView sockLabel = new TextView(this);
-        sockLabel.setText(R.string.socket_path_label);
-        sockLabel.setTextSize(14);
-        sockLabel.setTextColor(Color.GRAY);
-        sockLabel.setPadding(0, 0, 0, dp(4));
-        root.addView(sockLabel);
-
-        EditText socketInput = new EditText(this);
-        socketInput.setSingleLine(true);
-        socketInput.setText(prefs.getString(KEY_SOCKET_PATH, DEFAULT_SOCKET_PATH));
-        socketInput.setHint(DEFAULT_SOCKET_PATH);
-        socketInput.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void afterTextChanged(Editable s) {
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                    .putString(KEY_SOCKET_PATH, s.toString().trim()).apply();
-            }
-        });
-        root.addView(socketInput);
-
-        // Open a second window: an independent pipeline in the same process, targeting
-        // its own daemon socket and shown with its own title. Launched as a new task
-        // (freeform / split-screen) via SecondaryActivity.
-        TextView secLabel = new TextView(this);
-        secLabel.setText(R.string.second_window_label);
-        secLabel.setTextSize(14);
-        secLabel.setTextColor(Color.GRAY);
-        secLabel.setPadding(0, dp(16), 0, dp(4));
-        root.addView(secLabel);
-
-        EditText secName = new EditText(this);
-        secName.setSingleLine(true);
-        secName.setHint(R.string.second_window_name_hint);
-        root.addView(secName);
-
-        EditText secSocket = new EditText(this);
-        secSocket.setSingleLine(true);
-        secSocket.setHint(new java.io.File(getCacheDir(), "wayland-anland-1").getAbsolutePath());
-        root.addView(secSocket);
-
-        Button secOpen = new Button(this);
-        secOpen.setText(R.string.second_window_open);
-        secOpen.setOnClickListener(v -> {
-            Intent i = new Intent(this, SecondaryActivity.class);
-            String sp = secSocket.getText().toString().trim();
-            String wn = secName.getText().toString().trim();
-            if (!sp.isEmpty()) i.putExtra(MainActivity.EXTRA_SOCKET_PATH, sp);
-            if (!wn.isEmpty()) i.putExtra(MainActivity.EXTRA_WINDOW_NAME, wn);
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
-            startActivity(i);
-        });
-        root.addView(secOpen);
-
-        // Connect with root
-        Switch rootSwitch = new Switch(this);
-        rootSwitch.setText(R.string.root_switch);
-        rootSwitch.setTextSize(14);
-        rootSwitch.setPadding(0, dp(16), 0, 0);
-        rootSwitch.setChecked(prefs.getBoolean(KEY_USE_ROOT, true));
-        rootSwitch.setOnCheckedChangeListener((v, checked) ->
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                .putBoolean(KEY_USE_ROOT, checked).apply());
-        root.addView(rootSwitch);
-
-        TextView rootHint = new TextView(this);
-        rootHint.setText(R.string.root_hint);
-        rootHint.setTextSize(12);
-        rootHint.setTextColor(Color.GRAY);
-        rootHint.setPadding(0, dp(4), 0, 0);
-        root.addView(rootHint);
-
-        // Foreground scheduling (root). The selected scope mode is snapshotted
-        // on connect so an active helper always has one consistent restore path.
-        Switch topappSwitch = new Switch(this);
-        topappSwitch.setText(R.string.topapp_switch);
-        topappSwitch.setTextSize(14);
-        topappSwitch.setPadding(0, dp(16), 0, 0);
-        topappSwitch.setChecked(prefs.getBoolean(MainActivity.KEY_TOPAPP, false));
-        root.addView(topappSwitch);
-
-        TextView topappHint = new TextView(this);
-        topappHint.setText(R.string.topapp_hint);
-        topappHint.setTextSize(12);
-        topappHint.setTextColor(Color.GRAY);
-        topappHint.setPadding(0, dp(4), 0, 0);
-        root.addView(topappHint);
-
-        TextView topappModeLabel = new TextView(this);
-        topappModeLabel.setText(R.string.topapp_mode_label);
-        topappModeLabel.setTextSize(14);
-        topappModeLabel.setPadding(0, dp(12), 0, dp(4));
-        root.addView(topappModeLabel);
-
-        Spinner topappModeSpinner = new Spinner(this);
-        topappModeSpinner.setAdapter(new ArrayAdapter<>(this,
-            android.R.layout.simple_spinner_dropdown_item,
-            getResources().getStringArray(R.array.topapp_mode_options)));
-        int savedTopappMode = prefs.getInt(MainActivity.KEY_TOPAPP_MODE, 1);
-        topappModeSpinner.setSelection(savedTopappMode == 2 ? 1 : 0);
-        root.addView(topappModeSpinner);
-
-        TextView topappModeHint = new TextView(this);
-        topappModeHint.setTextSize(12);
-        topappModeHint.setTextColor(Color.GRAY);
-        topappModeHint.setPadding(0, dp(4), 0, dp(4));
-        root.addView(topappModeHint);
-
-        TextView topappStopsLabel = new TextView(this);
-        topappStopsLabel.setText(R.string.topapp_stops_label);
-        topappStopsLabel.setTextSize(14);
-        topappStopsLabel.setPadding(0, dp(8), 0, dp(4));
-        root.addView(topappStopsLabel);
-
-        EditText topappStopsInput = new EditText(this);
-        topappStopsInput.setSingleLine(true);
-        topappStopsInput.setText(prefs.getString(MainActivity.KEY_TOPAPP_STOPS, ""));
-        topappStopsInput.setHint(R.string.topapp_stops_hint);
-        topappStopsInput.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void afterTextChanged(Editable s) {
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                    .putString(MainActivity.KEY_TOPAPP_STOPS, s.toString().trim()).apply();
-            }
-        });
-        root.addView(topappStopsInput);
-
-        Runnable updateTopappControls = () -> {
-            boolean enabled = topappSwitch.isChecked();
-            boolean wholeSession = topappModeSpinner.getSelectedItemPosition() == 1;
-            topappModeLabel.setEnabled(enabled);
-            topappModeSpinner.setEnabled(enabled);
-            topappModeHint.setEnabled(enabled);
-            topappModeHint.setText(wholeSession
-                    ? R.string.topapp_mode_whole_hint
-                    : R.string.topapp_mode_focused_hint);
-            topappStopsLabel.setEnabled(enabled);
-            topappStopsInput.setEnabled(enabled);
-        };
-
-        topappSwitch.setOnCheckedChangeListener((v, checked) -> {
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                .putBoolean(MainActivity.KEY_TOPAPP, checked).apply();
-            updateTopappControls.run();
-        });
-        topappModeSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) {
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                    .putInt(MainActivity.KEY_TOPAPP_MODE, pos + 1).apply();
-                updateTopappControls.run();
-            }
-            @Override public void onNothingSelected(AdapterView<?> parent) {}
-        });
-        updateTopappControls.run();
-
-        // Forward microphone: capture the device mic and expose it to the Linux
-        // desktop as a recording source. Requires the RECORD_AUDIO permission, which
-        // MainActivity requests when this is on.
+        // Forward microphone
         Switch micSwitch = new Switch(this);
         micSwitch.setText(R.string.mic_switch);
         micSwitch.setTextSize(14);
-        micSwitch.setPadding(0, dp(16), 0, 0);
+        micSwitch.setPadding(0, dp(8), 0, 0);
         micSwitch.setChecked(prefs.getBoolean(KEY_MIC_ENABLED, false));
         micSwitch.setOnCheckedChangeListener((v, checked) ->
             getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
@@ -1925,10 +1573,7 @@ public class SettingsActivity extends Activity {
         micHint.setPadding(0, dp(4), 0, 0);
         root.addView(micHint);
 
-        // Forward camera: expose the device camera(s) to the Linux desktop. When on,
-        // the app pre-creates the camera service resources at startup (CameraX is only
-        // opened once the desktop actually requests a recording). Requires the CAMERA
-        // permission, which MainActivity requests when this is enabled.
+        // Forward camera
         Switch cameraSwitch = new Switch(this);
         cameraSwitch.setText(R.string.camera_switch);
         cameraSwitch.setTextSize(14);
@@ -1946,10 +1591,7 @@ public class SettingsActivity extends Activity {
         cameraHint.setPadding(0, dp(4), 0, 0);
         root.addView(cameraHint);
 
-        // Audio keep-alive: keep the AAudio output stream running (fed near-silent
-        // keepalive) so short Linux UI sounds (volume ticks, key clicks) always play
-        // immediately. Off by default so the audio path can sleep when the desktop is
-        // silent and save standby power.
+        // Audio keep-alive
         Switch keepaliveSwitch = new Switch(this);
         keepaliveSwitch.setText(R.string.audio_keepalive_switch);
         keepaliveSwitch.setTextSize(14);
@@ -1967,9 +1609,7 @@ public class SettingsActivity extends Activity {
         keepaliveHint.setPadding(0, dp(4), 0, 0);
         root.addView(keepaliveHint);
 
-        // Audio latency presets, separately for the speaker (playback) and microphone
-        // (capture) paths. The chosen buffer is forwarded to the producer's PipeWire
-        // nodes; smaller = lower latency but more risk of audio glitches.
+        // Audio latency presets
         TextView latTitle = new TextView(this);
         latTitle.setText(R.string.audio_latency_title);
         latTitle.setTextSize(15);
@@ -1988,6 +1628,137 @@ public class SettingsActivity extends Activity {
         latHint.setTextColor(Color.GRAY);
         latHint.setPadding(0, dp(4), 0, 0);
         root.addView(latHint);
+    }
+
+    private void addSessionPerformanceSection(LinearLayout root) {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+
+        addSectionHeader(root, R.string.section_session_multiwindow, 0);
+
+        String defaultWaylandSock = new java.io.File(getCacheDir(), "wayland-0").getAbsolutePath();
+        TextView sockLabel = new TextView(this);
+        sockLabel.setText(R.string.socket_path_label);
+        sockLabel.setTextSize(14);
+        sockLabel.setTextColor(Color.GRAY);
+        sockLabel.setPadding(0, 0, 0, dp(4));
+        root.addView(sockLabel);
+
+        EditText socketInput = new EditText(this);
+        socketInput.setSingleLine(true);
+        String savedSock = prefs.getString(KEY_SOCKET_PATH, "");
+        if (LEGACY_DAEMON_SOCKET.equals(savedSock)) {
+            savedSock = "";
+        }
+        socketInput.setText(savedSock);
+        socketInput.setHint(defaultWaylandSock);
+        socketInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable s) {
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                    .putString(KEY_SOCKET_PATH, s.toString().trim()).apply();
+            }
+        });
+        root.addView(socketInput);
+
+        // Open a second window
+        TextView secLabel = new TextView(this);
+        secLabel.setText(R.string.second_window_label);
+        secLabel.setTextSize(14);
+        secLabel.setTextColor(Color.GRAY);
+        secLabel.setPadding(0, dp(16), 0, dp(4));
+        root.addView(secLabel);
+
+        EditText secName = new EditText(this);
+        secName.setSingleLine(true);
+        secName.setHint(R.string.second_window_name_hint);
+        secName.setText(prefs.getString(KEY_SECOND_WINDOW_NAME, ""));
+        secName.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable s) {
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                    .putString(KEY_SECOND_WINDOW_NAME, s.toString().trim()).apply();
+            }
+        });
+        root.addView(secName);
+
+        EditText secSocket = new EditText(this);
+        secSocket.setSingleLine(true);
+        secSocket.setHint(new java.io.File(getCacheDir(), "wayland-anland-1").getAbsolutePath());
+        secSocket.setText(prefs.getString(KEY_SECOND_WINDOW_SOCKET, ""));
+        secSocket.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable s) {
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                    .putString(KEY_SECOND_WINDOW_SOCKET, s.toString().trim()).apply();
+            }
+        });
+        root.addView(secSocket);
+
+        Button secOpen = new Button(this);
+        secOpen.setText(R.string.second_window_open);
+        secOpen.setOnClickListener(v -> {
+            Intent i = new Intent(this, SecondaryActivity.class);
+            String sp = secSocket.getText().toString().trim();
+            String wn = secName.getText().toString().trim();
+            if (!sp.isEmpty()) i.putExtra(MainActivity.EXTRA_SOCKET_PATH, sp);
+            if (!wn.isEmpty()) i.putExtra(MainActivity.EXTRA_WINDOW_NAME, wn);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
+            startActivity(i);
+        });
+        root.addView(secOpen);
+
+        // Foreground scheduling (root)
+        addSectionHeader(root, R.string.section_performance, dp(20));
+
+        Switch topappSwitch = new Switch(this);
+        topappSwitch.setText(R.string.topapp_switch);
+        topappSwitch.setTextSize(14);
+        topappSwitch.setPadding(0, dp(4), 0, 0);
+        topappSwitch.setChecked(prefs.getBoolean(MainActivity.KEY_TOPAPP, false));
+        root.addView(topappSwitch);
+
+        TextView topappHint = new TextView(this);
+        topappHint.setText(R.string.topapp_hint);
+        topappHint.setTextSize(12);
+        topappHint.setTextColor(Color.GRAY);
+        topappHint.setPadding(0, dp(4), 0, 0);
+        root.addView(topappHint);
+
+        TextView topappStopsLabel = new TextView(this);
+        topappStopsLabel.setText(R.string.topapp_stops_label);
+        topappStopsLabel.setTextSize(14);
+        topappStopsLabel.setPadding(0, dp(12), 0, dp(4));
+        root.addView(topappStopsLabel);
+
+        EditText topappStopsInput = new EditText(this);
+        topappStopsInput.setSingleLine(true);
+        topappStopsInput.setText(prefs.getString(MainActivity.KEY_TOPAPP_STOPS, ""));
+        topappStopsInput.setHint(R.string.topapp_stops_hint);
+        topappStopsInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable s) {
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                    .putString(MainActivity.KEY_TOPAPP_STOPS, s.toString().trim()).apply();
+            }
+        });
+        root.addView(topappStopsInput);
+
+        Runnable updateTopappControls = () -> {
+            boolean enabled = topappSwitch.isChecked();
+            topappStopsLabel.setEnabled(enabled);
+            topappStopsInput.setEnabled(enabled);
+        };
+
+        topappSwitch.setOnCheckedChangeListener((v, checked) -> {
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                .putBoolean(MainActivity.KEY_TOPAPP, checked).apply();
+            updateTopappControls.run();
+        });
+        updateTopappControls.run();
     }
 
     private void addResolutionSection(LinearLayout root) {

@@ -47,6 +47,11 @@ public final class HudEditorActivity extends Activity {
     private boolean mKeyboardLayer = false;
 
     @Override
+    protected void attachBaseContext(android.content.Context newBase) {
+        super.attachBaseContext(LocaleHelper.wrap(newBase));
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         configureFullscreenWindow();

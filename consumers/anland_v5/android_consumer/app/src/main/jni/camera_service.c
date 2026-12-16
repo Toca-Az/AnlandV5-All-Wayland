@@ -123,6 +123,7 @@ static struct camera_hw {
 
 static pthread_mutex_t s_cam_sock_lock = PTHREAD_MUTEX_INITIALIZER;
 static char s_cam_socket_path[256];
+static wc_core_t *s_attached_core = NULL;
 
 static void cam_stop_recording(int cam);
 
@@ -1049,10 +1050,15 @@ void camera_service_set_socket_path(const char *path)
 
 void camera_service_attach_core(wc_core_t *core)
 {
-    if (!g_cam.ready || !core)
+    if (!core)
         return;
-    g_cam.core = core;
     pthread_mutex_lock(&s_cam_sock_lock);
+    s_attached_core = core;
+    if (!g_cam.ready) {
+        pthread_mutex_unlock(&s_cam_sock_lock);
+        return;
+    }
+    g_cam.core = core;
     if (g_cam.listen_fd >= 0 && !g_cam.listen_watch) {
         g_cam.listen_watch = wc_watch_fd(
             core, g_cam.listen_fd, WC_EVENT_READABLE,
@@ -1070,9 +1076,15 @@ void camera_service_attach_core(wc_core_t *core)
 
 void camera_service_detach_core(wc_core_t *core)
 {
-    if (!g_cam.ready || !core || g_cam.core != core)
+    if (!core)
         return;
     pthread_mutex_lock(&s_cam_sock_lock);
+    if (s_attached_core == core)
+        s_attached_core = NULL;
+    if (!g_cam.ready || g_cam.core != core) {
+        pthread_mutex_unlock(&s_cam_sock_lock);
+        return;
+    }
     if (g_cam.listen_watch) {
         wc_unwatch_fd(core, g_cam.listen_watch);
         g_cam.listen_watch = NULL;
@@ -1177,6 +1189,8 @@ int camera_service_init(void)
 
     g_cam.running = true;
     g_cam.ready = true;
+    if (s_attached_core)
+        camera_service_attach_core(s_attached_core);
     LOGI("camera service initialised (unified wayland_core epoll)");
     return 0;
 }
@@ -1187,8 +1201,14 @@ void camera_service_destroy(void)
         return;
     LOGI("camera service destroying");
 
-    if (g_cam.core)
-        camera_service_detach_core(g_cam.core);
+    if (g_cam.core) {
+        wc_core_t *prev = g_cam.core;
+        camera_service_detach_core(prev);
+        pthread_mutex_lock(&s_cam_sock_lock);
+        if (!s_attached_core)
+            s_attached_core = prev;
+        pthread_mutex_unlock(&s_cam_sock_lock);
+    }
 
     g_cam.ready = false;
     g_cam.running = false;

@@ -7,18 +7,37 @@
     <string name="section_virtual_keyboard">Soft Keyboard Toggle Key</string>
     <string name="section_connection">Connection</string>
     <string name="section_resolution">Display Resolution</string>
+    <string name="section_language">Language</string>
+    <string name="language_label">App UI language</string>
+    <string name="language_hint">Choose a fixed UI language or follow the system setting.</string>
+    <string-array name="language_options">
+        <item>Follow system</item>
+        <item>简体中文</item>
+        <item>繁體中文</item>
+        <item>English</item>
+    </string-array>
+    <string name="toast_daemon_down">Daemon is down</string>
+    <string name="toast_socket_not_found">Socket not found</string>
     <string name="section_notification">Settings Notification</string>
 
     <!-- Settings home: category rows and back navigation -->
     <string name="nav_back">‹ Back</string>
-    <string name="cat_keyboard_title">Keyboard &amp; Keys</string>
-    <string name="cat_keyboard_subtitle">Key binding, accessibility, virtual keyboard &amp; HUD controls</string>
+    <string name="cat_display_title">Display &amp; Picture</string>
+    <string name="cat_display_subtitle">Resolution, DPI scale, orientation &amp; 10bit HDR</string>
+    <string name="cat_audio_camera_title">Audio &amp; Camera</string>
+    <string name="cat_audio_camera_subtitle">Microphone, camera, audio keep-alive &amp; latency</string>
+    <string name="cat_keyboard_title">Keyboard &amp; HUD</string>
+    <string name="cat_keyboard_subtitle">Soft keyboard, toggle key &amp; floating HUD controls</string>
     <string name="cat_touchpad_title">Touchpad &amp; Mouse</string>
-    <string name="cat_touchpad_subtitle">Touchpad mode, pointer capture &amp; sensitivity</string>
+    <string name="cat_touchpad_subtitle">Touchpad mode, pointer capture, gestures &amp; sensitivity</string>
     <string name="cat_connection_subtitle">Socket, root, mic, camera &amp; audio latency</string>
     <string name="cat_resolution_subtitle">Output resolution &amp; presets</string>
-    <string name="cat_general_title">General</string>
-    <string name="cat_general_subtitle">Screen orientation &amp; settings notification</string>
+    <string name="cat_general_title">Session, Performance &amp; General</string>
+    <string name="cat_general_subtitle">Wayland socket, multi-window, scheduling, notification &amp; keep-alive</string>
+    <string name="section_hdr">HDR</string>
+    <string name="section_debug">Diagnostics</string>
+    <string name="section_session_multiwindow">Session &amp; Multi-Window</string>
+    <string name="section_performance">Performance Scheduling</string>
 
     <!-- Screen orientation -->
     <string name="section_orientation">Screen Orientation</string>
@@ -194,7 +213,7 @@
     <string name="kbd_key_back">Back</string>
     <string name="kbd_key_calc">Calculator</string>
     <string name="immersive_inputs_bus_scope">Requires root and the Gold Keyboard Remaps module. All remapped keyboard keys, including Meta and system shortcuts, go to the desktop during the session. Touch, mouse and Android gestures stay available. Leaving the app or locking the screen releases the keyboard.</string>
-    <string name="immersive_inputs_direct_hint">Only the devices ticked below are taken, including gamepads. Devices Gold has confirmed it holds are shown but cannot be selected. Gamepads pause Android input only; the Linux desktop reads them directly through the mounted /dev/input.</string>
+    <string name="immersive_inputs_direct_hint">Only the devices ticked below are taken, including gamepads. Gamepads pause Android input only; the Linux desktop reads them directly through the mounted /dev/input.</string>
     <string name="immersive_inputs_auto">Choose devices automatically</string>
     <string-array name="immersive_source_options">
         <item>Anland takes the devices (direct)</item>
@@ -206,7 +225,7 @@
     <string name="immersive_auto_enter">Automatically enter immersive mode</string>
     <string name="immersive_auto_enter_hint">Automatically send the Gold keyboard to the desktop when this app returns to the foreground. Touch and Android gestures stay available.</string>
     <string name="immersive_inputs_loading">Checking devices…</string>
-    <string name="immersive_inputs_found">Gold’s occupied devices are shown but cannot be selected.</string>
+    <string name="immersive_inputs_found">Select the input devices to grab.</string>
     <string name="immersive_inputs_unknown">Could not check which devices Gold holds, so none are marked as taken. Nothing here is known to be free.</string>
     <string name="immersive_inputs_occupied">✕ %1$s — held by Gold</string>
     <string name="immersive_inputs_system_power">✕ %1$s — kept with Android to preserve power button control</string>
@@ -259,14 +278,14 @@
     <string name="disable_multi_finger_hint">ON: two-finger pinch/zoom and three-or-more-finger gestures are swallowed and never reach the desktop; two-finger scrolling and two-finger right-click still work. OFF: pinch and multi-finger gestures are forwarded to the desktop as touch.</string>
 
     <!-- Connection -->
-    <string name="socket_path_label">Daemon socket path</string>
-    <string name="second_window_label">Open a second window (own daemon &amp; title)</string>
+    <string name="socket_path_label">Wayland socket path (leave blank for default)</string>
+    <string name="second_window_label">Open a second window (independent Wayland socket &amp; title)</string>
     <string name="second_window_name_hint">Window name (e.g. work)</string>
     <string name="second_window_open">Open second window</string>
     <string name="root_switch">Connect with root (helper)</string>
     <string name="root_hint">Launches a root helper (su) that connects to the socket and passes the connection back to the app. Takes effect on next connect (reopen the app).</string>
     <string name="topapp_switch">Enable foreground scheduling (root)</string>
-    <string name="topapp_hint">Gives the Linux desktop Android foreground CPU priority. Select the scheduling scope below; changes take effect on next connect.</string>
+    <string name="topapp_hint">Moves the Wayland desktop session process tree into Android top-app for foreground CPU priority. Takes effect on next connect.</string>
     <string name="topapp_mode_label">Foreground scheduling scope</string>
     <string-array name="topapp_mode_options">
         <item>1 - Focused application</item>

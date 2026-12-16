@@ -535,7 +535,7 @@ public class MainActivity extends Activity
         // wayland_core creates/listens on the Wayland socket itself, so do not
         // redirect to SettingsActivity when the socket file does not exist yet.
         if (false && !isSocketFile(resolveSocketPath())) {
-            android.widget.Toast.makeText(this, "Deamon Down",
+            android.widget.Toast.makeText(this, R.string.toast_daemon_down,
                     android.widget.Toast.LENGTH_SHORT).show();
             finish();
             return;
@@ -796,7 +796,7 @@ public class MainActivity extends Activity
                             SOCKET_PROBE_RETRY_MS);
                     return;
                 }
-                android.widget.Toast.makeText(this, "Deamon Down",
+                android.widget.Toast.makeText(this, R.string.toast_daemon_down,
                         android.widget.Toast.LENGTH_SHORT).show();
                 finish();
             });
@@ -815,6 +815,11 @@ public class MainActivity extends Activity
             sWindowsBySocket.remove(mRegisteredSocket, this);
         sWindowsBySocket.put(sock, this);
         mRegisteredSocket = sock;
+    }
+
+    @Override
+    protected void attachBaseContext(Context newBase) {
+        super.attachBaseContext(LocaleHelper.wrap(newBase));
     }
 
     @Override
@@ -860,7 +865,7 @@ public class MainActivity extends Activity
         // redirect to SettingsActivity when the socket file does not exist yet.
         if (false && !isSocketFile(resolveSocketPath())) {
             if (mSocketOverride != null) {
-                android.widget.Toast.makeText(this, "Socket Not Found",
+                android.widget.Toast.makeText(this, R.string.toast_socket_not_found,
                         android.widget.Toast.LENGTH_SHORT).show();
                 finishAndRemoveTask();
                 return;
@@ -2330,7 +2335,14 @@ public class MainActivity extends Activity
     private void applyCameraState() {
         boolean want = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                 .getBoolean(KEY_CAMERA_ENABLED, false);
-        if (!want || cameraInited)
+        if (!want) {
+            if (cameraInited) {
+                CameraServices.nativeDestroyCameraService();
+                cameraInited = false;
+            }
+            return;
+        }
+        if (cameraInited)
             return;
         if (checkSelfPermission(Manifest.permission.CAMERA)
                 == PackageManager.PERMISSION_GRANTED) {

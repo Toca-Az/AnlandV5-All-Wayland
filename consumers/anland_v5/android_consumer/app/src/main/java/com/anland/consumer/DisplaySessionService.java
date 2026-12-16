@@ -35,6 +35,11 @@ public final class DisplaySessionService extends Service {
         System.loadLibrary("anland_consumer");
     }
 
+    @Override
+    protected void attachBaseContext(android.content.Context newBase) {
+        super.attachBaseContext(LocaleHelper.wrap(newBase));
+    }
+
     public static final class SessionEntry {
         public final String socketPath;
         public final Native nativeHandle;
