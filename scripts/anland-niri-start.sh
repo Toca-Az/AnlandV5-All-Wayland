@@ -72,9 +72,6 @@ ensure_session_services() {
     if [ -x /usr/local/bin/anland-input-udev-sync ] && ! pgrep -f "^/usr/local/bin/anland-input-udev-sync" >/dev/null 2>&1; then
         /usr/local/bin/anland-input-udev-sync </dev/null >/tmp/anland-udev-sync.log 2>&1 &
     fi
-    if [ -x /usr/libexec/xdg-desktop-portal ] && ! pgrep -f "^/usr/libexec/xdg-desktop-portal" >/dev/null 2>&1; then
-        /usr/libexec/xdg-desktop-portal </dev/null >/tmp/xdg-portal.log 2>&1 &
-    fi
     if command -v wpctl >/dev/null 2>&1; then
         local spk_id mic_id
         spk_id=$(wpctl status 2>/dev/null | sed -n 's/.*[^0-9]\([0-9][0-9]*\)\.\s*Anland remote speaker.*/\1/p' | head -n 1)
@@ -115,6 +112,20 @@ while [ "$STOP_REQUESTED" -eq 0 ]; do
            ! pgrep -f "^/usr/local/bin/anland-clipboard-bridge" >/dev/null 2>&1; then
             WAYLAND_DISPLAY=wayland-1 ANLAND_CLIPBOARD_SOCKET=/run/user/1000/anland-clipboard.sock \
                 /usr/local/bin/anland-clipboard-bridge </dev/null >/tmp/anland-clip.log 2>&1 &
+        fi
+        if [ -S /run/user/1000/wayland-1 ] && [ -x /usr/libexec/xdg-desktop-portal ]; then
+            if [ -x /usr/libexec/xdg-desktop-portal-gtk ] && \
+               ! pgrep -f "^/usr/libexec/xdg-desktop-portal-gtk" >/dev/null 2>&1; then
+                XDG_RUNTIME_DIR=/tmp/runtime-root WAYLAND_DISPLAY=wayland-1 \
+                    /usr/libexec/xdg-desktop-portal-gtk </dev/null >/tmp/xdg-portal-gtk.log 2>&1 &
+                sleep 0.3
+            fi
+            if ! pgrep -f "^/usr/libexec/xdg-desktop-portal$" >/dev/null 2>&1; then
+                if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+                    XDG_RUNTIME_DIR=/tmp/runtime-root dbus-update-activation-environment WAYLAND_DISPLAY XDG_RUNTIME_DIR PIPEWIRE_RUNTIME_DIR XDG_CURRENT_DESKTOP >/dev/null 2>&1 || true
+                fi
+                XDG_RUNTIME_DIR=/tmp/runtime-root /usr/libexec/xdg-desktop-portal </dev/null >/tmp/xdg-portal.log 2>&1 &
+            fi
         fi
         sleep 0.5
         CUR_INO=$(stat -c %i /run/user/1000/wayland-0 2>/dev/null || echo "")
