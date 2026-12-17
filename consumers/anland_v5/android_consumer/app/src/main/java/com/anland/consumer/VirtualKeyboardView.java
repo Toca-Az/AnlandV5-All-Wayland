@@ -866,22 +866,31 @@ public class VirtualKeyboardView extends View {
             mWingKeys.add(k);
         }
 
-        // Clipboard bidirectional sync pair embedded as standard wing keys (indices 12..13)
-        KeyData clipPush = new KeyData("CLIP↑", 0, 1f, false);
-        clipPush.isWing = true;
-        clipPush.isRight = true;
-        clipPush.wingIndex = 12;
-        clipPush.customAction = HudAction.system("clipboard_push");
-        clipPush.internalLabel = "CLIP_PUSH";
-        mWingKeys.add(clipPush);
+        // Clipboard bidirectional sync pair embedded as customizable wing keys (indices 12..13)
+        String[] extraDefLabels = {"CLIP↑", "CLIP↓"};
+        HudAction[] extraDefActions = {
+                HudAction.system("clipboard_push"),
+                HudAction.system("clipboard_pull")
+        };
+        String[] extraDefInternal = {"CLIP_PUSH", "CLIP_PULL"};
+        for (int i = 0; i < 2; i++) {
+            int slotIdx = 12 + i;
+            String lbl = customLabels.containsKey(slotIdx) ? customLabels.get(slotIdx) : extraDefLabels[i];
+            HudAction act = customActions.get(slotIdx);
+            boolean hasCustom = (act != null);
+            if (!hasCustom) {
+                act = extraDefActions[i];
+            }
+            int code = (act != null && act.code > 0) ? act.code : 0;
 
-        KeyData clipPull = new KeyData("CLIP↓", 0, 1f, false);
-        clipPull.isWing = true;
-        clipPull.isRight = true;
-        clipPull.wingIndex = 13;
-        clipPull.customAction = HudAction.system("clipboard_pull");
-        clipPull.internalLabel = "CLIP_PULL";
-        mWingKeys.add(clipPull);
+            KeyData k = new KeyData(lbl, code, 1f, false);
+            k.isWing = true;
+            k.isRight = true;
+            k.wingIndex = slotIdx;
+            k.customAction = act;
+            k.internalLabel = hasCustom ? wingInternalLabel(lbl, code, true) : extraDefInternal[i];
+            mWingKeys.add(k);
+        }
     }
 
     // Map wing nut phu sang internal modifier de combo duoc voi phim chu.

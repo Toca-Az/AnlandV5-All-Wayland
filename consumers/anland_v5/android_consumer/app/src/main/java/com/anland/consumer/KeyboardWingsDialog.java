@@ -37,6 +37,8 @@ public final class KeyboardWingsDialog {
             {"ESC", "TAB", "CTRL", "ALT", "SHIFT", "SUPER"};
     private static final String[] RIGHT_WING_DEFAULTS =
             {"DEL", "▲", "PGUP", "◀", "▼", "▶"};
+    private static final String[] EXTRA_WING_DEFAULTS =
+            {"CLIP↑", "CLIP↓"};
 
     private KeyboardWingsDialog() {}
 
@@ -45,11 +47,20 @@ public final class KeyboardWingsDialog {
         final String label;
         final int scanCode;
         final boolean modifier;
+        final String systemCommand;
 
         Preset(String label, int scanCode, boolean modifier) {
             this.label = label;
             this.scanCode = scanCode;
             this.modifier = modifier;
+            this.systemCommand = null;
+        }
+
+        Preset(String label, String systemCommand) {
+            this.label = label;
+            this.scanCode = 0;
+            this.modifier = false;
+            this.systemCommand = systemCommand;
         }
     }
 
@@ -65,9 +76,10 @@ public final class KeyboardWingsDialog {
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(dp(activity, 16), dp(activity, 8), dp(activity, 16), dp(activity, 8));
 
-        final String[] labels = new String[12];
+        final String[] labels = new String[14];
         System.arraycopy(LEFT_WING_DEFAULTS, 0, labels, 0, LEFT_WING_DEFAULTS.length);
         System.arraycopy(RIGHT_WING_DEFAULTS, 0, labels, 6, RIGHT_WING_DEFAULTS.length);
+        System.arraycopy(EXTRA_WING_DEFAULTS, 0, labels, 12, EXTRA_WING_DEFAULTS.length);
         String saved = prefs(activity).getString(KEY_WINGS, null);
         if (saved != null) {
             try {
@@ -92,8 +104,9 @@ public final class KeyboardWingsDialog {
         header.setPadding(0, 0, 0, dp(activity, 12));
         content.addView(header);
 
-        addSection(activity, content, R.string.keyboard_wings_left, 0, labels, onChanged);
-        addSection(activity, content, R.string.keyboard_wings_right, 6, labels, onChanged);
+        addSection(activity, content, R.string.keyboard_wings_left, 0, 2, 3, labels, onChanged);
+        addSection(activity, content, R.string.keyboard_wings_right, 6, 2, 3, labels, onChanged);
+        addSection(activity, content, R.string.keyboard_wings_extra, 12, 1, 2, labels, onChanged);
 
         ScrollView scroll = new ScrollView(activity);
         scroll.addView(content);
@@ -128,7 +141,7 @@ public final class KeyboardWingsDialog {
     }
 
     private static void addSection(Activity activity, LinearLayout parent, int titleRes,
-                                   int baseIndex, String[] labels, Runnable onChanged) {
+                                   int baseIndex, int rows, int cols, String[] labels, Runnable onChanged) {
         TextView title = new TextView(activity);
         title.setText(titleRes);
         title.setTextSize(14);
@@ -136,7 +149,7 @@ public final class KeyboardWingsDialog {
         title.setPadding(0, dp(activity, 8), 0, dp(activity, 4));
         parent.addView(title);
 
-        for (int row = 0; row < 2; row++) {
+        for (int row = 0; row < rows; row++) {
             LinearLayout rowView = new LinearLayout(activity);
             rowView.setOrientation(LinearLayout.HORIZONTAL);
             LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
@@ -144,8 +157,8 @@ public final class KeyboardWingsDialog {
             if (row > 0) rowParams.topMargin = dp(activity, 4);
             parent.addView(rowView, rowParams);
 
-            for (int col = 0; col < 3; col++) {
-                int index = baseIndex + row * 3 + col;
+            for (int col = 0; col < cols; col++) {
+                int index = baseIndex + row * cols + col;
                 Button button = new Button(activity);
                 button.setText(labels[index]);
                 button.setAllCaps(false);
@@ -179,10 +192,15 @@ public final class KeyboardWingsDialog {
                         targetButton.setText(defaultLabel(index));
                     } else {
                         Preset preset = presets.get(which - 1);
-                        HudAction action = preset.modifier
-                                ? HudAction.modifier(preset.scanCode)
-                                : HudAction.key(preset.scanCode);
-                        action.repeat = isRepeatable(preset.scanCode);
+                        HudAction action;
+                        if (preset.systemCommand != null) {
+                            action = HudAction.system(preset.systemCommand);
+                        } else {
+                            action = preset.modifier
+                                    ? HudAction.modifier(preset.scanCode)
+                                    : HudAction.key(preset.scanCode);
+                            action.repeat = isRepeatable(preset.scanCode);
+                        }
                         save(activity, index, preset.label, action);
                         targetButton.setText(preset.label);
                     }
@@ -192,11 +210,15 @@ public final class KeyboardWingsDialog {
     }
 
     private static String defaultLabel(int index) {
-        return index < 6 ? LEFT_WING_DEFAULTS[index] : RIGHT_WING_DEFAULTS[index - 6];
+        if (index < 6) return LEFT_WING_DEFAULTS[index];
+        if (index < 12) return RIGHT_WING_DEFAULTS[index - 6];
+        return EXTRA_WING_DEFAULTS[index - 12];
     }
 
     private static List<Preset> presets() {
         List<Preset> presets = new ArrayList<>();
+        presets.add(new Preset("CLIP↑", "clipboard_push"));
+        presets.add(new Preset("CLIP↓", "clipboard_pull"));
         presets.add(new Preset("CTRL", 29, true));
         presets.add(new Preset("ALT", 56, true));
         presets.add(new Preset("SHIFT", 42, true));

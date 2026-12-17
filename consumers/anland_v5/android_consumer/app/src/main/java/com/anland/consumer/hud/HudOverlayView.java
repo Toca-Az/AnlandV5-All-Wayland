@@ -103,9 +103,6 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
     private final Paint mQuickActionBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mQuickActionTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mGridPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint mBannerFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint mBannerStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint mBannerTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final List<Float> mActiveVerticalGuides = new ArrayList<>();
     private final List<Float> mActiveHorizontalGuides = new ArrayList<>();
     // Self-edge guides (dragged button edges). Separated to draw with different color
@@ -330,13 +327,6 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
         mGridPaint.setColor(0x22FFFFFF);
         mGridPaint.setStrokeWidth(1f);
         mGridPaint.setStyle(Paint.Style.STROKE);
-
-        mBannerTextPaint.setColor(Color.WHITE);
-        mBannerTextPaint.setFakeBoldText(true);
-        mBannerTextPaint.setTextAlign(Paint.Align.CENTER);
-
-        mBannerStrokePaint.setStyle(Paint.Style.STROKE);
-        mBannerStrokePaint.setStrokeWidth(1.5f);
 
         setWillNotDraw(false);
         loadProfile();
@@ -2266,11 +2256,6 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
                 // Delete (Trash can)
                 drawActionPillWithIcon(canvas, p3, pillY, pillW, pillH, 0xFF3A3A3A, 0x55F38BA8, HudVectorIcons.ICON_DELETE, 0xFFF38BA8, density);
             }
-
-            // 5. Bottom-center daemon status banner (only when we know the host)
-            if (mHost != null) {
-                drawDaemonBanner(canvas, w, h, density);
-            }
         }
     }
 
@@ -2289,38 +2274,6 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
 
         mQuickActionTextPaint.setColor(iconColor);
         HudVectorIcons.drawIcon(canvas, iconId, x + w * 0.5f, y + h * 0.5f, 15f * density, mQuickActionTextPaint);
-    }
-
-    private void drawDaemonBanner(Canvas canvas, float w, float h, float density) {
-        boolean nativeReady = mHost.isNativeReady();
-        float bannerH = 26f * density;
-        float bannerW = Math.min(w - 60f * density, 240f * density);
-        float left = (w - bannerW) / 2f;
-        float bottomMargin = Math.max(mInsetBottom, getSystemNavigationBarHeight(getContext())) + 8f * density;
-        float top = h - bannerH - bottomMargin;
-        if (top < 16f * density) top = 16f * density;
-
-        mBannerFillPaint.setStyle(Paint.Style.FILL);
-        mBannerFillPaint.setColor(nativeReady ? 0xEE14281A : 0xEE301616);
-        float radius = bannerH / 2f;
-        canvas.drawRoundRect(left, top, left + bannerW, top + bannerH, radius, radius, mBannerFillPaint);
-
-        mBannerStrokePaint.setColor(nativeReady ? 0x88A6E3A1 : 0x88F38BA8);
-        canvas.drawRoundRect(left, top, left + bannerW, top + bannerH, radius, radius, mBannerStrokePaint);
-
-        // Status indicator dot
-        mBannerFillPaint.setColor(nativeReady ? M3.COLOR_SUCCESS : M3.COLOR_ERROR);
-        float dotX = left + 14f * density;
-        float dotY = top + bannerH / 2f;
-        canvas.drawCircle(dotX, dotY, 3.5f * density, mBannerFillPaint);
-
-        // Text
-        mBannerTextPaint.setTextSize(11f * density);
-        float textY = top + bannerH / 2f - ((mBannerTextPaint.descent() + mBannerTextPaint.ascent()) * 0.5f);
-        String msg = getContext().getString(nativeReady
-                ? R.string.hud_overlay_daemon_connected
-                : R.string.hud_overlay_daemon_offline);
-        canvas.drawText(msg, left + bannerW / 2f + 4f * density, textY, mBannerTextPaint);
     }
 
     private void dispatchHudAction(HudAction action) {

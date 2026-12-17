@@ -447,7 +447,6 @@ public final class HudKeyPickerDialog {
         list.add(new KeyEntry(context.getString(R.string.hud_layout_1), HudAction.system("switch_layout_1")));
         list.add(new KeyEntry(context.getString(R.string.hud_layout_2), HudAction.system("switch_layout_2")));
         list.add(new KeyEntry(context.getString(R.string.hud_layout_3), HudAction.system("switch_layout_3")));
-        list.add(new KeyEntry(context.getString(R.string.hud_system_soft_keyboard), HudAction.system("toggle_ime")));
         list.add(new KeyEntry(context.getString(R.string.hud_system_virtual_keyboard), HudAction.system("toggle_vk")));
         list.add(new KeyEntry(context.getString(R.string.hud_system_toggle_hud_hidden), HudAction.system("toggle_hud_hidden")));
         list.add(new KeyEntry(context.getString(R.string.hud_system_settings), HudAction.system("open_settings")));
