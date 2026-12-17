@@ -258,9 +258,16 @@ public final class Touchpad {
         gestureScale = Math.max(50f, Math.min(4000f, scale));
     }
 
-    /** Set the acceleration strength (clamped to 0.5 ~ 10.0). */
+    private boolean mouseAccelEnabled = false;
+
+    /** Set the sensitivity / acceleration strength (clamped to 0.5 ~ 10.0). */
     void setAccelStrength(float strength) {
         mouseAccelStrength = Math.max(0.5f, Math.min(10.0f, strength));
+    }
+
+    /** Toggle speed-dependent pointer acceleration (false = linear multiplier). */
+    void setAccelEnabled(boolean enabled) {
+        mouseAccelEnabled = enabled;
     }
 
     /** Set the two-finger scroll distance per pixel of travel (0.05 ~ 5.0). */
@@ -704,14 +711,15 @@ public final class Touchpad {
 
                     if (smoothDx != 0f || smoothDy != 0f) {
                         // 计算移动距离（平滑后的欧式距离）
-                        float distance = (float) Math.hypot(smoothDx, smoothDy);
-
-                        // 改进的加速度曲线：以 10px 为参考阈值，使小位移也能获得明显加速
-                        float speedFactor = distance / 10.0f;
-                        // 使用 sigmoid-like 曲线：scale = 1 + (strength - 1) * (speed / (1 + speed))
-                        float dynamicScale = 1.0f + (mouseAccelStrength - 1.0f) * (speedFactor / (1.0f + speedFactor));
-                        // 限制范围，防止失控（最大不超过 10 倍）
-                        dynamicScale = Math.max(0.3f, Math.min(10.0f, dynamicScale));
+                        float dynamicScale;
+                        if (mouseAccelEnabled) {
+                            float distance = (float) Math.hypot(smoothDx, smoothDy);
+                            float speedFactor = distance / 10.0f;
+                            dynamicScale = 1.0f + (mouseAccelStrength - 1.0f) * (speedFactor / (1.0f + speedFactor));
+                            dynamicScale = Math.max(0.3f, Math.min(10.0f, dynamicScale));
+                        } else {
+                            dynamicScale = mouseAccelStrength;
+                        }
 
                         float moveX = smoothDx * dynamicScale;
                         float moveY = smoothDy * dynamicScale;
@@ -1036,25 +1044,26 @@ public final class Touchpad {
     }
 
     private float[] applySmoothing(float rawDx, float rawDy) {
-        float deadDx = Math.abs(rawDx) < DEAD_ZONE ? 0f : rawDx;
-        float deadDy = Math.abs(rawDy) < DEAD_ZONE ? 0f : rawDy;
-
-        if (deadDx == 0f && deadDy == 0f) {
+        if (rawDx == 0f && rawDy == 0f) {
             return new float[]{0f, 0f};
         }
 
-        if (!smoothInitialized) {
-            smoothedDx = deadDx;
-            smoothedDy = deadDy;
-            smoothInitialized = true;
+        if (!mouseAccelEnabled) {
+            // 线性模式下不做指数低通滞后，直接累积亚像素微位移，避免起步丢帧/粘滞。
+            accumulatedX += rawDx;
+            accumulatedY += rawDy;
         } else {
-            smoothedDx = SMOOTHING_FACTOR * deadDx + (1 - SMOOTHING_FACTOR) * smoothedDx;
-            smoothedDy = SMOOTHING_FACTOR * deadDy + (1 - SMOOTHING_FACTOR) * smoothedDy;
+            if (!smoothInitialized) {
+                smoothedDx = rawDx;
+                smoothedDy = rawDy;
+                smoothInitialized = true;
+            } else {
+                smoothedDx = SMOOTHING_FACTOR * rawDx + (1 - SMOOTHING_FACTOR) * smoothedDx;
+                smoothedDy = SMOOTHING_FACTOR * rawDy + (1 - SMOOTHING_FACTOR) * smoothedDy;
+            }
+            accumulatedX += smoothedDx;
+            accumulatedY += smoothedDy;
         }
-
-        // 累积阈值大幅降低，让移动更加连续
-        accumulatedX += smoothedDx;
-        accumulatedY += smoothedDy;
 
         float outX = 0f;
         float outY = 0f;

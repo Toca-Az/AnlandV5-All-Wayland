@@ -45,7 +45,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 public class MainActivity extends Activity
-        implements SurfaceHolder.Callback, SystemIME.Host, ImmersiveMode.Host {
+        implements SurfaceHolder.Callback, ImmersiveMode.Host {
     private static final String TAG = "Anland";
     private static final String KEY_USE_HUD_OVERLAY = "use_hud_overlay";
 
@@ -65,7 +65,6 @@ public class MainActivity extends Activity
     private long lastReconnectTimeMs;
     private int connectedW;
     private int connectedH;
-    private static final String KEY_BOUND_KEYCODE = "bound_keycode";
     private static final String KEY_SOCKET_PATH = "socket_path";
     private static final String KEY_USE_ROOT = "use_root";
     static final String KEY_TOPAPP = "topapp_scheduling";
@@ -108,9 +107,6 @@ public class MainActivity extends Activity
                     clipboard = entry.clipboard;
                     if (hasWindowFocus() && clipboard != null) {
                         clipboard.pushClipboard();
-                    }
-                    if (systemIme != null) {
-                        systemIme.setNative(mNative);
                     }
                     if (surfaceReady && surfaceView != null) {
                         if (viewWidth > 0 && viewHeight > 0) {
@@ -181,9 +177,6 @@ public class MainActivity extends Activity
     // Linux input-event-codes.h: KEY_BACK (the browser-back key).
     // When on, the soft keyboard floats over the display instead of shrinking
     // it, so the surface keeps its full size. See relayout().
-    private static final String KEY_KEYBOARD_FLOATING = "keyboard_floating";
-    private boolean mKeyboardFloating = false;
-    // Persistent "tap to open Settings" notification, toggleable in Settings > General.
     private static final String KEY_NOTIFICATION_ENABLED = "settings_notification";
     private static final String KEY_KEEPALIVE_GUIDE_SHOWN = "keepalive_guide_shown";
     private static final String KEY_AUTO_STRETCH = "auto_stretch";
@@ -191,8 +184,6 @@ public class MainActivity extends Activity
     private float surfaceOffsetX = 0f;
     private float surfaceOffsetY = 0f;
     private float surfaceScale = 1f;
-    // System soft-keyboard bridge: hidden input, text forwarding and toggle.
-    private SystemIME systemIme;
     private int displayScale120 = 120;
     private int mImeBottom = 0;   // last IME bottom inset
     private com.anland.consumer.hud.HudOverlayView mHudOverlay;
@@ -230,14 +221,15 @@ public class MainActivity extends Activity
     // last scrolling event until the next deliberate tap.
     public static final String KEY_PAD_TAP = "pad_tap";
     public static final String KEY_PAD_SCROLL_GUARD_MS = "pad_scroll_guard_ms";
-    public static final String KEY_PAD_DEBUG = "pad_debug";
     // Capture an external mouse/touchpad as a relative pointer so it cannot reach
     // the Android screen edges. This is deliberately opt-in: existing installations
     // keep the old absolute-pointer behaviour until the user enables it.
     public static final String KEY_POINTER_CAPTURE = "pointer_capture";
+    public static final String KEY_POINTER_ACCEL = "pointer_acceleration";
 
     // Routing gate: when on, non-mouse touches go to the on-screen touchpad.
     private boolean isTouchpadMode = true;
+    private boolean disableMultiFingerGestures = false;
     // The two touch devices, same gesture logic, different input space (see
     // Touchpad): the on-screen one reads the screen, the captured one reads a
     // physical pad's own coordinate range.
@@ -278,6 +270,7 @@ public class MainActivity extends Activity
     // Raw hardware-touchpad coordinate state while pointer capture is active.
     // Gesture recognition itself belongs to Touchpad above.
     private float capturedTouchpadAccel = 1.0f;
+    private boolean pointerAccelEnabled = false;
     private float touchpadScrollSpeed = Touchpad.DEFAULT_SCROLL_SPEED;
     private boolean touchpadScrollReversed = false;
     /** Raw mouse speed at which half of the configured acceleration is applied. */
@@ -842,7 +835,6 @@ public class MainActivity extends Activity
         // intercepts them before the focused child handles them.
         surfaceView.setFocusable(true);
         surfaceView.setFocusableInTouchMode(true);
-        systemIme = new SystemIME(this, this, mNative);
 
         // Pointer-captured mouse/touchpad events are dispatched by ViewRootImpl to the
         // focused view hierarchy, not to Activity.onGenericMotionEvent(). Intercept
@@ -917,13 +909,9 @@ public class MainActivity extends Activity
         root.addView(surfaceView, new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT));
-        // 1x1 so the IME target never overlaps the surface and steals touches.
-        root.addView(systemIme.getInputView(), new FrameLayout.LayoutParams(1, 1));
 
         mRoot = root;
         mDensity = getResources().getDisplayMetrics().density;
-        mKeyboardFloating = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-            .getBoolean(KEY_KEYBOARD_FLOATING, false);
 
         SharedPreferences hudPrefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         mHudOverlay = new com.anland.consumer.hud.HudOverlayView(this, hudPrefs,
@@ -945,7 +933,6 @@ public class MainActivity extends Activity
                 if (mNative != null) mNative.sendMouseScroll(axis, value);
             }
             @Override public void toggleSystemKeyboard() {
-                if (systemIme != null) systemIme.toggleSystemKeyboard();
             }
             @Override public void toggleVirtualKeyboard() {
                 MainActivity.this.toggleVirtualKeyboard();
@@ -1069,20 +1056,6 @@ public class MainActivity extends Activity
         surfaceView.getHolder().addCallback(this);
 
         root.setOnApplyWindowInsetsListener((v, insets) -> {
-            // When the IME hides by any means (toggle, system back, or the IME's
-            // own close button), release the hidden input so its focus state
-            // stays in sync — otherwise reopening needs a second press.
-            // Ignore the initial hidden-inset dispatch while a show request is
-            // settling.  That dispatch can arrive between requestFocus() and
-            // showSoftInput(), and disabling the target there makes the first
-            // bound-key press appear to do nothing.
-            boolean imeWasVisible = mImeBottom > 0;
-            if (!insets.isVisible(WindowInsets.Type.ime()) && imeWasVisible) {
-                View focused = getCurrentFocus();
-                systemIme.releaseHiddenInput();
-                if (focused == systemIme.getInputView() || getCurrentFocus() == null)
-                    surfaceView.requestFocus();
-            }
             applyImeInset(insets);
             return v.onApplyWindowInsets(insets);
         });
@@ -1325,9 +1298,11 @@ public class MainActivity extends Activity
     private void applyTouchpadPrefs(SharedPreferences prefs) {
         capturedTouchpadAccel = Math.max(0.5f,
                 Math.min(10.0f, prefs.getFloat(KEY_MOUSE_ACCEL, 1.0f)));
+        pointerAccelEnabled = prefs.getBoolean(KEY_POINTER_ACCEL, false);
         touchpadScrollSpeed = Math.max(0.05f,
                 Math.min(5.0f, prefs.getFloat(KEY_SCROLL_SPEED, Touchpad.DEFAULT_SCROLL_SPEED)));
         touchpadScrollReversed = prefs.getBoolean(KEY_SCROLL_REVERSE, false);
+        disableMultiFingerGestures = prefs.getBoolean(KEY_DISABLE_MULTI_FINGER_GESTURES, false);
         applyTouchpadPrefs(prefs, screenTouchpad);
         applyTouchpadPrefs(prefs, capturedTouchpad);
     }
@@ -1341,9 +1316,10 @@ public class MainActivity extends Activity
         if (pad != screenTouchpad)
             pad.setTapFilter(prefs.getBoolean(KEY_PAD_TAP, true),
                     prefs.getInt(KEY_PAD_SCROLL_GUARD_MS, 0),
-                    prefs.getBoolean(KEY_PAD_DEBUG, false));
+                    false);
         pad.setAccelStrength(Math.max(0.5f,
                 Math.min(10.0f, prefs.getFloat(KEY_MOUSE_ACCEL, 1.0f))));
+        pad.setAccelEnabled(pointerAccelEnabled);
         pad.setScrollSpeed(prefs.getFloat(KEY_SCROLL_SPEED,
                 Touchpad.DEFAULT_SCROLL_SPEED));
         pad.setScrollReversed(prefs.getBoolean(KEY_SCROLL_REVERSE, false));
@@ -1392,7 +1368,8 @@ public class MainActivity extends Activity
      *  An immersive session overrides both: the pointer is already grabbed at the
      *  evdev level, so Android's capture would only fight with it. */
     private boolean pointerCaptureWanted() {
-        return !immersiveActive && (pointerCaptureEnabled || captureMouseForced);
+        boolean directPointers = immersive != null && immersive.usesDirectControllers();
+        return !directPointers && (pointerCaptureEnabled || captureMouseForced);
     }
 
     /** Called from the native event thread when the producer sets a consumer var.
@@ -1693,13 +1670,35 @@ public class MainActivity extends Activity
             switch (action) {
                 case MotionEvent.ACTION_DOWN:
                     setCapturedTouchpadBaseline(event, -1);
+                    for (int i = 0; i < event.getHistorySize(); i++) {
+                        float rx = capturedTouchpadAxis(event, MotionEvent.AXIS_RELATIVE_X, 0, i);
+                        float ry = capturedTouchpadAxis(event, MotionEvent.AXIS_RELATIVE_Y, 0, i);
+                        if (rx != 0f || ry != 0f) sendCapturedTouchpadMotion(rx, ry);
+                    }
+                    {
+                        float rx = capturedTouchpadAxis(event, MotionEvent.AXIS_RELATIVE_X, 0, -1);
+                        float ry = capturedTouchpadAxis(event, MotionEvent.AXIS_RELATIVE_Y, 0, -1);
+                        if (rx != 0f || ry != 0f) sendCapturedTouchpadMotion(rx, ry);
+                    }
                     buttonDragLastX.clear();
                     buttonDragLastY.clear();
                     break;
                 case MotionEvent.ACTION_POINTER_DOWN:
-                case MotionEvent.ACTION_POINTER_UP:
                     // A pointer-count transition must not create a cursor jump.
                     capturedTouchpadBaselineValid = false;
+                    buttonDragLastX.clear();
+                    buttonDragLastY.clear();
+                    break;
+                case MotionEvent.ACTION_POINTER_UP:
+                    if (pointerCount == 2) {
+                        int remIdx = (event.getActionIndex() == 0) ? 1 : 0;
+                        capturedTouchpadLastCentroidX = event.getX(remIdx);
+                        capturedTouchpadLastCentroidY = event.getY(remIdx);
+                        capturedTouchpadBaselinePointers = 1;
+                        capturedTouchpadBaselineValid = true;
+                    } else {
+                        capturedTouchpadBaselineValid = false;
+                    }
                     buttonDragLastX.clear();
                     buttonDragLastY.clear();
                     break;
@@ -1857,11 +1856,16 @@ public class MainActivity extends Activity
     private void sendCapturedTouchpadMotion(float dx, float dy) {
         if (dx == 0f && dy == 0f)
             return;
-        float distance = (float) Math.hypot(dx, dy);
-        float speed = distance / 10.0f;
-        float scale = 1.0f + (capturedTouchpadAccel - 1.0f)
-                * (speed / (1.0f + speed));
-        scale = Math.max(0.3f, Math.min(10.0f, scale));
+        float scale;
+        if (pointerAccelEnabled) {
+            float distance = (float) Math.hypot(dx, dy);
+            float speed = distance / 10.0f;
+            scale = 1.0f + (capturedTouchpadAccel - 1.0f)
+                    * (speed / (1.0f + speed));
+            scale = Math.max(0.3f, Math.min(10.0f, scale));
+        } else {
+            scale = capturedTouchpadAccel;
+        }
         movePointerBy(dx * scale, dy * scale);
     }
 
@@ -2068,8 +2072,6 @@ public class MainActivity extends Activity
 
         // Pick up a Keyboard-floating toggle made in Settings: update the bar's
         // backdrop and re-run the layout so the surface margin tracks the new mode.
-        mKeyboardFloating = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-            .getBoolean(KEY_KEYBOARD_FLOATING, false);
         refreshHudOverlay();
         if (virtualKeyboardView != null) {
             virtualKeyboardView.refreshKeyboardPreferences();
@@ -2251,9 +2253,6 @@ public class MainActivity extends Activity
             mNative = null;
         }
         clipboard = null;
-        if (systemIme != null) {
-            systemIme.setNative(null);
-        }
         if (mSessionBound) {
             unbindService(mSessionConnection);
             mSessionBound = false;
@@ -2500,7 +2499,7 @@ public class MainActivity extends Activity
     // keeps its full size (target 0). Default mode: shrink it above the IME.
     private void relayout() {
         if (surfaceView == null) return;
-        int target = mKeyboardFloating ? 0 : mImeBottom;
+        int target = mImeBottom;
 
         FrameLayout.LayoutParams lp =
             (FrameLayout.LayoutParams) surfaceView.getLayoutParams();
@@ -2608,43 +2607,6 @@ public class MainActivity extends Activity
         InputMethodManager imm = getSystemService(InputMethodManager.class);
         if (imm != null && getCurrentFocus() != null) {
             imm.hideSoftInputFromWindow(getCurrentFocus().getWindowToken(), 0);
-        }
-    }
-
-    /**
-     * Handle the user-bound soft-keyboard toggle in every key dispatch path.
-     * Accessibility interception runs before the Activity, so keeping this in
-     * one helper keeps the setting consistent for both routes.
-     */
-    private boolean handleSoftKeyboardToggleKey(KeyEvent event) {
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        int boundKeycode = prefs.getInt(KEY_BOUND_KEYCODE, -1);
-        if (boundKeycode == -1 || event.getKeyCode() != boundKeycode)
-            return false;
-
-        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0)
-            systemIme.toggleSystemKeyboard();
-        // Consume both the press and release. Once the IME owns focus, allowing
-        // the release to continue through the normal dispatch path can send a
-        // stray key-up to Linux and leave its key state stuck.
-        return true;
-    }
-
-    // ---- SystemIME.Host ----
-
-    @Override
-    public com.anland.consumer.hud.IModifierProvider getModifierProvider() {
-        return mHudOverlay;
-    }
-
-    // The IME was shown/hidden via SystemIME's toggle. In freeform mode the inset
-    // callback may not fire, so re-focus the surface here.
-    @Override
-    public void onImeVisibilityChanged(boolean visible) {
-        if (!visible && surfaceView != null) {
-            surfaceView.requestFocus();
-            if (mRoot != null)
-                mRoot.post(this::syncPointerCapture);
         }
     }
 
@@ -2980,10 +2942,15 @@ public class MainActivity extends Activity
     public void movePointerRelative(float dx, float dy, float speedCountsPerSecond) {
         if (dx == 0f && dy == 0f)
             return;
-        // The speed comes from the device's timestamps, never main-thread timing.
-        float speed = speedCountsPerSecond / RELATIVE_ACCEL_REFERENCE_COUNTS_PER_S;
-        float scale = 1.0f + (capturedTouchpadAccel - 1.0f) * (speed / (1.0f + speed));
-        scale = Math.max(0.3f, Math.min(10.0f, scale));
+        float scale;
+        if (pointerAccelEnabled) {
+            // The speed comes from the device's timestamps, never main-thread timing.
+            float speed = speedCountsPerSecond / RELATIVE_ACCEL_REFERENCE_COUNTS_PER_S;
+            scale = 1.0f + (capturedTouchpadAccel - 1.0f) * (speed / (1.0f + speed));
+            scale = Math.max(0.3f, Math.min(10.0f, scale));
+        } else {
+            scale = capturedTouchpadAccel;
+        }
         movePointerBy(dx * scale, dy * scale);
     }
 
@@ -3076,7 +3043,7 @@ public class MainActivity extends Activity
             if (cls == CLASSIFICATION_TWO_FINGER_SWIPE)
                 return handleTouchpadScroll(event);
             if (cls == CLASSIFICATION_MULTI_FINGER_SWIPE || cls == CLASSIFICATION_PINCH)
-                return handleTouchEvent(event);
+                return disableMultiFingerGestures || handleTouchEvent(event);
             return handleMouseEvent(event);
         }
         return handleTouchEvent(event);
@@ -3159,8 +3126,6 @@ public class MainActivity extends Activity
         // Swallow Android's duplicate KEYCODE_BACK so it does not release capture.
         if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && isMouseKeyEvent(event))
             return true;
-        if (handleSoftKeyboardToggleKey(event))
-            return true;
         // Discard Android events queued just before the helper's exclusive grab.
         return immersive != null && immersive.ownsGoldKeyboard()
                 && GoldKeyboard.matches(event.getDevice());
@@ -3169,10 +3134,6 @@ public class MainActivity extends Activity
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (handleSourceAwareKey(event))
-            return true;
-        // Before the repeat swallow: each repeat must become one more tap, so
-        // held-key auto-repeat still works (see handleImeDelTap).
-        if (handleImeDelTap(event))
             return true;
         if (event.getRepeatCount() > 0)
             return shouldPassThroughToAndroid(event)
@@ -3220,35 +3181,6 @@ public class MainActivity extends Activity
         // the accessibility-interception path so the normal Android Back
         // behaviour is unchanged when interception is off.
         return forwardKeyToLinux(event, true);
-    }
-
-    /**
-     * Backspace while the soft keyboard is open is delivered as an instant
-     * press+release tap: LatinIME acts on the DEL ACTION_UP and consumes it,
-     * so a forwarded press would never see its release — the desktop then
-     * holds the key down and its own key repeat drains the field (Android
-     * apps delete on ACTION_DOWN and never depend on the UP; the desktop
-     * keys off the release instead). Repeats each become one more tap, so
-     * held-key auto-repeat still works.
-     *
-     * <p>Activity paths only: the accessibility interception receives both the
-     * DOWN and the UP itself (the IME never sees the key), so it keeps the
-     * ordinary press/release forwarding.
-     *
-     * @return true when the event was consumed
-     */
-    private boolean handleImeDelTap(KeyEvent event) {
-        if (event.getKeyCode() != KeyEvent.KEYCODE_DEL || !systemIme.isImeWanted())
-            return false;
-        if (event.getAction() == KeyEvent.ACTION_DOWN) {
-            int evdev = KeyResolver.resolveEvdevCode(event.getKeyCode(),
-                    event.getScanCode(), false);
-            if (evdev > 0) {
-                mNative.sendKey(0, evdev);
-                mNative.sendKey(1, evdev);
-            }
-        }
-        return true;   /* UP swallowed — already released with the tap */
     }
 
     private boolean forwardKeyToLinux(KeyEvent event) {
@@ -3322,8 +3254,6 @@ public class MainActivity extends Activity
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
         if (handleSourceAwareKey(event))
-            return true;
-        if (handleImeDelTap(event))
             return true;
         if (shouldPassThroughToAndroid(event))
             return super.onKeyUp(keyCode, event);
