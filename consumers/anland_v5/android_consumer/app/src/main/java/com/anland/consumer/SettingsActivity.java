@@ -56,7 +56,6 @@ import java.util.TreeSet;
 public class SettingsActivity extends Activity {
     private static final String TAG = "AnlandSettings";
     private static final String PREFS_NAME = "anland_settings";
-    private static final String KEY_BOUND_KEYCODE = "bound_keycode";
     private static final String KEY_SOCKET_PATH = "socket_path";
     private static final String KEY_SECOND_WINDOW_NAME = "second_window_name";
     private static final String KEY_SECOND_WINDOW_SOCKET = "second_window_socket";
@@ -70,7 +69,6 @@ public class SettingsActivity extends Activity {
     private static final String KEY_IMMERSIVE_SCANCODE = ImmersiveMode.KEY_SCANCODE;
     private static final String KEY_OPLUS_REFRESH_RATE_LOCK =
             OplusRefreshRateLease.KEY_ENABLED;
-    private static final String KEY_KEYBOARD_FLOATING = "keyboard_floating";
     public static final String KEY_DISPLAY_SCALE_120 = "display_scale_120";
     private static final int[] DPI_SCALE_120_VALUES = {120, 150, 180, 210, 240, 300, 360};
     private static final String KEY_LANDSCAPE_SPLIT_ARC =
@@ -91,6 +89,7 @@ public class SettingsActivity extends Activity {
     private static final String KEY_TOUCHPAD_MODE = "touchpad_mode";
     private static final String KEY_MOUSE_ACCEL = "mouse_speed";
     private static final String KEY_POINTER_CAPTURE = "pointer_capture";
+    private static final String KEY_POINTER_ACCEL = "pointer_acceleration";
     private static final String KEY_SCROLL_SPEED = "scroll_speed";
     private static final String KEY_SCROLL_REVERSE = "scroll_reverse";
     private static final String KEY_SCROLL_THRESHOLD = "touchpad_scroll_threshold";
@@ -100,11 +99,10 @@ public class SettingsActivity extends Activity {
             "disable_multi_finger_gestures";
     private static final String KEY_PAD_TAP = "pad_tap";
     private static final String KEY_PAD_SCROLL_GUARD_MS = "pad_scroll_guard_ms";
-    private static final String KEY_PAD_DEBUG = "pad_debug";
 
     // Latency presets: target buffer in ms (0 = auto). The user-visible labels live
     // in the R.array.latency_labels string-array, parallel to this array.
-    private static final int[] LATENCY_MS = {0, 1, 3, 5, 10, 20};
+    private static final int[] LATENCY_MS = {0, 16, 32, 48};
 
     // Which secondary page is on screen. Back walks up to the parent page;
     // Back from HOME exits the activity.
@@ -759,8 +757,6 @@ public class SettingsActivity extends Activity {
 
     private void buildVirtualKeyboardSection(LinearLayout root) {
         addSectionHeader(root, R.string.section_virtual_keyboard, 0);
-        // Constructing the row appends it to `root`.
-        new KeyBinding(root, KEY_BOUND_KEYCODE, null, R.string.bind_key_button);
 
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         Switch splitKeyboardSwitch = new Switch(this);
@@ -839,23 +835,6 @@ public class SettingsActivity extends Activity {
             getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
                 .putBoolean(KEY_HAPTIC_FEEDBACK, checked).apply());
         root.addView(hapticSwitch);
-
-        Switch raiseDesktopSwitch = new Switch(this);
-        raiseDesktopSwitch.setText(R.string.raise_desktop_for_soft_keyboard);
-        raiseDesktopSwitch.setTextSize(14);
-        raiseDesktopSwitch.setPadding(0, dp(8), 0, 0);
-        raiseDesktopSwitch.setChecked(!prefs.getBoolean(KEY_KEYBOARD_FLOATING, false));
-        raiseDesktopSwitch.setOnCheckedChangeListener((v, checked) ->
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                .putBoolean(KEY_KEYBOARD_FLOATING, !checked).apply());
-        root.addView(raiseDesktopSwitch);
-
-        TextView raiseDesktopHint = new TextView(this);
-        raiseDesktopHint.setText(R.string.raise_desktop_for_soft_keyboard_hint);
-        raiseDesktopHint.setTextSize(12);
-        raiseDesktopHint.setTextColor(Color.GRAY);
-        raiseDesktopHint.setPadding(0, dp(4), 0, dp(8));
-        root.addView(raiseDesktopHint);
 
         Switch hudSwitch = new Switch(this);
         hudSwitch.setText(R.string.hud_controls_switch);
@@ -1268,11 +1247,13 @@ public class SettingsActivity extends Activity {
     private void buildTouchpadSection(LinearLayout root) {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
 
-        // 触摸板模式开关
+        // 1. 基础控制
+        addSectionHeader(root, R.string.touchpad_section_basic, 0);
+
         Switch touchpadModeSwitch = new Switch(this);
         touchpadModeSwitch.setText(R.string.touchpad_mode_switch);
         touchpadModeSwitch.setTextSize(14);
-        touchpadModeSwitch.setPadding(0, dp(8), 0, 0);
+        touchpadModeSwitch.setPadding(0, dp(4), 0, 0);
         touchpadModeSwitch.setChecked(prefs.getBoolean(KEY_TOUCHPAD_MODE, false));
         touchpadModeSwitch.setOnCheckedChangeListener((v, checked) ->
                 getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
@@ -1286,44 +1267,8 @@ public class SettingsActivity extends Activity {
         touchpadHint.setPadding(0, dp(4), 0, dp(12));
         root.addView(touchpadHint);
 
-        Switch tapSwitch = new Switch(this);
-        tapSwitch.setText(R.string.pad_tap);
-        tapSwitch.setTextSize(14);
-        tapSwitch.setPadding(0, dp(8), 0, 0);
-        tapSwitch.setChecked(prefs.getBoolean(KEY_PAD_TAP, true));
-        tapSwitch.setOnCheckedChangeListener((v, checked) ->
-                prefs.edit().putBoolean(KEY_PAD_TAP, checked).apply());
-        root.addView(tapSwitch);
-
-        TextView padHint = new TextView(this);
-        padHint.setText(R.string.pad_tip);
-        padHint.setTextSize(12);
-        padHint.setTextColor(Color.GRAY);
-        padHint.setPadding(0, dp(4), 0, dp(8));
-        root.addView(padHint);
-
-        TextView guardValue = new TextView(this);
-        int guard = Math.max(0, Math.min(1000,
-                prefs.getInt(KEY_PAD_SCROLL_GUARD_MS, 0)));
-        guardValue.setText(getString(R.string.pad_guard, guard));
-        guardValue.setTextSize(14);
-        guardValue.setTextColor(Color.BLUE);
-        root.addView(guardValue);
-        SeekBar guardSeek = new SeekBar(this);
-        guardSeek.setMax(20);
-        guardSeek.setProgress(Math.round(guard / 50f));
-        guardSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
-                guardValue.setText(getString(R.string.pad_guard, progress * 50));
-                if (fromUser) prefs.edit().putInt(KEY_PAD_SCROLL_GUARD_MS, progress * 50).apply();
-            }
-            @Override public void onStartTrackingTouch(SeekBar bar) { }
-            @Override public void onStopTrackingTouch(SeekBar bar) { }
-        });
-        root.addView(guardSeek);
-
-        // External mouse pointer capture.  This is opt-in because it changes
-        // Android's mouse event mode from absolute coordinates to relative motion.
+        // External mouse pointer capture. Opt-in because it switches Android's
+        // mouse event mode from absolute coordinates to relative motion.
         Switch pointerCaptureSwitch = new Switch(this);
         pointerCaptureSwitch.setText(R.string.pointer_capture_switch);
         pointerCaptureSwitch.setTextSize(14);
@@ -1341,10 +1286,10 @@ public class SettingsActivity extends Activity {
         pointerCaptureHint.setPadding(0, dp(4), 0, dp(12));
         root.addView(pointerCaptureHint);
 
-        // 鼠标加速度（灵敏度）—— 范围 0.5 ~ 10.0
+        // 鼠标/触控板灵敏度 —— 范围 0.5 ~ 10.0
         LinearLayout accelLayout = new LinearLayout(this);
         accelLayout.setOrientation(LinearLayout.VERTICAL);
-        accelLayout.setPadding(0, dp(8), 0, dp(16));
+        accelLayout.setPadding(0, dp(8), 0, dp(12));
 
         TextView accelLabel = new TextView(this);
         accelLabel.setText(R.string.mouse_sensitivity_label);
@@ -1376,7 +1321,42 @@ public class SettingsActivity extends Activity {
         accelLayout.addView(accelSeek);
         root.addView(accelLayout);
 
-        // ===== 双指滚动 =====
+        Switch pointerAccelSwitch = new Switch(this);
+        pointerAccelSwitch.setText(R.string.pointer_accel_switch);
+        pointerAccelSwitch.setTextSize(14);
+        pointerAccelSwitch.setPadding(0, dp(4), 0, 0);
+        pointerAccelSwitch.setChecked(prefs.getBoolean(KEY_POINTER_ACCEL, false));
+        pointerAccelSwitch.setOnCheckedChangeListener((v, checked) ->
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                        .putBoolean(KEY_POINTER_ACCEL, checked).apply());
+        root.addView(pointerAccelSwitch);
+
+        TextView pointerAccelHint = new TextView(this);
+        pointerAccelHint.setText(R.string.pointer_accel_hint);
+        pointerAccelHint.setTextSize(12);
+        pointerAccelHint.setTextColor(Color.GRAY);
+        pointerAccelHint.setPadding(0, dp(4), 0, dp(12));
+        root.addView(pointerAccelHint);
+
+        // 2. 触摸板与滚动
+        addSectionHeader(root, R.string.touchpad_section_scroll, dp(16));
+
+        Switch tapSwitch = new Switch(this);
+        tapSwitch.setText(R.string.pad_tap);
+        tapSwitch.setTextSize(14);
+        tapSwitch.setPadding(0, dp(4), 0, 0);
+        tapSwitch.setChecked(prefs.getBoolean(KEY_PAD_TAP, true));
+        tapSwitch.setOnCheckedChangeListener((v, checked) ->
+                prefs.edit().putBoolean(KEY_PAD_TAP, checked).apply());
+        root.addView(tapSwitch);
+
+        TextView padHint = new TextView(this);
+        padHint.setText(R.string.pad_tip);
+        padHint.setTextSize(12);
+        padHint.setTextColor(Color.GRAY);
+        padHint.setPadding(0, dp(4), 0, dp(12));
+        root.addView(padHint);
+
         Switch reverseScrollSwitch = new Switch(this);
         reverseScrollSwitch.setText(R.string.scroll_reverse_switch);
         reverseScrollSwitch.setTextSize(14);
@@ -1394,7 +1374,9 @@ public class SettingsActivity extends Activity {
         reverseScrollHint.setPadding(0, dp(4), 0, dp(12));
         root.addView(reverseScrollHint);
 
-        // Disable pinch (two-finger spread) and three-or-more-finger gestures.
+        addFloatSlider(root, R.string.scroll_speed_label, R.string.scroll_speed_value,
+                null, KEY_SCROLL_SPEED, 0.05f, 3.0f, 0.05f, 0.5f);
+
         Switch disableMultiFingerSwitch = new Switch(this);
         disableMultiFingerSwitch.setText(R.string.disable_multi_finger_switch);
         disableMultiFingerSwitch.setTextSize(14);
@@ -1413,27 +1395,56 @@ public class SettingsActivity extends Activity {
         disableMultiFingerHint.setPadding(0, dp(4), 0, dp(12));
         root.addView(disableMultiFingerHint);
 
-        addFloatSlider(root, R.string.scroll_speed_label, R.string.scroll_speed_value,
-                null, KEY_SCROLL_SPEED, 0.05f, 3.0f, 0.05f, 0.5f);
-        addFloatSlider(root, R.string.scroll_threshold_label,
+        // 3. 高级手势参数（默认折叠）
+        final LinearLayout advancedBox = new LinearLayout(this);
+        advancedBox.setOrientation(LinearLayout.VERTICAL);
+        advancedBox.setVisibility(View.GONE);
+        advancedBox.setPadding(dp(8), dp(4), 0, dp(8));
+
+        final String advTitle = getString(R.string.touchpad_section_advanced);
+        TextView advToggle = new TextView(this);
+        advToggle.setText("▸ " + advTitle);
+        advToggle.setTextSize(15);
+        advToggle.setTypeface(null, Typeface.BOLD);
+        advToggle.setPadding(0, dp(16), 0, dp(8));
+        advToggle.setOnClickListener(v -> {
+            boolean show = advancedBox.getVisibility() != View.VISIBLE;
+            advancedBox.setVisibility(show ? View.VISIBLE : View.GONE);
+            advToggle.setText((show ? "▾ " : "▸ ") + advTitle);
+        });
+        root.addView(advToggle);
+        root.addView(advancedBox);
+
+        TextView guardValue = new TextView(this);
+        int guard = Math.max(0, Math.min(1000,
+                prefs.getInt(KEY_PAD_SCROLL_GUARD_MS, 0)));
+        guardValue.setText(getString(R.string.pad_guard, guard));
+        guardValue.setTextSize(14);
+        guardValue.setTextColor(Color.BLUE);
+        guardValue.setPadding(0, dp(4), 0, 0);
+        advancedBox.addView(guardValue);
+        SeekBar guardSeek = new SeekBar(this);
+        guardSeek.setMax(20);
+        guardSeek.setProgress(Math.round(guard / 50f));
+        guardSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                guardValue.setText(getString(R.string.pad_guard, progress * 50));
+                if (fromUser) prefs.edit().putInt(KEY_PAD_SCROLL_GUARD_MS, progress * 50).apply();
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) { }
+            @Override public void onStopTrackingTouch(SeekBar bar) { }
+        });
+        advancedBox.addView(guardSeek);
+
+        addFloatSlider(advancedBox, R.string.scroll_threshold_label,
                 R.string.threshold_factor_value, R.string.scroll_threshold_hint,
                 KEY_SCROLL_THRESHOLD, 0.05f, 3.0f, 0.05f, 0.5f);
-        addFloatSlider(root, R.string.move_threshold_label,
+        addFloatSlider(advancedBox, R.string.move_threshold_label,
                 R.string.threshold_factor_value, R.string.move_threshold_hint,
                 KEY_MOVE_THRESHOLD, 0.1f, 8.0f, 0.05f, 2.35f);
-        addFloatSlider(root, R.string.gesture_scale_label, R.string.gesture_scale_value,
+        addFloatSlider(advancedBox, R.string.gesture_scale_label, R.string.gesture_scale_value,
                 R.string.gesture_scale_hint,
                 KEY_GESTURE_SCALE, 100f, 3000f, 20f, 800f);
-
-        addSectionHeader(root, R.string.section_debug, dp(16));
-        Switch padDebug = new Switch(this);
-        padDebug.setText(R.string.pad_debug);
-        padDebug.setTextSize(14);
-        padDebug.setPadding(0, dp(4), 0, 0);
-        padDebug.setChecked(prefs.getBoolean(KEY_PAD_DEBUG, false));
-        padDebug.setOnCheckedChangeListener((v, checked) ->
-                prefs.edit().putBoolean(KEY_PAD_DEBUG, checked).apply());
-        root.addView(padDebug);
     }
 
     /**
@@ -1874,6 +1885,9 @@ public class SettingsActivity extends Activity {
         int idx = 0;
         for (int i = 0; i < LATENCY_MS.length; i++) {
             if (LATENCY_MS[i] == cur) { idx = i; break; }
+        }
+        if (idx == 0 && cur > 0) {
+            idx = cur <= 24 ? 1 : (cur <= 40 ? 2 : 3);
         }
         sp.setSelection(idx);
 

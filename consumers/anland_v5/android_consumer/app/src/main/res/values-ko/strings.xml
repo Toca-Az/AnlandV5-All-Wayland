@@ -185,11 +185,9 @@
     <!-- Audio latency presets -->
     <string-array name="latency_labels">
         <item>자동 (엔진 기본값)</item>
-        <item>초저지연 (~1 ms)</item>
-        <item>낮음 (~3 ms)</item>
-        <item>균형 (~5 ms)</item>
-        <item>안전 (~10 ms)</item>
-        <item>여유 (~20 ms)</item>
+        <item>초저지연 (16 ms 버퍼)</item>
+        <item>균형 (32 ms 버퍼)</item>
+        <item>안정 (48 ms 버퍼)</item>
     </string-array>
     <!-- Resolution presets -->
     <string-array name="res_preset_labels">

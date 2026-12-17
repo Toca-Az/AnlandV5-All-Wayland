@@ -185,11 +185,9 @@
     <!-- Audio latency presets -->
     <string-array name="latency_labels">
         <item>Auto (padrão do motor)</item>
-        <item>Ultra Baixo (~1 ms)</item>
-        <item>Baixo (~3 ms)</item>
-        <item>Equilibrado (~5 ms)</item>
-        <item>Seguro (~10 ms)</item>
-        <item>Tranquilo (~20 ms)</item>
+        <item>Baixa latência (buffer 16 ms)</item>
+        <item>Equilibrado (buffer 32 ms)</item>
+        <item>Estável (buffer 48 ms)</item>
     </string-array>
     <!-- Resolution presets -->
     <string-array name="res_preset_labels">

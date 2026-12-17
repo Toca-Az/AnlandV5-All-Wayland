@@ -218,11 +218,9 @@
     <!-- Audio latency presets -->
     <string-array name="latency_labels">
         <item>自動（引擎預設）</item>
-        <item>超低（約 1 毫秒）</item>
-        <item>低（約 3 毫秒）</item>
-        <item>均衡（約 5 毫秒）</item>
-        <item>安全（約 10 毫秒）</item>
-        <item>寬鬆（約 20 毫秒）</item>
+        <item>極速低延遲（16 ms 緩衝）</item>
+        <item>均衡（32 ms 緩衝）</item>
+        <item>高穩防爆音（48 ms 緩衝）</item>
     </string-array>
     <!-- Resolution presets -->
     <string-array name="res_preset_labels">

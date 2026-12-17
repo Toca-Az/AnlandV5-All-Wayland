@@ -27,6 +27,11 @@
     <string name="cat_keyboard_title">键盘与 HUD</string>
     <string name="cat_keyboard_subtitle">软键盘外观、切换键与浮动 HUD 控件</string>
     <string name="cat_touchpad_title">触摸板与鼠标</string>
+    <string name="touchpad_section_basic">基础控制</string>
+    <string name="touchpad_section_scroll">触摸板与滚动</string>
+    <string name="touchpad_section_advanced">高级手势参数</string>
+    <string name="pointer_accel_switch">指针加速度</string>
+    <string name="pointer_accel_hint">关闭（推荐）：采用线性灵敏度倍率，鼠标与触控板手感更稳定跟手；开启：随滑动速度动态加速。</string>
     <string name="cat_touchpad_subtitle">触摸板模式、指针捕获、手势与灵敏度</string>
     <string name="cat_connection_subtitle">套接字、root、麦克风、摄像头与音频延迟</string>
     <string name="cat_resolution_subtitle">输出分辨率与预设</string>
@@ -55,6 +60,7 @@
     <string name="keyboard_wings_title">自定义两侧翼键</string>
     <string name="keyboard_wings_left">左侧翼键</string>
     <string name="keyboard_wings_right">右侧翼键</string>
+    <string name="keyboard_wings_extra">剪贴板同步翼键</string>
     <string name="keyboard_wings_picker_title">选择按键功能</string>
     <string name="keyboard_wings_use_default">使用默认按键</string>
     <string name="keyboard_wings_reset">恢复默认</string>
@@ -336,11 +342,9 @@
     <!-- Audio latency presets -->
     <string-array name="latency_labels">
         <item>自动（引擎默认）</item>
-        <item>超低（约 1 毫秒）</item>
-        <item>低（约 3 毫秒）</item>
-        <item>均衡（约 5 毫秒）</item>
-        <item>安全（约 10 毫秒）</item>
-        <item>宽松（约 20 毫秒）</item>
+        <item>极速低延迟（16 ms 缓冲）</item>
+        <item>均衡（32 ms 缓冲）</item>
+        <item>高稳防爆音（48 ms 缓冲）</item>
     </string-array>
     <!-- Resolution presets -->
     <string-array name="res_preset_labels">

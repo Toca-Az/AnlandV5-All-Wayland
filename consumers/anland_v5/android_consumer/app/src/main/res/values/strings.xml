@@ -29,6 +29,11 @@
     <string name="cat_keyboard_title">Keyboard &amp; HUD</string>
     <string name="cat_keyboard_subtitle">Soft keyboard, toggle key &amp; floating HUD controls</string>
     <string name="cat_touchpad_title">Touchpad &amp; Mouse</string>
+    <string name="touchpad_section_basic">Basic Controls</string>
+    <string name="touchpad_section_scroll">Touchpad &amp; Scrolling</string>
+    <string name="touchpad_section_advanced">Advanced Gesture Tuning</string>
+    <string name="pointer_accel_switch">Pointer acceleration</string>
+    <string name="pointer_accel_hint">OFF (recommended): linear sensitivity multiplier for consistent mouse and touchpad feel. ON: speed-dependent acceleration curve.</string>
     <string name="cat_touchpad_subtitle">Touchpad mode, pointer capture, gestures &amp; sensitivity</string>
     <string name="cat_connection_subtitle">Socket, root, mic, camera &amp; audio latency</string>
     <string name="cat_resolution_subtitle">Output resolution &amp; presets</string>
@@ -59,6 +64,7 @@
     <string name="keyboard_wings_title">Customize thumb wings</string>
     <string name="keyboard_wings_left">Left wing</string>
     <string name="keyboard_wings_right">Right wing</string>
+    <string name="keyboard_wings_extra">Clipboard wing</string>
     <string name="keyboard_wings_picker_title">Choose key action</string>
     <string name="keyboard_wings_use_default">Use default key</string>
     <string name="keyboard_wings_reset">Reset defaults</string>
@@ -359,11 +365,9 @@
     <!-- Audio latency presets -->
     <string-array name="latency_labels">
         <item>Auto (engine default)</item>
-        <item>Ultra Low (~1 ms)</item>
-        <item>Low (~3 ms)</item>
-        <item>Balanced (~5 ms)</item>
-        <item>Safe (~10 ms)</item>
-        <item>Relaxed (~20 ms)</item>
+        <item>Low latency (16 ms buffer)</item>
+        <item>Balanced (32 ms buffer)</item>
+        <item>Stable (48 ms buffer)</item>
     </string-array>
 
     <!-- Resolution presets -->
