@@ -124,7 +124,7 @@ final class ImmersiveInputController {
     boolean enterAutomatically() {
         SharedPreferences prefs = prefs();
         ImmersiveInputSource current = ImmersiveInputSource.read(prefs);
-        boolean autoDefault = current == ImmersiveInputSource.KEYBOARD_ONLY;
+        boolean autoDefault = current.isLightweightDirect();
         if (!AutomaticImmersiveEntry.enabledFor(
                 prefs.getBoolean(ImmersiveMode.KEY_ENABLED, false),
                 prefs.getBoolean(KEY_AUTO_ENTER, autoDefault), current))
@@ -155,6 +155,11 @@ final class ImmersiveInputController {
     /** Controllers in physical modes are already visible through desktop evdev. */
     boolean usesDirectControllers() {
         return isActive() && runningSource.takesDevices();
+    }
+
+    /** Pointers in physical or keyboard+pointer modes are grabbed at evdev level. */
+    boolean usesDirectPointers() {
+        return isActive() && runningSource.takesPointers();
     }
 
     // ---- key routing -------------------------------------------------------

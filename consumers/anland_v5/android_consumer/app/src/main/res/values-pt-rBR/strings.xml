@@ -71,7 +71,7 @@
         <item>Anland assume os dispositivos (direto)</item>
         <item>Teclado Gold diretamente para o desktop</item>
         <item>Toque e ponteiros diretos + teclado Gold</item>
-        <item>Somente teclado (direto, manter tela sensível ao toque)</item>
+        <item>Teclado + mouse/touchpad (direto, manter tela sensível ao toque)</item>
     </string-array>
     <string name="immersive_source_unavailable">Requer o módulo Gold Keyboard Remaps, que não está instalado ou em execução.</string>
     <string name="immersive_auto_enter">Entrar automaticamente no modo imersivo</string>

@@ -12,7 +12,7 @@ final class AutomaticImmersiveEntry {
                               ImmersiveInputSource source) {
         return immersiveEnabled && autoEnabled
                 && (source == ImmersiveInputSource.EXISTING_UINPUT_BUS
-                    || source == ImmersiveInputSource.KEYBOARD_ONLY);
+                    || source.isLightweightDirect());
     }
 
     void arm(long now) {

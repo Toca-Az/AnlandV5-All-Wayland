@@ -187,9 +187,9 @@
     <string name="immersive_inputs_direct_blurb">Currently: Anland takes the physical event nodes itself, and Android cannot see them while it does. Requires root.</string>
     <string name="immersive_inputs_bus_hint">Gold remaps the keyboard; Anland takes its output exclusively and sends it directly to the desktop.</string>
     <string name="immersive_inputs_combined_hint">Anland takes touch, pointers and gamepads together with Gold\'s remapped keyboard output.</string>
-    <string name="immersive_inputs_keyboard_only_hint">Anland exclusively grabs physical keyboards and Consumer Control nodes while leaving touchscreens and pointers with Android.</string>
-    <string name="immersive_inputs_keyboard_only_scope">Requires root. Grabs external/Pogo keyboards and Consumer Control keys (Meta, Fn, media, brightness) on focus, and releases them immediately on focus loss. Touchscreens, mice and Android gestures stay unaffected.</string>
-    <string name="immersive_keyboard_only_auto_hint">Automatically grab keyboards when this app gains focus and release them when switching apps.</string>
+    <string name="immersive_inputs_keyboard_pointer_hint">Anland exclusively grabs physical keyboards, Consumer Control, mice and touchpads while leaving touchscreens with Android.</string>
+    <string name="immersive_inputs_keyboard_pointer_scope">Requires root. Grabs external/Pogo keyboards, Consumer Control keys, mice and physical touchpads via raw evdev on focus, and releases them immediately on focus loss. Touchscreens, HUD and Android gestures stay unaffected without Android pointer capture conflicts.</string>
+    <string name="immersive_keyboard_pointer_auto_hint">Automatically grab keyboards, mice and touchpads when this app gains focus and release them when switching apps.</string>
     <string name="section_kbd_key_policy">Media &amp; Function Key Policy</string>
     <string name="kbd_key_policy_hint">Choose whether each key passes through to Android (brightness, volume, system shortcuts), goes straight to Linux, or binds to another Linux key.</string>
     <string name="kbd_key_policy_android">Pass through to Android</string>
@@ -225,7 +225,7 @@
         <item>Anland takes the devices (direct)</item>
         <item>Gold keyboard directly to desktop</item>
         <item>Direct touch, pointers and gamepads + Gold keyboard</item>
-        <item>Keyboard only (direct, keep touchscreen)</item>
+        <item>Keyboard + mouse/touchpad (direct, keep touchscreen)</item>
     </string-array>
     <string name="immersive_source_unavailable">Requires the Gold Keyboard Remaps module, which is not installed or not running</string>
     <string name="immersive_auto_enter">Automatically enter immersive mode</string>
@@ -268,6 +268,7 @@
     <string name="pointer_capture_released">External pointer released. Click the desktop view to capture it again.</string>
     <string name="mouse_sensitivity_label">Touchpad Pointer Sensitivity (Acceleration)</string>
     <string name="mouse_accel_value">%1$.1fx</string>
+    <string name="mouse_pointer_speed_title">External mouse sensitivity</string>
     <string name="scroll_reverse_switch">Reverse scroll direction</string>
     <string name="scroll_reverse_hint">ON: content follows your fingers ("natural" scrolling). Applies to two-finger scrolling on both the on-screen and the physical touchpad.</string>
     <string name="scroll_speed_label">Two-finger scroll speed</string>

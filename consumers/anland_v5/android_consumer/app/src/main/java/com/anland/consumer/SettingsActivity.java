@@ -88,6 +88,7 @@ public class SettingsActivity extends Activity {
     // ===== 新增：触摸板 Key =====
     private static final String KEY_TOUCHPAD_MODE = "touchpad_mode";
     private static final String KEY_MOUSE_ACCEL = "mouse_speed";
+    private static final String KEY_EVDEV_MOUSE_SPEED = "evdev_mouse_speed";
     private static final String KEY_POINTER_CAPTURE = "pointer_capture";
     private static final String KEY_POINTER_ACCEL = "pointer_acceleration";
     private static final String KEY_SCROLL_SPEED = "scroll_speed";
@@ -419,10 +420,10 @@ public class SettingsActivity extends Activity {
         }
 
         final ImmersiveInputSource[] sources = {
-            ImmersiveInputSource.KEYBOARD_ONLY,
+            ImmersiveInputSource.KEYBOARD_AND_POINTER,
             ImmersiveInputSource.DIRECT_EVENT_NODES,
         };
-        int selectedIndex = (source == ImmersiveInputSource.KEYBOARD_ONLY) ? 0 : 1;
+        int selectedIndex = (source == ImmersiveInputSource.KEYBOARD_AND_POINTER) ? 0 : 1;
 
         String[] allSourceLabels = getResources().getStringArray(R.array.immersive_source_options);
         String[] sourceLabels = new String[sources.length];
@@ -500,9 +501,9 @@ public class SettingsActivity extends Activity {
         });
 
         setContent(root);
-        // Keyboard-only mode is discovered automatically;
+        // Keyboard-only and keyboard+pointer modes are discovered automatically;
         // full physical mode needs a node picker.
-        if (source == ImmersiveInputSource.KEYBOARD_ONLY) {
+        if (source.isLightweightDirect()) {
             Switch autoEnter = new Switch(this);
             autoEnter.setText(R.string.immersive_auto_enter);
             autoEnter.setTextSize(14);
@@ -514,7 +515,7 @@ public class SettingsActivity extends Activity {
             root.addView(autoEnter);
 
             TextView autoHint = new TextView(this);
-            autoHint.setText(R.string.immersive_keyboard_only_auto_hint);
+            autoHint.setText(R.string.immersive_keyboard_pointer_auto_hint);
             autoHint.setTextSize(13);
             autoHint.setTextColor(Color.GRAY);
             autoHint.setPadding(0, 0, 0, dp(8));
@@ -522,7 +523,7 @@ public class SettingsActivity extends Activity {
 
             addSectionHeader(root, R.string.section_immersive_inputs_scope, dp(16));
             TextView scope = new TextView(this);
-            scope.setText(R.string.immersive_inputs_keyboard_only_scope);
+            scope.setText(R.string.immersive_inputs_keyboard_pointer_scope);
             scope.setTextSize(13);
             scope.setTextColor(Color.GRAY);
             root.addView(scope);
@@ -540,8 +541,8 @@ public class SettingsActivity extends Activity {
                 return R.string.immersive_inputs_bus_hint;
             case DIRECT_PLUS_GOLD_KEYBOARD:
                 return R.string.immersive_inputs_combined_hint;
-            case KEYBOARD_ONLY:
-                return R.string.immersive_inputs_keyboard_only_hint;
+            case KEYBOARD_AND_POINTER:
+                return R.string.immersive_inputs_keyboard_pointer_hint;
             case DIRECT_EVENT_NODES:
             default:
                 return R.string.immersive_inputs_direct_blurb;
@@ -1320,6 +1321,41 @@ public class SettingsActivity extends Activity {
         });
         accelLayout.addView(accelSeek);
         root.addView(accelLayout);
+
+        // 外接鼠标直连灵敏度 (evdev) —— 范围 0.5 ~ 10.0，默认 1.5
+        LinearLayout mouseSpeedLayout = new LinearLayout(this);
+        mouseSpeedLayout.setOrientation(LinearLayout.VERTICAL);
+        mouseSpeedLayout.setPadding(0, dp(4), 0, dp(12));
+
+        TextView mouseSpeedLabel = new TextView(this);
+        mouseSpeedLabel.setText(R.string.mouse_pointer_speed_title);
+        mouseSpeedLabel.setTextSize(14);
+        mouseSpeedLayout.addView(mouseSpeedLabel);
+
+        final TextView mouseSpeedValue = new TextView(this);
+        mouseSpeedValue.setTextSize(14);
+        mouseSpeedValue.setTextColor(Color.BLUE);
+        mouseSpeedLayout.addView(mouseSpeedValue);
+
+        SeekBar mouseSpeedSeek = new SeekBar(this);
+        mouseSpeedSeek.setMax(190); // 0.5 ~ 10.0 step 0.05
+        float curMouseSpeed = prefs.getFloat(KEY_EVDEV_MOUSE_SPEED, MainActivity.DEFAULT_EVDEV_MOUSE_SPEED);
+        curMouseSpeed = Math.max(0.5f, Math.min(10.0f, curMouseSpeed));
+        mouseSpeedSeek.setProgress((int)((curMouseSpeed - 0.5f) / 0.05f));
+        mouseSpeedValue.setText(getString(R.string.mouse_accel_value, curMouseSpeed));
+        mouseSpeedSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                float val = 0.5f + progress * 0.05f;
+                mouseSpeedValue.setText(getString(R.string.mouse_accel_value, val));
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                        .putFloat(KEY_EVDEV_MOUSE_SPEED, val).apply();
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+        });
+        mouseSpeedLayout.addView(mouseSpeedSeek);
+        root.addView(mouseSpeedLayout);
 
         Switch pointerAccelSwitch = new Switch(this);
         pointerAccelSwitch.setText(R.string.pointer_accel_switch);

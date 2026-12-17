@@ -181,9 +181,9 @@
     <string name="immersive_inputs_direct_blurb">当前：Anland 自己接管物理 event 节点，接管期间安卓看不到这些设备。需要 root。</string>
     <string name="immersive_inputs_bus_hint">Gold 按配置重映射键盘，Anland 独占其输出并直接送入桌面。</string>
     <string name="immersive_inputs_combined_hint">Anland 同时接管触摸、指针、手柄和 Gold 重映射后的键盘输出。</string>
-    <string name="immersive_inputs_keyboard_only_hint">Anland 仅独占接管物理键盘和媒体控制键节点，触摸屏与指针仍归安卓。</string>
-    <string name="immersive_inputs_keyboard_only_scope">需要 root。获焦时自动独占接管外接/磁吸键盘及媒体控制键（Meta、Fn、媒体、亮度键），失焦或切后台立即释放。触摸屏、鼠标和安卓手势不受影响。</string>
-    <string name="immersive_keyboard_only_auto_hint">App 获焦时自动独占接管键盘，离开 App 时自动归还。</string>
+    <string name="immersive_inputs_keyboard_pointer_hint">Anland 仅独占接管物理键盘、媒体控制键、鼠标与实体触控板，触摸屏仍归安卓。</string>
+    <string name="immersive_inputs_keyboard_pointer_scope">需要 root。获焦时通过硬件 evdev 自动独占接管外接/磁吸键盘、媒体控制键、鼠标与实体触控板，失焦或切后台立即释放。触摸屏、HUD 与安卓手势完全不受影响，绕开安卓指针捕获冲突。</string>
+    <string name="immersive_keyboard_pointer_auto_hint">App 获焦时自动独占接管键盘、鼠标与触控板，离开 App 时自动归还。</string>
     <string name="section_kbd_key_policy">媒体键与功能键穿透/绑定</string>
     <string name="kbd_key_policy_hint">可为每个按键单独设置：穿透给 Android 系统处理（亮度/音量/系统快捷键）、直接发给 Linux 桌面，或绑定为指定桌面按键。</string>
     <string name="kbd_key_policy_android">穿透给 Android</string>
@@ -219,7 +219,7 @@
         <item>Anland 接管设备（直连）</item>
         <item>Gold 键盘直连桌面</item>
         <item>触摸、指针、手柄直连 + Gold 键盘</item>
-        <item>仅独占键盘（直连，保留触摸屏）</item>
+        <item>独占键盘 + 鼠标/触控板（直连，保留触摸屏）</item>
     </string-array>
     <string name="immersive_source_unavailable">需要 Gold Keyboard Remaps 模块，当前未安装或未运行</string>
     <string name="immersive_auto_enter">自动进入沉浸模式</string>
@@ -259,6 +259,7 @@
     <string name="pointer_capture_released">外接指针已释放。点击桌面画面可重新捕获。</string>
     <string name="mouse_sensitivity_label">触摸板指针灵敏度（加速度）</string>
     <string name="mouse_accel_value">%1$.1f 倍</string>
+    <string name="mouse_pointer_speed_title">外接鼠标灵敏度</string>
     <string name="scroll_reverse_switch">反向滚动</string>
     <string name="scroll_reverse_hint">开启后内容跟随手指移动（“自然滚动”）。对屏上触摸板和物理触摸板的双指滚动同时生效。</string>
     <string name="scroll_speed_label">双指滚动速度</string>

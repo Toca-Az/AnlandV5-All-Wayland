@@ -93,7 +93,7 @@
         <item>Anland 接管裝置（直連）</item>
         <item>Gold 鍵盤直連桌面</item>
         <item>觸控、指標直連 + Gold 鍵盤</item>
-        <item>僅獨占鍵盤（直連，保留觸控螢幕）</item>
+        <item>獨占鍵盤 + 滑鼠/觸控板（直連，保留觸控螢幕）</item>
     </string-array>
     <string name="immersive_source_unavailable">需要 Gold Keyboard Remaps 模組，目前未安裝或未執行</string>
     <string name="immersive_auto_enter">自動進入沉浸模式</string>
@@ -159,6 +159,7 @@
     <string name="pointer_capture_released">外接指標已釋放。點擊桌面畫面即可重新擷取。</string>
     <string name="mouse_sensitivity_label">觸控板指標靈敏度（加速度）</string>
     <string name="mouse_accel_value">%1$.1f 倍</string>
+    <string name="mouse_pointer_speed_title">外接滑鼠靈敏度</string>
     <!-- Connection -->
     <string name="socket_path_label">守護程序 socket 路徑</string>
     <string name="second_window_label">開啟第二個視窗（獨立守護程序與標題）</string>

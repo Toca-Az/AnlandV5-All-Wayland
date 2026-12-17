@@ -205,6 +205,8 @@ public class MainActivity extends Activity
     // ==================== 触摸板相关设置 ====================
     public static final String KEY_TOUCHPAD_MODE = "touchpad_mode";
     public static final String KEY_MOUSE_ACCEL = "mouse_speed"; // 名称仍为 speed，实际控制加速度强度
+    public static final String KEY_EVDEV_MOUSE_SPEED = "evdev_mouse_speed";
+    public static final float DEFAULT_EVDEV_MOUSE_SPEED = 1.5f;
     // Two-finger scroll tuning, shared by the on-screen and captured touchpads.
     public static final String KEY_SCROLL_SPEED = "scroll_speed";
     public static final String KEY_SCROLL_REVERSE = "scroll_reverse";
@@ -270,6 +272,7 @@ public class MainActivity extends Activity
     // Raw hardware-touchpad coordinate state while pointer capture is active.
     // Gesture recognition itself belongs to Touchpad above.
     private float capturedTouchpadAccel = 1.0f;
+    private float evdevMouseSpeed = DEFAULT_EVDEV_MOUSE_SPEED;
     private boolean pointerAccelEnabled = false;
     private float touchpadScrollSpeed = Touchpad.DEFAULT_SCROLL_SPEED;
     private boolean touchpadScrollReversed = false;
@@ -373,7 +376,7 @@ public class MainActivity extends Activity
             if (immersiveActive && mResumed && isOplusRefreshRateLockEnabled())
                 OplusRefreshRateLease.acquire(this);
         } else if (immersive != null && mResumed
-                && immersive.source() != ImmersiveInputSource.KEYBOARD_ONLY) {
+                && !immersive.source().isLightweightDirect()) {
             // Focus can flicker during a SurfaceView/display transition. Give the
             // window a short chance to regain focus before releasing input; a real
             // pause still tears the session down in onPause().
@@ -1298,6 +1301,8 @@ public class MainActivity extends Activity
     private void applyTouchpadPrefs(SharedPreferences prefs) {
         capturedTouchpadAccel = Math.max(0.5f,
                 Math.min(10.0f, prefs.getFloat(KEY_MOUSE_ACCEL, 1.0f)));
+        evdevMouseSpeed = Math.max(0.5f,
+                Math.min(10.0f, prefs.getFloat(KEY_EVDEV_MOUSE_SPEED, DEFAULT_EVDEV_MOUSE_SPEED)));
         pointerAccelEnabled = prefs.getBoolean(KEY_POINTER_ACCEL, false);
         touchpadScrollSpeed = Math.max(0.05f,
                 Math.min(5.0f, prefs.getFloat(KEY_SCROLL_SPEED, Touchpad.DEFAULT_SCROLL_SPEED)));
@@ -1368,7 +1373,7 @@ public class MainActivity extends Activity
      *  An immersive session overrides both: the pointer is already grabbed at the
      *  evdev level, so Android's capture would only fight with it. */
     private boolean pointerCaptureWanted() {
-        boolean directPointers = immersive != null && immersive.usesDirectControllers();
+        boolean directPointers = immersive != null && immersive.usesDirectPointers();
         return !directPointers && (pointerCaptureEnabled || captureMouseForced);
     }
 
@@ -1573,16 +1578,23 @@ public class MainActivity extends Activity
 
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_HOVER_MOVE) {
+            InputDevice dev = event.getDevice();
+            boolean isTouchpadDevice = dev != null
+                    && dev.supportsSource(InputDevice.SOURCE_TOUCHPAD);
             // Relative mouse samples can be batched.  Consume every historical
             // sample so fast movements do not lose deltas between frames.
-            // Same acceleration curve as the touchpads: a Bluetooth mouse is
-            // SOURCE_MOUSE_RELATIVE, and without this it would bypass the
-            // sensitivity setting entirely.
             for (int i = 0; i < event.getHistorySize(); i++) {
-                sendCapturedTouchpadMotion(event.getHistoricalX(0, i),
-                        event.getHistoricalY(0, i));
+                float hx = event.getHistoricalX(0, i);
+                float hy = event.getHistoricalY(0, i);
+                if (isTouchpadDevice)
+                    sendCapturedTouchpadMotion(hx, hy);
+                else
+                    sendCapturedMouseMotion(hx, hy);
             }
-            sendCapturedTouchpadMotion(event.getX(), event.getY());
+            if (isTouchpadDevice)
+                sendCapturedTouchpadMotion(event.getX(), event.getY());
+            else
+                sendCapturedMouseMotion(event.getX(), event.getY());
         }
 
         if (action == MotionEvent.ACTION_SCROLL) {
@@ -1853,20 +1865,27 @@ public class MainActivity extends Activity
         return span > 0f && size > 0 ? size / span : 0f;
     }
 
-    private void sendCapturedTouchpadMotion(float dx, float dy) {
+    private float computePointerScale(float baseSpeed, float speedRatio) {
+        if (!pointerAccelEnabled)
+            return baseSpeed;
+        float scale = 1.0f + (baseSpeed - 1.0f) * (speedRatio / (1.0f + speedRatio));
+        return Math.max(0.3f, Math.min(10.0f, scale));
+    }
+
+    private void sendCapturedPointerMotion(float dx, float dy, float baseSpeed) {
         if (dx == 0f && dy == 0f)
             return;
-        float scale;
-        if (pointerAccelEnabled) {
-            float distance = (float) Math.hypot(dx, dy);
-            float speed = distance / 10.0f;
-            scale = 1.0f + (capturedTouchpadAccel - 1.0f)
-                    * (speed / (1.0f + speed));
-            scale = Math.max(0.3f, Math.min(10.0f, scale));
-        } else {
-            scale = capturedTouchpadAccel;
-        }
+        float distance = (float) Math.hypot(dx, dy);
+        float scale = computePointerScale(baseSpeed, distance / 10.0f);
         movePointerBy(dx * scale, dy * scale);
+    }
+
+    private void sendCapturedMouseMotion(float dx, float dy) {
+        sendCapturedPointerMotion(dx, dy, evdevMouseSpeed);
+    }
+
+    private void sendCapturedTouchpadMotion(float dx, float dy) {
+        sendCapturedPointerMotion(dx, dy, capturedTouchpadAccel);
     }
 
     private void sendCapturedTouchpadScrollAxes(MotionEvent event, int historyPos) {
@@ -2942,16 +2961,11 @@ public class MainActivity extends Activity
     public void movePointerRelative(float dx, float dy, float speedCountsPerSecond) {
         if (dx == 0f && dy == 0f)
             return;
-        float scale;
-        if (pointerAccelEnabled) {
-            // The speed comes from the device's timestamps, never main-thread timing.
-            float speed = speedCountsPerSecond / RELATIVE_ACCEL_REFERENCE_COUNTS_PER_S;
-            scale = 1.0f + (capturedTouchpadAccel - 1.0f) * (speed / (1.0f + speed));
-            scale = Math.max(0.3f, Math.min(10.0f, scale));
-        } else {
-            scale = capturedTouchpadAccel;
-        }
-        movePointerBy(dx * scale, dy * scale);
+        // The speed comes from the device's timestamps, never main-thread timing.
+        float scale = computePointerScale(evdevMouseSpeed,
+                speedCountsPerSecond / RELATIVE_ACCEL_REFERENCE_COUNTS_PER_S);
+        float density = Math.max(1.0f, getResources().getDisplayMetrics().density);
+        movePointerBy(dx * scale * density, dy * scale * density);
     }
 
     @Override

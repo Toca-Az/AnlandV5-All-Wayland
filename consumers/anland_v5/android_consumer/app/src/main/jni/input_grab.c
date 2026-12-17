@@ -91,7 +91,7 @@
 #define GOLD_VENDOR 0xffff
 #define GOLD_PRODUCT 0xffff
 #define ANDROID_PASSTHROUGH_NAME "Anland Android Passthrough"
-enum input_source { SOURCE_PHYSICAL, SOURCE_GOLD, SOURCE_COMBINED, SOURCE_KEYBOARD };
+enum input_source { SOURCE_PHYSICAL, SOURCE_GOLD, SOURCE_COMBINED, SOURCE_KEYBOARD_POINTER };
 static enum input_source g_source = SOURCE_PHYSICAL;
 static int selected_physical_node(const char *path);
 
@@ -1236,7 +1236,7 @@ static int inspect_device(const char *path, struct dev_entry *out, int do_grab)
     }
     out->gold = have_id && id.vendor == GOLD_VENDOR && id.product == GOLD_PRODUCT &&
             strncmp(out->name, GOLD_NAME_PREFIX, sizeof(GOLD_NAME_PREFIX) - 1) == 0;
-    if (out->gold && (g_source == SOURCE_PHYSICAL || g_source == SOURCE_KEYBOARD)) {
+    if (out->gold && (g_source == SOURCE_PHYSICAL || g_source == SOURCE_KEYBOARD_POINTER)) {
         close(fd);
         return -1;
     }
@@ -1335,8 +1335,10 @@ static int inspect_device(const char *path, struct dev_entry *out, int do_grab)
             (g_source == SOURCE_GOLD || !selected_physical_node(path) ||
              (g_source == SOURCE_COMBINED && out->cls == IGRAB_CLASS_KEYBOARD &&
               !out->watch_only) ||
-             (g_source == SOURCE_KEYBOARD &&
-              (out->cls != IGRAB_CLASS_KEYBOARD ||
+             (g_source == SOURCE_KEYBOARD_POINTER &&
+              ((out->cls != IGRAB_CLASS_KEYBOARD &&
+                out->cls != IGRAB_CLASS_MOUSE &&
+                out->cls != IGRAB_CLASS_TOUCHPAD) ||
                (out->watch_only && g_session_toggle == 0))))) {
         close(fd);
         return -1;
@@ -2127,8 +2129,8 @@ int main(int argc, char **argv)
                 g_source = SOURCE_COMBINED;
             else if (strcmp(argv[i] + 7, "physical") == 0)
                 g_source = SOURCE_PHYSICAL;
-            else if (strcmp(argv[i] + 7, "keyboard") == 0)
-                g_source = SOURCE_KEYBOARD;
+            else if (strcmp(argv[i] + 7, "keyboard_pointer") == 0)
+                g_source = SOURCE_KEYBOARD_POINTER;
             else
                 return 2;
         } else if (strncmp(argv[i], "android_keys=", 13) == 0) {
@@ -2144,7 +2146,7 @@ int main(int argc, char **argv)
      * and screen-off still release them. Taking physical touch always requires
      * an escape key. */
     if (toggle < 0 || toggle > KEY_MAX ||
-            (toggle == 0 && g_source != SOURCE_GOLD && g_source != SOURCE_KEYBOARD)) {
+            (toggle == 0 && g_source != SOURCE_GOLD && g_source != SOURCE_KEYBOARD_POINTER)) {
         LOGE("refusing invalid toggle scancode (%d)", toggle);
         return 2;
     }

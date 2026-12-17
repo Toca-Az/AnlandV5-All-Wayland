@@ -72,7 +72,7 @@
         <item>Anland 가 장치를 직접接管 (direct)</item>
         <item>Gold 키보드를 데스크톱으로 직접 전달</item>
         <item>터치 및 포인터 직접 연결 + Gold 키보드</item>
-        <item>키보드만 독점 (직접 연결, 터치스크린 유지)</item>
+        <item>키보드 + 마우스/터치패드 독점 (직접 연결, 터치스크린 유지)</item>
     </string-array>
     <string name="immersive_source_unavailable">Gold Keyboard Remaps 모듈이 필요합니다. 설치되어 있지 않거나 실행 중이 아닙니다.</string>
     <string name="immersive_auto_enter">몰입 모드 자동 진입</string>

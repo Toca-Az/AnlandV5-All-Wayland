@@ -10,7 +10,7 @@ public class AutomaticImmersiveEntryTest {
         assertTrue(AutomaticImmersiveEntry.enabledFor(true, true,
                 ImmersiveInputSource.EXISTING_UINPUT_BUS));
         assertTrue(AutomaticImmersiveEntry.enabledFor(true, true,
-                ImmersiveInputSource.KEYBOARD_ONLY));
+                ImmersiveInputSource.KEYBOARD_AND_POINTER));
         assertFalse(AutomaticImmersiveEntry.enabledFor(true, true,
                 ImmersiveInputSource.DIRECT_PLUS_GOLD_KEYBOARD));
         assertFalse(AutomaticImmersiveEntry.enabledFor(true, true,
