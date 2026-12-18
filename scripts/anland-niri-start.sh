@@ -48,16 +48,41 @@ cleanup() {
 }
 trap cleanup TERM INT
 
+setup_user_runtime_dir() {
+    local user_name="$1"
+    local uid_val="$2"
+    local gid_val="$3"
+    local rdir="/tmp/runtime-${user_name}"
+    mkdir -p "$rdir"
+    chmod 0700 "$rdir" 2>/dev/null || true
+    chown "${uid_val}:${gid_val}" "$rdir" 2>/dev/null || true
+    ln -sfn /run/user/1000/wayland-1 "${rdir}/wayland-1"
+    ln -sfn /run/user/1000/pulse "${rdir}/pulse"
+    ln -sfn /tmp/pw-runtime/pipewire-0 "${rdir}/pipewire-0"
+    ln -sfn /tmp/pw-runtime/pipewire-0-manager "${rdir}/pipewire-0-manager"
+    ln -sfn /run/user/1000/anland-clipboard.sock "${rdir}/anland-clipboard.sock"
+}
+
+sync_runtime_permissions() {
+    chmod 0755 /tmp/pw-runtime 2>/dev/null || true
+    chmod 0777 /run/user/1000/wayland-1 /tmp/.X11-unix/X0 /tmp/pw-runtime/pipewire-0* 2>/dev/null || true
+}
+
 ensure_session_services() {
     if [ ! -S /tmp/dbus-anland ]; then
         /usr/bin/dbus-daemon --session --fork --address=unix:path=/tmp/dbus-anland || true
     fi
-    mkdir -p -m 0700 /tmp/pw-runtime /tmp/runtime-root
-    ln -sfn /run/user/1000/wayland-1 /tmp/runtime-root/wayland-1
-    ln -sfn /run/user/1000/pulse /tmp/runtime-root/pulse
-    ln -sfn /tmp/pw-runtime/pipewire-0 /tmp/runtime-root/pipewire-0
-    ln -sfn /tmp/pw-runtime/pipewire-0-manager /tmp/runtime-root/pipewire-0-manager
-    ln -sfn /run/user/1000/anland-clipboard.sock /tmp/runtime-root/anland-clipboard.sock
+    mkdir -p -m 0755 /tmp/pw-runtime
+    chmod 0755 /tmp/pw-runtime 2>/dev/null || true
+    setup_user_runtime_dir root 0 0
+    local home_dir user_name user_uid user_gid
+    for home_dir in /home/*; do
+        [ -d "$home_dir" ] || continue
+        user_name=$(basename "$home_dir")
+        if user_uid=$(id -u "$user_name" 2>/dev/null) && user_gid=$(id -g "$user_name" 2>/dev/null); then
+            setup_user_runtime_dir "$user_name" "$user_uid" "$user_gid"
+        fi
+    done
     if ! pgrep -x pipewire >/dev/null 2>&1; then
         /usr/bin/pipewire </dev/null >/tmp/pipewire.log 2>&1 &
         sleep 0.2
@@ -66,6 +91,7 @@ ensure_session_services() {
         sleep 0.2
         /usr/bin/pw-metadata -n settings 0 clock.force-quantum 512 >/dev/null 2>&1 || true
     fi
+    sync_runtime_permissions
     if ! pgrep -f "^/usr/local/bin/anland-wayland-bridge" >/dev/null 2>&1; then
         /usr/local/bin/anland-wayland-bridge --runtime-dir /run/user/1000 </dev/null >/tmp/anland-bridge.log 2>&1 &
     fi
@@ -127,6 +153,7 @@ while [ "$STOP_REQUESTED" -eq 0 ]; do
                 XDG_RUNTIME_DIR=/tmp/runtime-root /usr/libexec/xdg-desktop-portal </dev/null >/tmp/xdg-portal.log 2>&1 &
             fi
         fi
+        sync_runtime_permissions
         sleep 0.5
         CUR_INO=$(stat -c %i /run/user/1000/wayland-0 2>/dev/null || echo "")
         if [ -z "$CUR_INO" ] || [ "$CUR_INO" != "$SOCK_INO" ]; then
