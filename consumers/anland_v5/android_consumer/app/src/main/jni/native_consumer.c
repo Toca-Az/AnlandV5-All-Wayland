@@ -83,13 +83,11 @@ struct consumer_state {
     int cfg_screen_height;
     bool cfg_topapp_enable;
     char cfg_topapp_path[512];
-    int cfg_topapp_mode;
     char cfg_topapp_stops[192];
 
     /* Snapshot used by the topapp helper lifecycle after cfg_lock is released. */
     bool topapp_run_enable;
     char topapp_run_path[512];
-    int topapp_run_mode;
     char topapp_run_stops[192];
 
     /* Foreground-scheduling state, serialized by topapp_lock. */
@@ -659,7 +657,6 @@ Java_com_anland_consumer_Native_nativeCreate(JNIEnv *env, jclass clazz)
     pthread_mutex_init(&s->topapp_lock, NULL);
     pthread_mutex_init(&s->cb_lock, NULL);
     pthread_cond_init(&s->topapp_cv, NULL);
-    s->cfg_topapp_mode = 1;
     s->cfg_hdr_sdr_white_nits = (int)ANLAND_HDR_SDR_WHITE_NITS;
     s->cfg_hdr_content_gain_percent = (int)ANLAND_HDR_CONTENT_GAIN_DEFAULT_PERCENT;
     snprintf(s->cfg_socket_path, sizeof(s->cfg_socket_path), "%s", DEFAULT_WAYLAND_SOCKET);
@@ -771,7 +768,7 @@ JNIEXPORT void JNICALL
 Java_com_anland_consumer_Native_nativeConfigure(
     JNIEnv *env, jclass clazz, jlong handle, jstring socketPath, jboolean useRoot,
     jstring helperPath, jstring bridgePath, jboolean topappEnable, jstring topappPath,
-    jint topappMode, jstring topappStops, jboolean hdrEnabled, jboolean hdr10Supported)
+    jstring topappStops, jboolean hdrEnabled, jboolean hdr10Supported)
 {
     (void)clazz; (void)useRoot; (void)helperPath;
     struct consumer_state *s = STATE(handle);
@@ -787,7 +784,6 @@ Java_com_anland_consumer_Native_nativeConfigure(
     copy_jstring(env, bridgePath, s->cfg_bridge_path, sizeof(s->cfg_bridge_path));
     s->cfg_topapp_enable = (topappEnable == JNI_TRUE);
     copy_jstring(env, topappPath, s->cfg_topapp_path, sizeof(s->cfg_topapp_path));
-    s->cfg_topapp_mode = topappMode == 2 ? 2 : 1;
     copy_jstring(env, topappStops, s->cfg_topapp_stops, sizeof(s->cfg_topapp_stops));
     for (char *p = s->cfg_topapp_stops; *p; p++) {
         if ((unsigned char)*p < 0x20 || *p == 0x7f) {
@@ -795,9 +791,9 @@ Java_com_anland_consumer_Native_nativeConfigure(
             break;
         }
     }
-    LOGI("configured: socket=%s bridge=%s topapp=%d mode=%d stops=%s",
+    LOGI("configured: socket=%s bridge=%s topapp=%d stops=%s",
          s->cfg_socket_path, s->cfg_bridge_path,
-         s->cfg_topapp_enable, s->cfg_topapp_mode, s->cfg_topapp_stops);
+         s->cfg_topapp_enable, s->cfg_topapp_stops);
     pthread_mutex_unlock(&s->cfg_lock);
 }
 
@@ -928,7 +924,6 @@ Java_com_anland_consumer_Native_nativeStart(
     int screen_h = s->cfg_screen_height;
     s->topapp_run_enable = s->cfg_topapp_enable;
     memcpy(s->topapp_run_path, s->cfg_topapp_path, sizeof(s->topapp_run_path));
-    s->topapp_run_mode = s->cfg_topapp_mode == 2 ? 2 : 1;
     memcpy(s->topapp_run_stops, s->cfg_topapp_stops, sizeof(s->topapp_run_stops));
     pthread_mutex_unlock(&s->cfg_lock);
 

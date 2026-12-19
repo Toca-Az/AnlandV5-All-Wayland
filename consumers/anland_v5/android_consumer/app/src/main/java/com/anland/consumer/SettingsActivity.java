@@ -109,17 +109,11 @@ public class SettingsActivity extends Activity {
     // Back from HOME exits the activity.
     private enum Page {
         HOME, DISPLAY, AUDIO_CAMERA, KEYBOARD, TOUCHPAD,
-        IMMERSIVE, IMMERSIVE_INPUTS, GENERAL
+        IMMERSIVE, GENERAL
     }
     private Page currentPage = Page.HOME;
 
-    /**
-     * Where Back goes from each page. Immersive inputs is reached from the
-     * Immersive page, so it returns there rather than all the way home.
-     */
     private static Page parentOf(Page page) {
-        if (page == Page.IMMERSIVE_INPUTS)
-            return Page.IMMERSIVE;
         return Page.HOME;
     }
 
@@ -346,7 +340,6 @@ public class SettingsActivity extends Activity {
             case TOUCHPAD: showTouchpadPage(); break;
             case GENERAL: showGeneralPage(); break;
             case IMMERSIVE: showImmersivePage(); break;
-            case IMMERSIVE_INPUTS: showImmersiveInputsPage(); break;
             case HOME:
             default: showHome(); break;
         }
@@ -370,6 +363,7 @@ public class SettingsActivity extends Activity {
         currentPage = Page.KEYBOARD;
         LinearLayout root = newPage(R.string.cat_keyboard_title);
         buildVirtualKeyboardSection(root);
+        buildKeyboardKeyPolicySection(root);
         setContent(root);
     }
 
@@ -396,27 +390,17 @@ public class SettingsActivity extends Activity {
 
     private void showImmersivePage() {
         currentPage = Page.IMMERSIVE;
-        LinearLayout root = newPage(R.string.cat_immersive_title);
-        buildImmersiveSection(root);
-        addCategoryRow(root, R.string.immersive_inputs_title,
-            R.string.immersive_inputs_subtitle, this::showImmersiveInputsPage);
-        setContent(root);
-    }
-
-    private void showImmersiveInputsPage() {
-        currentPage = Page.IMMERSIVE_INPUTS;
-        // Any lookup still in flight belongs to the page being replaced, and the
-        // answers it was going to fill in belong to it too.
         final int token = ++immersivePageToken;
         immersiveDevices = null;
 
-        LinearLayout root = newPage(R.string.immersive_inputs_title);
+        LinearLayout root = newPage(R.string.cat_immersive_title);
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+
         addSectionHeader(root, R.string.section_immersive_inputs_source, dp(8));
 
-        ImmersiveInputSource source = ImmersiveInputSource.read(
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE));
+        ImmersiveInputSource source = ImmersiveInputSource.read(prefs);
         if (source.listensToGoldKeyboard()) {
-            source = ImmersiveInputSource.DIRECT_EVENT_NODES;
+            source = ImmersiveInputSource.KEYBOARD_AND_POINTER;
         }
 
         final ImmersiveInputSource[] sources = {
@@ -439,8 +423,6 @@ public class SettingsActivity extends Activity {
             android.R.layout.simple_spinner_item, sourceLabels);
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         sourcePicker.setAdapter(adapter);
-        // Set before the listener, so restoring the stored value does not look
-        // like the user changing it.
         sourcePicker.setSelection(selectedIndex);
         root.addView(sourcePicker);
 
@@ -448,29 +430,8 @@ public class SettingsActivity extends Activity {
         sourceHint.setText(sourceHintFor(source));
         sourceHint.setTextSize(13);
         sourceHint.setTextColor(Color.GRAY);
-        sourceHint.setPadding(0, 0, 0, dp(8));
+        sourceHint.setPadding(0, dp(4), 0, dp(12));
         root.addView(sourceHint);
-
-        // While the panel is grabbed the HUD would otherwise be dead: every
-        // touch goes to the desktop. This lets the on-screen controls stay live.
-        SharedPreferences inputPrefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        Switch hudTouchSwitch = new Switch(this);
-        hudTouchSwitch.setText(R.string.immersive_hud_touch_switch);
-        hudTouchSwitch.setTextSize(14);
-        hudTouchSwitch.setPadding(0, 0, 0, 0);
-        hudTouchSwitch.setChecked(inputPrefs.getBoolean(ImmersiveMode.KEY_HUD_TOUCH,
-                ImmersiveMode.DEFAULT_HUD_TOUCH));
-        hudTouchSwitch.setOnCheckedChangeListener((v, checked) ->
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                .putBoolean(ImmersiveMode.KEY_HUD_TOUCH, checked).apply());
-        root.addView(hudTouchSwitch);
-
-        TextView hudTouchHint = new TextView(this);
-        hudTouchHint.setText(R.string.immersive_hud_touch_hint);
-        hudTouchHint.setTextSize(13);
-        hudTouchHint.setTextColor(Color.GRAY);
-        hudTouchHint.setPadding(0, dp(4), 0, dp(8));
-        root.addView(hudTouchHint);
 
         sourcePicker.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
@@ -478,21 +439,13 @@ public class SettingsActivity extends Activity {
                 if (position < 0 || position >= sources.length)
                     return;
                 ImmersiveInputSource picked = sources[position];
-                // A Spinner applies its selection during layout, not when
-                // setSelection is called, so this fires once for the value the
-                // page was built with as well. Acting on that would rebuild the
-                // page, build another Spinner, and fire again -- a loop that
-                // also spawns a process each time round. Nothing to do unless
-                // the user actually picked something else.
                 if (picked == ImmersiveInputSource.read(
                         getSharedPreferences(PREFS_NAME, MODE_PRIVATE)))
                     return;
                 getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
                     .putString(ImmersiveInputSource.KEY_PREFERENCE, picked.preferenceValue)
                     .apply();
-                // Rebuild so the page describes the source now selected, and
-                // nothing else.
-                showImmersiveInputsPage();
+                showImmersivePage();
             }
 
             @Override
@@ -500,15 +453,11 @@ public class SettingsActivity extends Activity {
             }
         });
 
-        setContent(root);
-        // Keyboard-only and keyboard+pointer modes are discovered automatically;
-        // full physical mode needs a node picker.
         if (source.isLightweightDirect()) {
             Switch autoEnter = new Switch(this);
             autoEnter.setText(R.string.immersive_auto_enter);
             autoEnter.setTextSize(14);
-            autoEnter.setChecked(getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                .getBoolean(ImmersiveInputController.KEY_AUTO_ENTER, true));
+            autoEnter.setChecked(prefs.getBoolean(ImmersiveInputController.KEY_AUTO_ENTER, true));
             autoEnter.setOnCheckedChangeListener((v, checked) ->
                 getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
                     .putBoolean(ImmersiveInputController.KEY_AUTO_ENTER, checked).apply());
@@ -516,22 +465,75 @@ public class SettingsActivity extends Activity {
 
             TextView autoHint = new TextView(this);
             autoHint.setText(R.string.immersive_keyboard_pointer_auto_hint);
-            autoHint.setTextSize(13);
+            autoHint.setTextSize(12);
             autoHint.setTextColor(Color.GRAY);
-            autoHint.setPadding(0, 0, 0, dp(8));
+            autoHint.setPadding(0, dp(4), 0, dp(12));
             root.addView(autoHint);
 
-            addSectionHeader(root, R.string.section_immersive_inputs_scope, dp(16));
-            TextView scope = new TextView(this);
-            scope.setText(R.string.immersive_inputs_keyboard_pointer_scope);
-            scope.setTextSize(13);
-            scope.setTextColor(Color.GRAY);
-            root.addView(scope);
-            buildKeyboardKeyPolicySection(root);
+            new KeyBinding(root, KEY_IMMERSIVE_KEYCODE, KEY_IMMERSIVE_SCANCODE,
+                    R.string.bind_immersive_key_button);
         } else {
+            Switch immersiveSwitch = new Switch(this);
+            immersiveSwitch.setText(R.string.immersive_switch);
+            immersiveSwitch.setTextSize(14);
+            immersiveSwitch.setPadding(0, 0, 0, 0);
+            immersiveSwitch.setChecked(prefs.getBoolean(KEY_IMMERSIVE_ENABLED, false));
+            immersiveSwitch.setOnCheckedChangeListener((v, checked) ->
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                    .putBoolean(KEY_IMMERSIVE_ENABLED, checked).apply());
+            root.addView(immersiveSwitch);
+
+            TextView immersiveHint = new TextView(this);
+            immersiveHint.setText(R.string.immersive_hint);
+            immersiveHint.setTextSize(12);
+            immersiveHint.setTextColor(Color.GRAY);
+            immersiveHint.setPadding(0, dp(4), 0, dp(12));
+            root.addView(immersiveHint);
+
+            new KeyBinding(root, KEY_IMMERSIVE_KEYCODE, KEY_IMMERSIVE_SCANCODE,
+                    R.string.bind_immersive_key_button);
+
+            Switch hudTouchSwitch = new Switch(this);
+            hudTouchSwitch.setText(R.string.immersive_hud_touch_switch);
+            hudTouchSwitch.setTextSize(14);
+            hudTouchSwitch.setPadding(0, dp(12), 0, 0);
+            hudTouchSwitch.setChecked(prefs.getBoolean(ImmersiveMode.KEY_HUD_TOUCH,
+                    ImmersiveMode.DEFAULT_HUD_TOUCH));
+            hudTouchSwitch.setOnCheckedChangeListener((v, checked) ->
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                    .putBoolean(ImmersiveMode.KEY_HUD_TOUCH, checked).apply());
+            root.addView(hudTouchSwitch);
+
+            TextView hudTouchHint = new TextView(this);
+            hudTouchHint.setText(R.string.immersive_hud_touch_hint);
+            hudTouchHint.setTextSize(12);
+            hudTouchHint.setTextColor(Color.GRAY);
+            hudTouchHint.setPadding(0, dp(4), 0, dp(8));
+            root.addView(hudTouchHint);
+
             buildDirectNodeSection(root, token);
-            buildKeyboardKeyPolicySection(root);
         }
+
+        addSectionHeader(root, R.string.section_immersive_compat, dp(20));
+
+        Switch refreshRateSwitch = new Switch(this);
+        refreshRateSwitch.setText(R.string.immersive_oplus_refresh_rate_switch);
+        refreshRateSwitch.setTextSize(14);
+        refreshRateSwitch.setChecked(prefs.getBoolean(KEY_OPLUS_REFRESH_RATE_LOCK,
+                OplusRefreshRateLease.DEFAULT_ENABLED));
+        refreshRateSwitch.setOnCheckedChangeListener((v, checked) ->
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                .putBoolean(KEY_OPLUS_REFRESH_RATE_LOCK, checked).apply());
+        root.addView(refreshRateSwitch);
+
+        TextView refreshRateHint = new TextView(this);
+        refreshRateHint.setText(R.string.immersive_oplus_refresh_rate_hint);
+        refreshRateHint.setTextSize(12);
+        refreshRateHint.setTextColor(Color.GRAY);
+        refreshRateHint.setPadding(0, dp(4), 0, dp(12));
+        root.addView(refreshRateHint);
+
+        setContent(root);
     }
 
     /** The line under the source picker, describing the source it names. */
@@ -876,58 +878,6 @@ public class SettingsActivity extends Activity {
         importHudButton.setOnClickListener(v -> importHudLayout());
         root.addView(importHudButton, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-    }
-
-    /**
-     * Immersive mode: a root helper takes the touchscreen, keyboard and pointer
-     * away from Android for as long as the session lasts, so every input goes to
-     * the Linux desktop instead. The switch is a safety gate rather than the
-     * feature itself — with it off the bound key does nothing — and the binding
-     * below records the key's raw scan code, which is the only thing the root
-     * helper can compare while Android is no longer in the loop.
-     */
-    private void buildImmersiveSection(LinearLayout root) {
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-
-        addSectionHeader(root, R.string.section_immersive, dp(24));
-
-        Switch immersiveSwitch = new Switch(this);
-        immersiveSwitch.setText(R.string.immersive_switch);
-        immersiveSwitch.setTextSize(14);
-        immersiveSwitch.setPadding(0, 0, 0, 0);
-        immersiveSwitch.setChecked(prefs.getBoolean(KEY_IMMERSIVE_ENABLED, false));
-        immersiveSwitch.setOnCheckedChangeListener((v, checked) ->
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                .putBoolean(KEY_IMMERSIVE_ENABLED, checked).apply());
-        root.addView(immersiveSwitch);
-
-        TextView immersiveHint = new TextView(this);
-        immersiveHint.setText(R.string.immersive_hint);
-        immersiveHint.setTextSize(12);
-        immersiveHint.setTextColor(Color.GRAY);
-        immersiveHint.setPadding(0, dp(4), 0, dp(12));
-        root.addView(immersiveHint);
-
-        Switch refreshRateSwitch = new Switch(this);
-        refreshRateSwitch.setText(R.string.immersive_oplus_refresh_rate_switch);
-        refreshRateSwitch.setTextSize(14);
-        refreshRateSwitch.setChecked(prefs.getBoolean(KEY_OPLUS_REFRESH_RATE_LOCK,
-                OplusRefreshRateLease.DEFAULT_ENABLED));
-        refreshRateSwitch.setOnCheckedChangeListener((v, checked) ->
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                .putBoolean(KEY_OPLUS_REFRESH_RATE_LOCK, checked).apply());
-        root.addView(refreshRateSwitch);
-
-        TextView refreshRateHint = new TextView(this);
-        refreshRateHint.setText(R.string.immersive_oplus_refresh_rate_hint);
-        refreshRateHint.setTextSize(12);
-        refreshRateHint.setTextColor(Color.GRAY);
-        refreshRateHint.setPadding(0, dp(4), 0, dp(12));
-        root.addView(refreshRateHint);
-
-        // Constructing the row appends it to `root`.
-        new KeyBinding(root, KEY_IMMERSIVE_KEYCODE, KEY_IMMERSIVE_SCANCODE,
-                R.string.bind_immersive_key_button);
     }
 
     private void addSectionHeader(LinearLayout root, int titleRes, int topPadding) {
@@ -1697,11 +1647,20 @@ public class SettingsActivity extends Activity {
         // Foreground scheduling (root)
         addSectionHeader(root, R.string.section_performance, dp(20));
 
+        boolean topappEnabled = prefs.getBoolean(MainActivity.KEY_TOPAPP, false);
+        if (!prefs.contains(MainActivity.KEY_TOPAPP) && prefs.contains("topapp")) {
+            topappEnabled = prefs.getBoolean("topapp", false);
+            prefs.edit().putBoolean(MainActivity.KEY_TOPAPP, topappEnabled).remove("topapp").apply();
+        }
+
         Switch topappSwitch = new Switch(this);
         topappSwitch.setText(R.string.topapp_switch);
         topappSwitch.setTextSize(14);
         topappSwitch.setPadding(0, dp(4), 0, 0);
-        topappSwitch.setChecked(prefs.getBoolean(MainActivity.KEY_TOPAPP, false));
+        topappSwitch.setChecked(topappEnabled);
+        topappSwitch.setOnCheckedChangeListener((v, checked) ->
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                .putBoolean(MainActivity.KEY_TOPAPP, checked).apply());
         root.addView(topappSwitch);
 
         TextView topappHint = new TextView(this);
@@ -1710,39 +1669,6 @@ public class SettingsActivity extends Activity {
         topappHint.setTextColor(Color.GRAY);
         topappHint.setPadding(0, dp(4), 0, 0);
         root.addView(topappHint);
-
-        TextView topappStopsLabel = new TextView(this);
-        topappStopsLabel.setText(R.string.topapp_stops_label);
-        topappStopsLabel.setTextSize(14);
-        topappStopsLabel.setPadding(0, dp(12), 0, dp(4));
-        root.addView(topappStopsLabel);
-
-        EditText topappStopsInput = new EditText(this);
-        topappStopsInput.setSingleLine(true);
-        topappStopsInput.setText(prefs.getString(MainActivity.KEY_TOPAPP_STOPS, ""));
-        topappStopsInput.setHint(R.string.topapp_stops_hint);
-        topappStopsInput.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void afterTextChanged(Editable s) {
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                    .putString(MainActivity.KEY_TOPAPP_STOPS, s.toString().trim()).apply();
-            }
-        });
-        root.addView(topappStopsInput);
-
-        Runnable updateTopappControls = () -> {
-            boolean enabled = topappSwitch.isChecked();
-            topappStopsLabel.setEnabled(enabled);
-            topappStopsInput.setEnabled(enabled);
-        };
-
-        topappSwitch.setOnCheckedChangeListener((v, checked) -> {
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                .putBoolean(MainActivity.KEY_TOPAPP, checked).apply();
-            updateTopappControls.run();
-        });
-        updateTopappControls.run();
     }
 
     private void addResolutionSection(LinearLayout root) {

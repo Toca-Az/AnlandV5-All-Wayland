@@ -11,12 +11,15 @@ public class AutomaticImmersiveEntryTest {
                 ImmersiveInputSource.EXISTING_UINPUT_BUS));
         assertTrue(AutomaticImmersiveEntry.enabledFor(true, true,
                 ImmersiveInputSource.KEYBOARD_AND_POINTER));
+        assertTrue(AutomaticImmersiveEntry.enabledFor(false, true,
+                ImmersiveInputSource.KEYBOARD_AND_POINTER));
         assertFalse(AutomaticImmersiveEntry.enabledFor(true, true,
                 ImmersiveInputSource.DIRECT_PLUS_GOLD_KEYBOARD));
         assertFalse(AutomaticImmersiveEntry.enabledFor(true, true,
                 ImmersiveInputSource.DIRECT_EVENT_NODES));
+        assertFalse(AutomaticImmersiveEntry.enabledFor(false, true,
+                ImmersiveInputSource.EXISTING_UINPUT_BUS));
         for (ImmersiveInputSource source : ImmersiveInputSource.values()) {
-            assertFalse(AutomaticImmersiveEntry.enabledFor(false, true, source));
             assertFalse(AutomaticImmersiveEntry.enabledFor(true, false, source));
         }
     }

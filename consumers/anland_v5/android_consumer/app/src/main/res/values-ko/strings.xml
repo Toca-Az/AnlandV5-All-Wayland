@@ -59,6 +59,7 @@
     <string name="immersive_inputs_title">몰입 입력</string>
     <string name="immersive_inputs_subtitle">몰입 모드가 입력을 어디에서 가져올지 선택하세요</string>
     <string name="section_immersive_inputs_source">입력 소스</string>
+    <string name="section_immersive_compat">기기 호환성</string>
     <string name="section_immersive_inputs_direct">가져올 event 노드</string>
     <string name="section_immersive_inputs_scope">적용 범위</string>
 
@@ -294,7 +295,7 @@
     <string name="hud_overlay_label_scroll">스크롤</string>
     <string name="hud_overlay_label_dpad">방향 패드</string>
     <string name="immersive_oplus_refresh_rate_switch">OnePlus 주사율 고정 유지</string>
-    <string name="immersive_oplus_refresh_rate_hint">일부 OnePlus 기기에서 입력 이벤트가 수신되지 않을 때 주사율이 떨어지는 것을 방지합니다.</string>
+    <string name="immersive_oplus_refresh_rate_hint">OnePlus/Oplus 기기의 몰입 모드 중에만 적용되며 입력 이벤트 미수신 시 주사율 저하를 방지합니다.</string>
     <string name="immersive_controller_failed">몰입 모드를 시작할 수 없습니다: Android 컨트롤러 억제에 실패하여 입력 인수를 취소했습니다</string>
     <string name="immersive_controller_interrupted">몰입 모드가 종료되었습니다: Android 컨트롤러 억제가 해제되어 입력 인수가 풀렸습니다</string>
     <string name="device_class_gamepad">게임패드 / 조이스틱</string>

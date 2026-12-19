@@ -48,24 +48,12 @@ final class KeyboardKeyPolicy {
     static final KeySpec[] KNOWN_KEYS = {
         new KeySpec(224, R.string.kbd_key_brightness_down, MODE_ANDROID),
         new KeySpec(225, R.string.kbd_key_brightness_up, MODE_ANDROID),
-        new KeySpec(597, R.string.kbd_key_brightness_menu, MODE_ANDROID),
         new KeySpec(113, R.string.kbd_key_mute, MODE_ANDROID),
         new KeySpec(114, R.string.kbd_key_volume_down, MODE_ANDROID),
         new KeySpec(115, R.string.kbd_key_volume_up, MODE_ANDROID),
         new KeySpec(164, R.string.kbd_key_play_pause, MODE_ANDROID),
-        new KeySpec(165, R.string.kbd_key_prev_song, MODE_ANDROID),
-        new KeySpec(163, R.string.kbd_key_next_song, MODE_ANDROID),
-        new KeySpec(166, R.string.kbd_key_stop_cd, MODE_ANDROID),
-        new KeySpec(580, R.string.kbd_key_app_select, MODE_ANDROID),
-        new KeySpec(152, R.string.kbd_key_screen_lock, MODE_ANDROID),
-        new KeySpec(142, R.string.kbd_key_sleep, MODE_ANDROID),
-        new KeySpec(248, R.string.kbd_key_mic_mute, MODE_DESKTOP),
-        new KeySpec(530, R.string.kbd_key_touchpad_toggle, MODE_DESKTOP),
         new KeySpec(99,  R.string.kbd_key_print_screen, MODE_DESKTOP),
-        new KeySpec(217, R.string.kbd_key_search, MODE_DESKTOP),
-        new KeySpec(172, R.string.kbd_key_homepage, MODE_DESKTOP),
         new KeySpec(158, R.string.kbd_key_back, MODE_DESKTOP),
-        new KeySpec(140, R.string.kbd_key_calc, MODE_DESKTOP),
     };
 
     static final TargetSpec[] BIND_TARGETS = {

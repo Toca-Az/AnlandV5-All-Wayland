@@ -155,7 +155,7 @@
     <string name="immersive_hud_touch_switch">沉浸模式下可触摸 HUD 控件</string>
     <string name="immersive_hud_touch_hint">开启后，触摸屏被独占期间 HUD 按键、方向键、触摸板仍然可用；关闭则所有触摸直接交给桌面，HUD 只显示不响应。</string>
     <string name="immersive_oplus_refresh_rate_switch">固定一加高刷新率</string>
-    <string name="immersive_oplus_refresh_rate_hint">解决部分一加设备因未接收输入事件导致的刷新率降低</string>
+    <string name="immersive_oplus_refresh_rate_hint">仅在一加/Oplus 设备且沉浸模式生效期间启用，防止 Android 因收不到输入事件而触发 TouchIdle 降刷。</string>
     <string name="bind_immersive_key_button">绑定沉浸模式按键</string>
     <string name="immersive_exited">已退出沉浸模式</string>
     <string name="immersive_no_scancode">请先为沉浸模式绑定按键</string>
@@ -175,6 +175,7 @@
     <string name="immersive_inputs_title">沉浸输入</string>
     <string name="immersive_inputs_subtitle">选择沉浸模式从哪里获取输入</string>
     <string name="section_immersive_inputs_source">输入来源</string>
+    <string name="section_immersive_compat">设备兼容</string>
     <string name="section_immersive_inputs_direct">要接管的 event 节点</string>
     <string name="section_immersive_inputs_scope">覆盖范围</string>
 

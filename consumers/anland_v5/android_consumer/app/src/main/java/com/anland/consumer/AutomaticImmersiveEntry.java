@@ -10,9 +10,11 @@ final class AutomaticImmersiveEntry {
 
     static boolean enabledFor(boolean immersiveEnabled, boolean autoEnabled,
                               ImmersiveInputSource source) {
-        return immersiveEnabled && autoEnabled
-                && (source == ImmersiveInputSource.EXISTING_UINPUT_BUS
-                    || source.isLightweightDirect());
+        if (!autoEnabled || source == null)
+            return false;
+        if (source.isLightweightDirect())
+            return true;
+        return immersiveEnabled && source == ImmersiveInputSource.EXISTING_UINPUT_BUS;
     }
 
     void arm(long now) {

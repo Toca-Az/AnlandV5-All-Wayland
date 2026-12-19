@@ -105,13 +105,15 @@ enum ImmersiveInputSource {
      * exactly as it did before this preference existed.
      */
     static ImmersiveInputSource fromPreference(String value) {
-        if ("keyboard_only".equals(value))
+        if (value == null || value.isEmpty() || "keyboard_only".equals(value)
+                || EXISTING_UINPUT_BUS.preferenceValue.equals(value)
+                || DIRECT_PLUS_GOLD_KEYBOARD.preferenceValue.equals(value))
             return KEYBOARD_AND_POINTER;
         for (ImmersiveInputSource source : values()) {
             if (source.preferenceValue.equals(value))
                 return source;
         }
-        return DIRECT_EVENT_NODES;
+        return KEYBOARD_AND_POINTER;
     }
 
     static ImmersiveInputSource read(SharedPreferences preferences) {

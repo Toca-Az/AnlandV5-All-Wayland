@@ -108,7 +108,9 @@ final class ImmersiveInputController {
      * leaving it is what takes Gold off again.
      */
     void onSessionActiveChanged(boolean active) {
-        setAnlandProfileRequest(active);
+        if (runningSource.listensToGoldKeyboard()) {
+            setAnlandProfileRequest(active);
+        }
     }
 
     /** Whether the app enters immersive mode on its own when it comes back up. */
@@ -327,11 +329,9 @@ final class ImmersiveInputController {
      */
     void stop() {
         direct.stop();
-        // Warm the occupancy answer for the next press. Left to the resume
-        // refresh, a session started more than a few seconds later finds the
-        // cache cold, drops Gold's exclusions, and can take nodes Gold is
-        // holding -- the contention the selection design exists to avoid.
-        refreshGoldStatus();
+        if (runningSource.takesDevices()) {
+            refreshGoldStatus();
+        }
     }
 
     private SharedPreferences prefs() {

@@ -80,6 +80,7 @@
     <string name="immersive_inputs_title">沉浸輸入</string>
     <string name="immersive_inputs_subtitle">選擇沉浸模式從哪裡取得輸入</string>
     <string name="section_immersive_inputs_source">輸入來源</string>
+    <string name="section_immersive_compat">裝置相容性</string>
     <string name="section_immersive_inputs_direct">要接管的 event 節點</string>
     <string name="section_immersive_inputs_scope">涵蓋範圍</string>
 
@@ -328,7 +329,7 @@
     <string name="hud_overlay_label_scroll">捲動</string>
     <string name="hud_overlay_label_dpad">方向鍵</string>
     <string name="immersive_oplus_refresh_rate_switch">固定 OnePlus 螢幕更新率</string>
-    <string name="immersive_oplus_refresh_rate_hint">避免部分 OnePlus 裝置在未收到輸入事件時更新率下降。</string>
+    <string name="immersive_oplus_refresh_rate_hint">僅在 OnePlus/Oplus 裝置且沉浸模式啟用期間生效，避免系統未收到輸入事件時降低更新率。</string>
     <string name="device_class_gamepad">手把 / 搖桿</string>
     <string name="scroll_reverse_switch">反轉捲動方向</string>
     <string name="scroll_reverse_hint">開：內容跟隨手指移動（「自然」捲動）。適用於螢幕觸控板與實體觸控板的雙指捲動。</string>

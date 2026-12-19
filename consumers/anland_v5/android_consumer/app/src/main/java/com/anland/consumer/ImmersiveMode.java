@@ -338,9 +338,10 @@ final class ImmersiveMode implements InputGrabTransport.Listener {
      * would leave two copies of the same rule to drift apart.
      */
     boolean isBoundToggle(KeyEvent event) {
-        if (!isEnabled())
-            return false;
         SharedPreferences p = prefs();
+        if (!p.getBoolean(KEY_ENABLED, false)
+                && !ImmersiveInputSource.read(p).isLightweightDirect())
+            return false;
         int scan = p.getInt(KEY_SCANCODE, -1);
         int keycode = p.getInt(KEY_KEYCODE, -1);
         if (scan <= 0 && keycode == -1)

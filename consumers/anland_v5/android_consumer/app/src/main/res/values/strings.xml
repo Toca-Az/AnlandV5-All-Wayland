@@ -160,7 +160,7 @@
     <string name="immersive_hud_touch_switch">Touch HUD controls in immersive mode</string>
     <string name="immersive_hud_touch_hint">Keeps the on-screen HUD keys, d-pad and touchpad working while the panel is grabbed. Turn it off to send every touch straight to the desktop, leaving the HUD display-only.</string>
     <string name="immersive_oplus_refresh_rate_switch">Keep OnePlus refresh rate fixed</string>
-    <string name="immersive_oplus_refresh_rate_hint">Prevents refresh-rate drops on some OnePlus devices when input events are not received.</string>
+    <string name="immersive_oplus_refresh_rate_hint">Only active during immersive mode on OnePlus/Oplus devices; prevents TouchIdle refresh-rate drops when Android sees no input.</string>
     <string name="bind_immersive_key_button">Bind Immersive Mode Key</string>
     <string name="immersive_exited">Immersive mode off</string>
     <string name="immersive_no_scancode">Bind a key for immersive mode first</string>
@@ -181,6 +181,7 @@
     <string name="immersive_inputs_title">Immersive input</string>
     <string name="immersive_inputs_subtitle">Choose where immersive mode takes its input from</string>
     <string name="section_immersive_inputs_source">Input source</string>
+    <string name="section_immersive_compat">Device compatibility</string>
     <string name="section_immersive_inputs_direct">Event nodes to take</string>
     <string name="section_immersive_inputs_scope">What this covers</string>
 
