@@ -1000,6 +1000,10 @@ Java_com_anland_consumer_Native_nativeStart(
             s->wc_core, s->surface_control, s->window, w, h, dst_w, dst_h, hz, hdr_enabled);
         wc_set_output_scale(s->wc_core, (uint32_t)scale_120);
         wc_resize_output(s->wc_core, w, h, hz);
+        int32_t cpid = wc_get_client_pid(s->wc_core);
+        if (cpid > 0) {
+            wc_topapp_request_pid(s, (pid_t)cpid);
+        }
         pthread_mutex_unlock(&s->lock);
         return;
     }
@@ -1234,6 +1238,7 @@ Java_com_anland_consumer_Native_nativeDetachSurface(
         wc_set_surface_control(s->wc_core, NULL, NULL, 0, 0, 0, 0, 0,
                                s->active_hdr_enabled);
     }
+    wc_topapp_request_pid(s, 0);
     wc_release_surface_control(s);
     if (s->window) {
         ANativeWindow_release(s->window);

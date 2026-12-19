@@ -27,12 +27,8 @@ STOP_REQUESTED=0
 tune_perf_pid() {
     local pid="$1"
     [ -n "$pid" ] || return 0
-    if command -v uclampset >/dev/null 2>&1; then
-        uclampset -a -m 256 -p "$pid" >/dev/null 2>&1 || true
-    fi
-    if command -v taskset >/dev/null 2>&1; then
-        taskset -apc 4-7 "$pid" >/dev/null 2>&1 || true
-    fi
+    # Keep compositor/proxy priority elevated without forcing a permanent
+    # uclamp.min floor or pinning all threads onto prime cores (4-7).
     if command -v renice >/dev/null 2>&1; then
         renice -n -5 -p "$pid" >/dev/null 2>&1 || true
     fi
@@ -84,19 +80,19 @@ ensure_session_services() {
         fi
     done
     if ! pgrep -x pipewire >/dev/null 2>&1; then
-        /usr/bin/pipewire </dev/null >/tmp/pipewire.log 2>&1 &
+        /usr/bin/pipewire </dev/null >/tmp/pipewire.log 2>&1 9>&- &
         sleep 0.2
-        /usr/bin/wireplumber </dev/null >/tmp/wireplumber.log 2>&1 &
-        /usr/bin/pipewire-pulse </dev/null >/tmp/pipewire-pulse.log 2>&1 &
+        /usr/bin/wireplumber </dev/null >/tmp/wireplumber.log 2>&1 9>&- &
+        /usr/bin/pipewire-pulse </dev/null >/tmp/pipewire-pulse.log 2>&1 9>&- &
         sleep 0.2
         /usr/bin/pw-metadata -n settings 0 clock.force-quantum 512 >/dev/null 2>&1 || true
     fi
     sync_runtime_permissions
     if ! pgrep -f "^/usr/local/bin/anland-wayland-bridge" >/dev/null 2>&1; then
-        /usr/local/bin/anland-wayland-bridge --runtime-dir /run/user/1000 </dev/null >/tmp/anland-bridge.log 2>&1 &
+        /usr/local/bin/anland-wayland-bridge --runtime-dir /run/user/1000 </dev/null >/tmp/anland-bridge.log 2>&1 9>&- &
     fi
     if [ -x /usr/local/bin/anland-input-udev-sync ] && ! pgrep -f "^/usr/local/bin/anland-input-udev-sync" >/dev/null 2>&1; then
-        /usr/local/bin/anland-input-udev-sync </dev/null >/tmp/anland-udev-sync.log 2>&1 &
+        /usr/local/bin/anland-input-udev-sync </dev/null >/tmp/anland-udev-sync.log 2>&1 9>&- &
     fi
     if command -v wpctl >/dev/null 2>&1; then
         local spk_id mic_id
@@ -128,40 +124,56 @@ while [ "$STOP_REQUESTED" -eq 0 ]; do
         NIRI_PRELOAD="${NIRI_PRELOAD:+${NIRI_PRELOAD}:}/usr/local/lib/libanland_dmabuf_preload.so"
     fi
     if [ -n "$NIRI_PRELOAD" ]; then
-        WAYLAND_DISPLAY=wayland-0 ANLAND_PRELOAD_ONCE=1 LD_PRELOAD="$NIRI_PRELOAD" FD_MESA_DEBUG=sysmem /usr/local/bin/niri >/tmp/niri.log 2>&1 &
+        WAYLAND_DISPLAY=wayland-0 ANLAND_PRELOAD_ONCE=1 LD_PRELOAD="$NIRI_PRELOAD" FD_MESA_DEBUG=sysmem /usr/local/bin/niri >/tmp/niri.log 2>&1 9>&- &
     else
-        WAYLAND_DISPLAY=wayland-0 FD_MESA_DEBUG=sysmem /usr/local/bin/niri >/tmp/niri.log 2>&1 &
+        WAYLAND_DISPLAY=wayland-0 FD_MESA_DEBUG=sysmem /usr/local/bin/niri >/tmp/niri.log 2>&1 9>&- &
     fi
     NIRI_PID=$!
     tune_perf_pid "$NIRI_PID"
 
+    PROXY_PID=$(pgrep -f "^/usr/local/bin/anland-wayland-proxy" 2>/dev/null | head -n 1 || true)
+    CLIP_PID=$(pgrep -f "^/usr/local/bin/anland-clipboard-bridge" 2>/dev/null | head -n 1 || true)
+    PORTAL_GTK_PID=$(pgrep -f "^/usr/libexec/xdg-desktop-portal-gtk" 2>/dev/null | head -n 1 || true)
+    PORTAL_PID=$(pgrep -f "^/usr/libexec/xdg-desktop-portal$" 2>/dev/null | head -n 1 || true)
+    PERMS_SYNCED=0
+
     while kill -0 "$NIRI_PID" 2>/dev/null; do
-        if [ -S /run/user/1000/wayland-1 ] && [ -x /usr/local/bin/anland-wayland-proxy ] && \
-           ! pgrep -f "^/usr/local/bin/anland-wayland-proxy" >/dev/null 2>&1; then
-            /usr/local/bin/anland-wayland-proxy --runtime-dir /run/user/1000 --upstream wayland-1 --listen wayland-proxy </dev/null >/tmp/anland-proxy.log 2>&1 &
-            tune_perf_pid "$!"
-        fi
-        if [ -S /run/user/1000/wayland-1 ] && [ -S /run/user/1000/anland-clipboard.sock ] && \
-           ! pgrep -f "^/usr/local/bin/anland-clipboard-bridge" >/dev/null 2>&1; then
-            WAYLAND_DISPLAY=wayland-1 ANLAND_CLIPBOARD_SOCKET=/run/user/1000/anland-clipboard.sock \
-                /usr/local/bin/anland-clipboard-bridge </dev/null >/tmp/anland-clip.log 2>&1 &
-        fi
-        if [ -S /run/user/1000/wayland-1 ] && [ -x /usr/libexec/xdg-desktop-portal ]; then
-            if [ -x /usr/libexec/xdg-desktop-portal-gtk ] && \
-               ! pgrep -f "^/usr/libexec/xdg-desktop-portal-gtk" >/dev/null 2>&1; then
-                XDG_RUNTIME_DIR=/tmp/runtime-root WAYLAND_DISPLAY=wayland-1 \
-                    /usr/libexec/xdg-desktop-portal-gtk </dev/null >/tmp/xdg-portal-gtk.log 2>&1 &
-                sleep 0.3
+        if [ -S /run/user/1000/wayland-1 ]; then
+            if [ -x /usr/local/bin/anland-wayland-proxy ] && \
+               { [ -z "$PROXY_PID" ] || ! kill -0 "$PROXY_PID" 2>/dev/null; }; then
+                /usr/local/bin/anland-wayland-proxy --runtime-dir /run/user/1000 --upstream wayland-1 --listen wayland-proxy </dev/null >/tmp/anland-proxy.log 2>&1 9>&- &
+                PROXY_PID=$!
+                tune_perf_pid "$PROXY_PID"
+                PERMS_SYNCED=0
             fi
-            if ! pgrep -f "^/usr/libexec/xdg-desktop-portal$" >/dev/null 2>&1; then
-                if command -v dbus-update-activation-environment >/dev/null 2>&1; then
-                    XDG_RUNTIME_DIR=/tmp/runtime-root dbus-update-activation-environment WAYLAND_DISPLAY XDG_RUNTIME_DIR PIPEWIRE_RUNTIME_DIR XDG_CURRENT_DESKTOP >/dev/null 2>&1 || true
+            if [ -S /run/user/1000/anland-clipboard.sock ] && \
+               { [ -z "$CLIP_PID" ] || ! kill -0 "$CLIP_PID" 2>/dev/null; }; then
+                WAYLAND_DISPLAY=wayland-1 ANLAND_CLIPBOARD_SOCKET=/run/user/1000/anland-clipboard.sock \
+                    /usr/local/bin/anland-clipboard-bridge </dev/null >/tmp/anland-clip.log 2>&1 9>&- &
+                CLIP_PID=$!
+            fi
+            if [ -x /usr/libexec/xdg-desktop-portal ]; then
+                if [ -x /usr/libexec/xdg-desktop-portal-gtk ] && \
+                   { [ -z "$PORTAL_GTK_PID" ] || ! kill -0 "$PORTAL_GTK_PID" 2>/dev/null; }; then
+                    XDG_RUNTIME_DIR=/tmp/runtime-root WAYLAND_DISPLAY=wayland-1 \
+                        /usr/libexec/xdg-desktop-portal-gtk </dev/null >/tmp/xdg-portal-gtk.log 2>&1 9>&- &
+                    PORTAL_GTK_PID=$!
+                    sleep 0.3
                 fi
-                XDG_RUNTIME_DIR=/tmp/runtime-root /usr/libexec/xdg-desktop-portal </dev/null >/tmp/xdg-portal.log 2>&1 &
+                if [ -z "$PORTAL_PID" ] || ! kill -0 "$PORTAL_PID" 2>/dev/null; then
+                    if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+                        XDG_RUNTIME_DIR=/tmp/runtime-root dbus-update-activation-environment WAYLAND_DISPLAY XDG_RUNTIME_DIR PIPEWIRE_RUNTIME_DIR XDG_CURRENT_DESKTOP >/dev/null 2>&1 || true
+                    fi
+                    XDG_RUNTIME_DIR=/tmp/runtime-root /usr/libexec/xdg-desktop-portal </dev/null >/tmp/xdg-portal.log 2>&1 9>&- &
+                    PORTAL_PID=$!
+                fi
+            fi
+            if [ "$PERMS_SYNCED" -eq 0 ]; then
+                sync_runtime_permissions
+                PERMS_SYNCED=1
             fi
         fi
-        sync_runtime_permissions
-        sleep 0.5
+        sleep 2
         CUR_INO=$(stat -c %i /run/user/1000/wayland-0 2>/dev/null || echo "")
         if [ -z "$CUR_INO" ] || [ "$CUR_INO" != "$SOCK_INO" ]; then
             kill "$NIRI_PID" 2>/dev/null || true
