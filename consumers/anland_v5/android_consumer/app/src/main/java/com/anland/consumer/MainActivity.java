@@ -176,7 +176,6 @@ public class MainActivity extends Activity
     // Linux input-event-codes.h: KEY_BACK (the browser-back key).
     // When on, the soft keyboard floats over the display instead of shrinking
     // it, so the surface keeps its full size. See relayout().
-    private static final String KEY_NOTIFICATION_ENABLED = "settings_notification";
     private static final String KEY_KEEPALIVE_GUIDE_SHOWN = "keepalive_guide_shown";
     private static final String KEY_AUTO_STRETCH = "auto_stretch";
     private boolean autoStretch = true;
@@ -370,10 +369,9 @@ public class MainActivity extends Activity
             sInstance = this;
             if (mNative != null) mNative.setFocused(true);
             // Automatic immersive entry can happen from onResume() before the
-            // window has received its first focus callback. Retry the policy lease
-            // here when that session is still active.
-            if (immersiveActive && mResumed && isOplusRefreshRateLockEnabled())
-                OplusRefreshRateLease.acquire(this);
+            // window has received its first focus callback. Sync the policy
+            // lease (and preferred display mode) whenever focus/resumed state settles.
+            syncOplusRefreshRatePolicy();
         } else if (immersive != null && mResumed
                 && !immersive.source().isLightweightDirect()) {
             // Focus can flicker during a SurfaceView/display transition. Give the
@@ -1117,37 +1115,6 @@ public class MainActivity extends Activity
         }
         SettingsActivity.showKeepaliveGuideDialog(this, () ->
                 prefs.edit().putBoolean(KEY_KEEPALIVE_GUIDE_SHOWN, true).apply());
-    }
-
-    private static final String NOTIFICATION_CHANNEL = "anland_channel";
-    private static final int NOTIFICATION_ID = 1;
-
-    private void showSettingsNotification() {
-        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        if (nm == null) return;
-
-        NotificationChannel channel = new NotificationChannel(
-                NOTIFICATION_CHANNEL, getString(R.string.notification_channel_name),
-                NotificationManager.IMPORTANCE_LOW);
-        channel.setDescription(getString(R.string.notification_channel_desc));
-        channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-        nm.createNotificationChannel(channel);
-
-        Intent intent = new Intent(this, SettingsActivity.class);
-        intent.setAction(Intent.ACTION_MAIN);
-        PendingIntent pi = PendingIntent.getActivity(this, 0, intent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-
-        Notification notification = new Notification.Builder(this, NOTIFICATION_CHANNEL)
-                .setContentTitle(getString(R.string.notification_title))
-                .setContentText(getString(R.string.notification_text))
-                .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentIntent(pi)
-                .setOngoing(true)
-                .setShowWhen(false)
-                .build();
-
-        nm.notify(NOTIFICATION_ID, notification);
     }
 
     // ADDED: Helper to position virtual keyboard at bottom-center
@@ -2068,19 +2035,10 @@ public class MainActivity extends Activity
 
         requestMediaAudioFocus();
 
-        // Show settings notification while in foreground, unless disabled in Settings.
-        if (getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                .getBoolean(KEY_NOTIFICATION_ENABLED, true)) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                    && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                            != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1003);
-            } else {
-                showSettingsNotification();
-            }
-        } else {
-            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-            if (nm != null) nm.cancel(NOTIFICATION_ID);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1003);
         }
 
         // Re-check accessibility service state on resume
@@ -2227,8 +2185,6 @@ public class MainActivity extends Activity
         if (mForceSettings) return;
         // IMEs can pause the activity while remaining visible. Keep the display
         // pipeline alive until the whole window leaves the screen.
-        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        if (nm != null) nm.cancel(NOTIFICATION_ID);
         DisplayManager dm = getSystemService(DisplayManager.class);
         if (dm != null)
             dm.unregisterDisplayListener(displayListener);
@@ -2263,8 +2219,6 @@ public class MainActivity extends Activity
             sWindowsBySocket.remove(mRegisteredSocket, this);
             mRegisteredSocket = null;
         }
-        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        if (nm != null) nm.cancel(NOTIFICATION_ID);
         // Detach only this Activity's callback reference; wc_core, audio, and camera
         // remain alive in DisplaySessionService for instant hot-restore.
         if (mNative != null) {
@@ -2361,11 +2315,6 @@ public class MainActivity extends Activity
                     .getBoolean(KEY_CAMERA_ENABLED, false)) {
                 CameraServices.nativeInitCameraService(this);
                 cameraInited = true;
-            }
-        } else if (requestCode == 1003) {
-            if (getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                    .getBoolean(KEY_NOTIFICATION_ENABLED, true)) {
-                showSettingsNotification();
             }
         }
     }
@@ -3006,17 +2955,64 @@ public class MainActivity extends Activity
             // external pointer" setting is left alone and takes effect again as
             // soon as the session ends.
             releasePointerCapture(false);
-            if (mResumed && hasWindowFocus() && isOplusRefreshRateLockEnabled())
-                OplusRefreshRateLease.acquire(this);
-            else
-                OplusRefreshRateLease.release(this);
+            syncOplusRefreshRatePolicy();
         } else {
-            OplusRefreshRateLease.release(this);
+            syncOplusRefreshRatePolicy();
             // A control held through the grabbed stream will never get its
             // ACTION_UP once Android owns the panel again.
             cancelOverlayTouches();
             if (mRoot != null)
                 mRoot.post(this::syncPointerCapture);
+        }
+    }
+
+    private void syncOplusRefreshRatePolicy() {
+        boolean want = immersiveActive && mResumed && hasWindowFocus()
+                && isOplusRefreshRateLockEnabled();
+        if (want) {
+            OplusRefreshRateLease.acquire(this);
+            setPreferredMaxRefreshRate(true);
+        } else {
+            OplusRefreshRateLease.release(this);
+            setPreferredMaxRefreshRate(false);
+        }
+    }
+
+    private void setPreferredMaxRefreshRate(boolean enable) {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.M)
+            return;
+        android.view.Window window = getWindow();
+        if (window == null)
+            return;
+        android.view.WindowManager.LayoutParams lp = window.getAttributes();
+        int targetModeId = 0;
+        if (enable) {
+            android.view.Display display = getWindowManager().getDefaultDisplay();
+            if (display != null) {
+                android.view.Display.Mode current = display.getMode();
+                float bestRate = current != null ? current.getRefreshRate() : 0f;
+                int bestId = 0;
+                for (android.view.Display.Mode m : display.getSupportedModes()) {
+                    if (current != null
+                            && (m.getPhysicalWidth() != current.getPhysicalWidth()
+                                || m.getPhysicalHeight() != current.getPhysicalHeight())) {
+                        continue;
+                    }
+                    if (m.getRefreshRate() > bestRate) {
+                        bestRate = m.getRefreshRate();
+                        bestId = m.getModeId();
+                    }
+                }
+                if (bestId != 0) {
+                    targetModeId = bestId;
+                } else if (current != null) {
+                    targetModeId = current.getModeId();
+                }
+            }
+        }
+        if (lp.preferredDisplayModeId != targetModeId) {
+            lp.preferredDisplayModeId = targetModeId;
+            window.setAttributes(lp);
         }
     }
 

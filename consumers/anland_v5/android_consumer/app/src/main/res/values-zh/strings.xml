@@ -35,8 +35,10 @@
     <string name="cat_touchpad_subtitle">触摸板模式、指针捕获、手势与灵敏度</string>
     <string name="cat_connection_subtitle">套接字、root、麦克风、摄像头与音频延迟</string>
     <string name="cat_resolution_subtitle">输出分辨率与预设</string>
-    <string name="cat_general_title">会话、性能与通用</string>
-    <string name="cat_general_subtitle">Wayland 套接字、多窗口、调度、通知与后台保活</string>
+    <string name="cat_session_perf_title">会话与性能</string>
+    <string name="cat_session_perf_subtitle">Wayland 套接字、多窗口与前台调度</string>
+    <string name="cat_general_title">通用</string>
+    <string name="cat_general_subtitle">应用语言与后台保活</string>
     <string name="section_hdr">HDR 显示</string>
     <string name="section_debug">调试与诊断</string>
     <string name="section_session_multiwindow">会话与多窗口</string>

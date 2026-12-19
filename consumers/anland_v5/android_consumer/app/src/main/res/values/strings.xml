@@ -37,8 +37,10 @@
     <string name="cat_touchpad_subtitle">Touchpad mode, pointer capture, gestures &amp; sensitivity</string>
     <string name="cat_connection_subtitle">Socket, root, mic, camera &amp; audio latency</string>
     <string name="cat_resolution_subtitle">Output resolution &amp; presets</string>
-    <string name="cat_general_title">Session, Performance &amp; General</string>
-    <string name="cat_general_subtitle">Wayland socket, multi-window, scheduling, notification &amp; keep-alive</string>
+    <string name="cat_session_perf_title">Session &amp; Performance</string>
+    <string name="cat_session_perf_subtitle">Wayland socket, multi-window &amp; foreground scheduling</string>
+    <string name="cat_general_title">General</string>
+    <string name="cat_general_subtitle">App language &amp; background keep-alive</string>
     <string name="section_hdr">HDR</string>
     <string name="section_debug">Diagnostics</string>
     <string name="section_session_multiwindow">Session &amp; Multi-Window</string>

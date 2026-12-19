@@ -81,7 +81,6 @@ public class SettingsActivity extends Activity {
             VirtualKeyboardView.KEY_SPLIT_ARC_TOP_WINGS;
     private static final String KEY_USE_HUD_OVERLAY = "use_hud_overlay";
     private static final String KEY_HUD_LAYOUT_PROFILE = "hud_layout_profile_v2";
-    private static final String KEY_NOTIFICATION_ENABLED = "settings_notification";
     private static final String LEGACY_DAEMON_SOCKET = "/data/local/tmp/display_daemon.sock";
     private static final int UNBOUND = -1;
 
@@ -109,7 +108,7 @@ public class SettingsActivity extends Activity {
     // Back from HOME exits the activity.
     private enum Page {
         HOME, DISPLAY, AUDIO_CAMERA, KEYBOARD, TOUCHPAD,
-        IMMERSIVE, GENERAL
+        IMMERSIVE, SESSION_PERF, GENERAL
     }
     private Page currentPage = Page.HOME;
 
@@ -239,6 +238,8 @@ public class SettingsActivity extends Activity {
             R.string.cat_touchpad_subtitle, this::showTouchpadPage);
         addCategoryRow(root, R.string.cat_immersive_title,
             R.string.cat_immersive_subtitle, this::showImmersivePage);
+        addCategoryRow(root, R.string.cat_session_perf_title,
+            R.string.cat_session_perf_subtitle, this::showSessionPerfPage);
         addCategoryRow(root, R.string.cat_general_title,
             R.string.cat_general_subtitle, this::showGeneralPage);
 
@@ -338,6 +339,7 @@ public class SettingsActivity extends Activity {
             case AUDIO_CAMERA: showAudioCameraPage(); break;
             case KEYBOARD: showKeyboardPage(); break;
             case TOUCHPAD: showTouchpadPage(); break;
+            case SESSION_PERF: showSessionPerfPage(); break;
             case GENERAL: showGeneralPage(); break;
             case IMMERSIVE: showImmersivePage(); break;
             case HOME:
@@ -374,12 +376,17 @@ public class SettingsActivity extends Activity {
         setContent(root);
     }
 
+    private void showSessionPerfPage() {
+        currentPage = Page.SESSION_PERF;
+        LinearLayout root = newPage(R.string.cat_session_perf_title);
+        addSessionPerformanceSection(root);
+        setContent(root);
+    }
+
     private void showGeneralPage() {
         currentPage = Page.GENERAL;
         LinearLayout root = newPage(R.string.cat_general_title);
-        addSessionPerformanceSection(root);
         buildLanguageSection(root);
-        buildNotificationSection(root);
         buildKeepaliveSection(root);
         setContent(root);
     }
@@ -1056,34 +1063,6 @@ public class SettingsActivity extends Activity {
         root.addView(hint);
     }
 
-    private void buildNotificationSection(LinearLayout root) {
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-
-        TextView header = new TextView(this);
-        header.setText(R.string.section_notification);
-        header.setTextSize(16);
-        header.setTypeface(null, Typeface.BOLD);
-        header.setPadding(0, 0, 0, dp(8));
-        root.addView(header);
-
-        Switch notificationSwitch = new Switch(this);
-        notificationSwitch.setText(R.string.notification_switch);
-        notificationSwitch.setTextSize(14);
-        notificationSwitch.setPadding(0, dp(8), 0, 0);
-        notificationSwitch.setChecked(prefs.getBoolean(KEY_NOTIFICATION_ENABLED, true));
-        notificationSwitch.setOnCheckedChangeListener((v, checked) ->
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                .putBoolean(KEY_NOTIFICATION_ENABLED, checked).apply());
-        root.addView(notificationSwitch);
-
-        TextView notificationHint = new TextView(this);
-        notificationHint.setText(R.string.notification_hint);
-        notificationHint.setTextSize(12);
-        notificationHint.setTextColor(Color.GRAY);
-        notificationHint.setPadding(0, dp(4), 0, dp(8));
-        root.addView(notificationHint);
-    }
-
     private void buildKeepaliveSection(LinearLayout root) {
         TextView header = new TextView(this);
         header.setText(R.string.section_keepalive);
@@ -1102,28 +1081,6 @@ public class SettingsActivity extends Activity {
         status.setTextColor(ignoring ? Color.parseColor("#2E7D32") : Color.parseColor("#C62828"));
         status.setPadding(0, 0, 0, dp(8));
         root.addView(status);
-
-        Button batteryBtn = new Button(this);
-        batteryBtn.setText(R.string.keepalive_btn_battery);
-        batteryBtn.setOnClickListener(v -> {
-            PowerManager powerMgr = getSystemService(PowerManager.class);
-            if (powerMgr != null && powerMgr.isIgnoringBatteryOptimizations(getPackageName())) {
-                Toast.makeText(this, R.string.keepalive_battery_already_granted,
-                        Toast.LENGTH_SHORT).show();
-                status.setText(R.string.keepalive_battery_status_granted);
-                status.setTextColor(Color.parseColor("#2E7D32"));
-                return;
-            }
-            try {
-                Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
-                intent.setData(Uri.parse("package:" + getPackageName()));
-                startActivity(intent);
-            } catch (Exception e) {
-                Intent fallback = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
-                startActivity(fallback);
-            }
-        });
-        root.addView(batteryBtn);
 
         Button detailsBtn = new Button(this);
         detailsBtn.setText(R.string.keepalive_btn_app_details);

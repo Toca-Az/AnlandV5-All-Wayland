@@ -30,8 +30,10 @@
     <string name="cat_touchpad_subtitle">觸控板模式、指標擷取、手勢與靈敏度</string>
     <string name="cat_connection_subtitle">socket、root、麥克風、相機與音訊延遲</string>
     <string name="cat_resolution_subtitle">輸出解析度與預設</string>
-    <string name="cat_general_title">工作階段、效能與一般</string>
-    <string name="cat_general_subtitle">Wayland Socket、多視窗、排程、通知與背景保活</string>
+    <string name="cat_session_perf_title">工作階段與效能</string>
+    <string name="cat_session_perf_subtitle">Wayland Socket、多視窗與前景排程</string>
+    <string name="cat_general_title">一般</string>
+    <string name="cat_general_subtitle">應用程式語言與背景保活</string>
     <string name="section_hdr">HDR 顯示</string>
     <string name="section_debug">偵錯與診斷</string>
     <string name="section_session_multiwindow">工作階段與多視窗</string>

@@ -15,8 +15,10 @@
     <string name="cat_touchpad_subtitle">터치패드 모드, 포인터 캡처 및 감도</string>
     <string name="cat_connection_subtitle">소켓, 루트, 마이크, 카메라 및 오디오 지연시간</string>
     <string name="cat_resolution_subtitle">출력 해상도 및 프리셋</string>
+    <string name="cat_session_perf_title">세션 및 성능</string>
+    <string name="cat_session_perf_subtitle">Wayland 소켓, 멀티 윈도우 및 포그라운드 스케줄링</string>
     <string name="cat_general_title">일반</string>
-    <string name="cat_general_subtitle">화면 방향 및 설정 알림</string>
+    <string name="cat_general_subtitle">앱 언어 및 백그라운드 유지</string>
     <!-- Screen orientation -->
     <string name="section_orientation">화면 방향</string>
     <string name="orientation_label">화면 방향 강제 설정</string>

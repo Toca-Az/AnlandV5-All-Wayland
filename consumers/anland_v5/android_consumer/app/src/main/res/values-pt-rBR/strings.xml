@@ -15,8 +15,10 @@
     <string name="cat_touchpad_subtitle">Modo touchpad, captura de ponteiro e sensibilidade</string>
     <string name="cat_connection_subtitle">Socket, root, mic, câmera e latência do áudio</string>
     <string name="cat_resolution_subtitle">Resolução de saída e presets</string>
+    <string name="cat_session_perf_title">Sessão e Desempenho</string>
+    <string name="cat_session_perf_subtitle">Socket Wayland, múltiplas janelas e agendamento em primeiro plano</string>
     <string name="cat_general_title">Geral</string>
-    <string name="cat_general_subtitle">Orientação da tela e notificação das configurações</string>
+    <string name="cat_general_subtitle">Idioma do aplicativo e manutenção em segundo plano</string>
     <!-- Screen orientation -->
     <string name="section_orientation">Orientação da Tela</string>
     <string name="orientation_label">Forçar orientação da tela</string>
