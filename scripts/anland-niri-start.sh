@@ -62,6 +62,9 @@ setup_user_runtime_dir() {
 sync_runtime_permissions() {
     chmod 0755 /tmp/pw-runtime 2>/dev/null || true
     chmod 0777 /run/user/1000/wayland-1 /tmp/.X11-unix/X0 /tmp/pw-runtime/pipewire-0* 2>/dev/null || true
+    if command -v xhost >/dev/null 2>&1 && [ -S /tmp/.X11-unix/X0 ]; then
+        DISPLAY=:0 xhost +local: >/dev/null 2>&1 || true
+    fi
 }
 
 ensure_session_services() {
