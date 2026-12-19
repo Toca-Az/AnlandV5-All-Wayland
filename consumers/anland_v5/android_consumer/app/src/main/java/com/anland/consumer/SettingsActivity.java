@@ -119,6 +119,7 @@ public class SettingsActivity extends Activity {
     // The key-binding row currently counting down, if any: it gets the next key
     // press. The rows themselves live in the page's view hierarchy.
     private KeyBinding listeningBinding;
+    private boolean fnKeyHeld;
     private Runnable stopCustomKeyCapture;
     private java.util.function.IntConsumer customKeyConsumer;
 
@@ -350,6 +351,7 @@ public class SettingsActivity extends Activity {
         currentPage = Page.KEYBOARD;
         LinearLayout root = newPage(R.string.cat_keyboard_title);
         buildVirtualKeyboardSection(root);
+        buildLocalShortcutsSection(root);
         buildKeyboardKeyPolicySection(root);
         setContent(root);
     }
@@ -700,27 +702,53 @@ public class SettingsActivity extends Activity {
          * codes.
          */
         private final String scanPref;
+        private final String modsPref;
         private final int buttonLabelRes;
         private final Button button;
+        private final Button clearButton;
         private final TextView status;
         private CountDownTimer timer;
 
         KeyBinding(LinearLayout root, String keyPref, String scanPref,
                    int buttonLabelRes) {
+            this(root, keyPref, scanPref, null, buttonLabelRes, false);
+        }
+
+        KeyBinding(LinearLayout root, String keyPref, String scanPref,
+                   String modsPref, int buttonLabelRes, boolean allowClear) {
             this.keyPref = keyPref;
             this.scanPref = scanPref;
+            this.modsPref = modsPref;
             this.buttonLabelRes = buttonLabelRes;
 
             status = new TextView(SettingsActivity.this);
             status.setTextSize(14);
             status.setTextColor(Color.GRAY);
-            status.setPadding(0, 0, 0, dp(16));
+            status.setPadding(0, 0, 0, dp(8));
             root.addView(status);
 
             button = new Button(SettingsActivity.this);
             button.setText(buttonLabelRes);
             button.setOnClickListener(v -> startListening());
-            root.addView(button);
+            if (allowClear) {
+                LinearLayout row = new LinearLayout(SettingsActivity.this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setPadding(0, 0, 0, dp(8));
+                LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                btnLp.setMarginEnd(dp(8));
+                row.addView(button, btnLp);
+
+                clearButton = new Button(SettingsActivity.this);
+                clearButton.setText(R.string.clear_key_binding);
+                clearButton.setOnClickListener(v -> bind(UNBOUND, UNBOUND, 0));
+                row.addView(clearButton, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                root.addView(row);
+            } else {
+                clearButton = null;
+                root.addView(button);
+            }
 
             updateStatus();
         }
@@ -742,13 +770,14 @@ public class SettingsActivity extends Activity {
                 public void onFinish() {
                     // Timed out with no key: clear the binding, matching the
                     // original behaviour of "listen, then store whatever came".
-                    bind(UNBOUND, UNBOUND);
+                    bind(UNBOUND, UNBOUND, 0);
                 }
             }.start();
         }
 
         /** Stop listening without changing what is bound. */
         void cancel() {
+            fnKeyHeld = false;
             if (timer != null) {
                 timer.cancel();
                 timer = null;
@@ -756,7 +785,11 @@ public class SettingsActivity extends Activity {
             button.setText(buttonLabelRes);
         }
 
-        void bind(int keycode, int scancode) {
+        boolean supportsCombos() {
+            return modsPref != null;
+        }
+
+        void bind(int keycode, int scancode, int mods) {
             cancel();
             listeningBinding = null;
             SharedPreferences.Editor edit =
@@ -764,6 +797,8 @@ public class SettingsActivity extends Activity {
             edit.putInt(keyPref, keycode);
             if (scanPref != null)
                 edit.putInt(scanPref, scancode);
+            if (modsPref != null)
+                edit.putInt(modsPref, mods);
             edit.apply();
             updateStatus();
         }
@@ -772,12 +807,16 @@ public class SettingsActivity extends Activity {
             SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
             int bound = prefs.getInt(keyPref, UNBOUND);
             int scan = scanPref == null ? UNBOUND : prefs.getInt(scanPref, UNBOUND);
+            int mods = modsPref == null ? 0 : prefs.getInt(modsPref, 0);
+            if (clearButton != null)
+                clearButton.setEnabled(bound != UNBOUND || scan > 0);
             if (bound == UNBOUND && scan <= 0) {
                 status.setText(R.string.status_current_none);
                 status.setTextColor(Color.GRAY);
                 return;
             }
-            String name = KeyCodeMapper.keyName(SettingsActivity.this, bound, scan);
+            String name = LocalShortcuts.formatCombo(
+                    mods, KeyCodeMapper.keyName(SettingsActivity.this, bound, scan));
             // A binding that resolves to no evdev code is useless to the root
             // helper, so say so here rather than let the key quietly do nothing.
             if (scanPref != null && resolveEvdev(bound, scan) <= 0) {
@@ -1626,6 +1665,27 @@ public class SettingsActivity extends Activity {
         customKeyConsumer = null;
     }
 
+    private void buildLocalShortcutsSection(LinearLayout root) {
+        addSectionHeader(root, R.string.section_local_shortcuts, dp(20));
+
+        TextView hint = new TextView(this);
+        hint.setText(R.string.local_shortcuts_hint);
+        hint.setTextSize(13);
+        hint.setTextColor(Color.GRAY);
+        hint.setPadding(0, 0, 0, dp(12));
+        root.addView(hint);
+
+        new KeyBinding(root, LocalShortcuts.KEY_HUD_TOGGLE_KEYCODE,
+                LocalShortcuts.KEY_HUD_TOGGLE_SCANCODE, LocalShortcuts.KEY_HUD_TOGGLE_MODS,
+                R.string.bind_hud_toggle_button, true);
+        new KeyBinding(root, LocalShortcuts.KEY_CLIP_UP_KEYCODE,
+                LocalShortcuts.KEY_CLIP_UP_SCANCODE, LocalShortcuts.KEY_CLIP_UP_MODS,
+                R.string.bind_clip_up_button, true);
+        new KeyBinding(root, LocalShortcuts.KEY_CLIP_DOWN_KEYCODE,
+                LocalShortcuts.KEY_CLIP_DOWN_SCANCODE, LocalShortcuts.KEY_CLIP_DOWN_MODS,
+                R.string.bind_clip_down_button, true);
+    }
+
     private void buildKeyboardKeyPolicySection(LinearLayout root) {
         addSectionHeader(root, R.string.section_kbd_key_policy, dp(20));
 
@@ -1684,7 +1744,7 @@ public class SettingsActivity extends Activity {
         optionLabels.add(getString(R.string.kbd_key_policy_desktop));
         optionValues.add(KeyboardKeyPolicy.MODE_DESKTOP);
         for (KeyboardKeyPolicy.TargetSpec target : KeyboardKeyPolicy.BIND_TARGETS) {
-            optionLabels.add(getString(R.string.kbd_key_policy_bind_prefix, target.label));
+            optionLabels.add(getString(R.string.kbd_key_policy_bind_prefix, target.resolveLabel(this)));
             optionValues.add(KeyboardKeyPolicy.MODE_BIND_PREFIX + target.evdevCode);
         }
 
@@ -1767,13 +1827,32 @@ public class SettingsActivity extends Activity {
 
         // Ignore generic Virtual Keyboard keycode (it's a placeholder)
         if (keyCode == KeyEvent.KEYCODE_UNKNOWN) return true;
+        // For combo-capable shortcuts, wait for the non-modifier trigger key.
+        if (listeningBinding.supportsCombos()) {
+            if (LocalShortcuts.isFnKey(keyCode, event.getScanCode())) {
+                fnKeyHeld = true;
+                return true;
+            }
+            if (KeyEvent.isModifierKey(keyCode))
+                return true;
+        }
 
+        int mods = listeningBinding.supportsCombos()
+                ? LocalShortcuts.modsFromKeyEvent(event, fnKeyHeld) : 0;
         // The scan code is recorded alongside the key code: it is what the
         // immersive-mode root helper matches on, and it is the only identity a
         // key like Volume Up has once Android is out of the picture.
-        listeningBinding.bind(keyCode, event.getScanCode());
-        Log.i(TAG, "Bound keycode: " + keyCode + " scancode: " + event.getScanCode());
+        listeningBinding.bind(keyCode, event.getScanCode(), mods);
+        Log.i(TAG, "Bound keycode: " + keyCode + " scancode: " + event.getScanCode()
+                + " mods: " + mods);
         return true;
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (LocalShortcuts.isFnKey(keyCode, event.getScanCode()))
+            fnKeyHeld = false;
+        return super.onKeyUp(keyCode, event);
     }
 
     // ---- HUD layout export / import (SAF, no storage permission needed) ----

@@ -476,4 +476,16 @@
     <string name="keepalive_dialog_step2_title">2. 允許完全背景與自啟動</string>
     <string name="keepalive_dialog_step2_desc">如未授予 Root 或仍遇系統清理，可在「應用程式詳情 → 耗電管理」中確認已開啟允許完全背景行為。</string>
     <string name="keepalive_dialog_got_it">我知道了</string>
+
+    <!-- Local shortcuts -->
+    <string name="section_local_shortcuts">快速鍵</string>
+    <string name="local_shortcuts_hint">為本地操作綁定實體按鍵或組合鍵（如 Ctrl+Alt+H）。已綁定的觸發鍵將由應用程式直接處理，不會傳送到桌面。</string>
+    <string name="bind_hud_toggle_button">綁定浮動 HUD 開關快速鍵</string>
+    <string name="bind_clip_up_button">綁定 Clip Up 快速鍵（剪貼簿 → 桌面）</string>
+    <string name="bind_clip_down_button">綁定 Clip Down 快速鍵（桌面 → 剪貼簿）</string>
+    <string name="clear_key_binding">清除</string>
+    <string name="hud_toggled_on">已開啟浮動 HUD</string>
+    <string name="hud_toggled_off">已關閉浮動 HUD</string>
+    <string name="kbd_target_touchpad_toggle">觸控板開關</string>
+    <string name="kbd_target_mic_mute">麥克風靜音</string>
 </resources>

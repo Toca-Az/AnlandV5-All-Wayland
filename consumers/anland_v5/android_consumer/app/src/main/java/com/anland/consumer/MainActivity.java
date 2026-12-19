@@ -943,22 +943,10 @@ public class MainActivity extends Activity
                 startActivity(new Intent(MainActivity.this, SettingsActivity.class));
             }
             @Override public void pushClipboardToRemote() {
-                if (clipboard != null && clipboard.forcePushClipboard()) {
-                    android.widget.Toast.makeText(MainActivity.this,
-                            R.string.hud_clip_pushed, android.widget.Toast.LENGTH_SHORT).show();
-                } else {
-                    android.widget.Toast.makeText(MainActivity.this,
-                            R.string.hud_clip_empty, android.widget.Toast.LENGTH_SHORT).show();
-                }
+                MainActivity.this.pushClipboardToRemote();
             }
             @Override public void pullClipboardFromRemote() {
-                if (clipboard != null && clipboard.applyRemoteClipboard()) {
-                    android.widget.Toast.makeText(MainActivity.this,
-                            R.string.hud_clip_pulled, android.widget.Toast.LENGTH_SHORT).show();
-                } else {
-                    android.widget.Toast.makeText(MainActivity.this,
-                            R.string.hud_clip_remote_empty, android.widget.Toast.LENGTH_SHORT).show();
-                }
+                MainActivity.this.pullClipboardFromRemote();
             }
             @Override public void onLayoutSaved() {
                 if (mRoot != null) relayout();
@@ -3143,9 +3131,92 @@ public class MainActivity extends Activity
                 && GoldKeyboard.matches(event.getDevice());
     }
 
+    private void pushClipboardToRemote() {
+        if (clipboard != null && clipboard.forcePushClipboard()) {
+            android.widget.Toast.makeText(this,
+                    R.string.hud_clip_pushed, android.widget.Toast.LENGTH_SHORT).show();
+        } else {
+            android.widget.Toast.makeText(this,
+                    R.string.hud_clip_empty, android.widget.Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void pullClipboardFromRemote() {
+        if (clipboard != null && clipboard.applyRemoteClipboard()) {
+            android.widget.Toast.makeText(this,
+                    R.string.hud_clip_pulled, android.widget.Toast.LENGTH_SHORT).show();
+        } else {
+            android.widget.Toast.makeText(this,
+                    R.string.hud_clip_remote_empty, android.widget.Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void toggleHudOverlay() {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        boolean next = !prefs.getBoolean(KEY_USE_HUD_OVERLAY, true);
+        prefs.edit().putBoolean(KEY_USE_HUD_OVERLAY, next).apply();
+        if (!next && mHudOverlay != null && mHudOverlay.isEditMode()) {
+            mHudOverlay.requestExit();
+        }
+        applyHudVisibility();
+        android.widget.Toast.makeText(this,
+                next ? R.string.hud_toggled_on : R.string.hud_toggled_off,
+                android.widget.Toast.LENGTH_SHORT).show();
+    }
+
+    private void executeLocalShortcut(int action) {
+        switch (action) {
+            case LocalShortcuts.ACTION_TOGGLE_HUD:
+                toggleHudOverlay();
+                break;
+            case LocalShortcuts.ACTION_CLIP_UP:
+                pushClipboardToRemote();
+                break;
+            case LocalShortcuts.ACTION_CLIP_DOWN:
+                pullClipboardFromRemote();
+                break;
+            default:
+                break;
+        }
+    }
+
+    private final java.util.HashSet<Integer> consumedShortcutKeys = new java.util.HashSet<>();
+    private boolean fnKeyHeld = false;
+
+    private boolean handleLocalShortcutKey(KeyEvent event) {
+        int keyCode = event.getKeyCode();
+        if (LocalShortcuts.isFnKey(keyCode, event.getScanCode())) {
+            fnKeyHeld = event.getAction() == KeyEvent.ACTION_DOWN;
+            return false;
+        }
+        if (event.getAction() == KeyEvent.ACTION_UP) {
+            if (consumedShortcutKeys.remove(keyCode))
+                return true;
+            return LocalShortcuts.matchKeyEvent(
+                    getSharedPreferences(PREFS_NAME, MODE_PRIVATE), event, fnKeyHeld)
+                    != LocalShortcuts.ACTION_NONE;
+        }
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        int action = LocalShortcuts.matchKeyEvent(prefs, event, fnKeyHeld);
+        if (action == LocalShortcuts.ACTION_NONE)
+            return false;
+        if (event.getRepeatCount() == 0) {
+            consumedShortcutKeys.add(keyCode);
+            executeLocalShortcut(action);
+        }
+        return true;
+    }
+
+    @Override
+    public void onLocalShortcut(int action) {
+        runOnUiThread(() -> executeLocalShortcut(action));
+    }
+
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (handleSourceAwareKey(event))
+            return true;
+        if (handleLocalShortcutKey(event))
             return true;
         if (event.getRepeatCount() > 0)
             return shouldPassThroughToAndroid(event)
@@ -3184,6 +3255,8 @@ public class MainActivity extends Activity
         // The same decision boundary as the Activity paths: with interception on
         // this is the only ingress, and the two must not diverge.
         if (handleSourceAwareKey(event))
+            return true;
+        if (handleLocalShortcutKey(event))
             return true;
         if (event.getRepeatCount() > 0)
             return true;
@@ -3227,6 +3300,8 @@ public class MainActivity extends Activity
                 mNative.sendKey(1, held.get(index));
         }
         forwardedKeys.clear();
+        consumedShortcutKeys.clear();
+        fnKeyHeld = false;
     }
 
     private boolean shouldPassThroughToAndroid(KeyEvent event) {
@@ -3266,6 +3341,8 @@ public class MainActivity extends Activity
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
         if (handleSourceAwareKey(event))
+            return true;
+        if (handleLocalShortcutKey(event))
             return true;
         if (shouldPassThroughToAndroid(event))
             return super.onKeyUp(keyCode, event);

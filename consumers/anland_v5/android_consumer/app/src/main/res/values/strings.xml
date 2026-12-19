@@ -531,4 +531,16 @@
     <string name="keepalive_dialog_step2_title">2. Auto-Start &amp; Background</string>
     <string name="keepalive_dialog_step2_desc">If Root is unavailable or you still see restarts, enable Auto-Start and Unrestricted Background in App Info.</string>
     <string name="keepalive_dialog_got_it">Got it</string>
+
+    <!-- Local shortcuts -->
+    <string name="section_local_shortcuts">Shortcuts</string>
+    <string name="local_shortcuts_hint">Bind physical keys or combos (e.g. Ctrl+Alt+H) for local actions. Bound trigger keys are handled by the app and not forwarded to the desktop.</string>
+    <string name="bind_hud_toggle_button">Bind Floating HUD Toggle Key</string>
+    <string name="bind_clip_up_button">Bind Clip Up Key (Clipboard → Desktop)</string>
+    <string name="bind_clip_down_button">Bind Clip Down Key (Desktop → Clipboard)</string>
+    <string name="clear_key_binding">Clear</string>
+    <string name="hud_toggled_on">Floating HUD enabled</string>
+    <string name="hud_toggled_off">Floating HUD disabled</string>
+    <string name="kbd_target_touchpad_toggle">Touchpad Toggle</string>
+    <string name="kbd_target_mic_mute">Mic Mute</string>
 </resources>

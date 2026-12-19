@@ -1,5 +1,6 @@
 package com.anland.consumer;
 
+import android.content.Context;
 import android.content.SharedPreferences;
 
 import java.util.ArrayList;
@@ -37,11 +38,23 @@ final class KeyboardKeyPolicy {
 
     static final class TargetSpec {
         final int evdevCode;
+        final int labelRes;
         final String label;
 
         TargetSpec(int evdevCode, String label) {
             this.evdevCode = evdevCode;
+            this.labelRes = 0;
             this.label = label;
+        }
+
+        TargetSpec(int evdevCode, int labelRes) {
+            this.evdevCode = evdevCode;
+            this.labelRes = labelRes;
+            this.label = null;
+        }
+
+        String resolveLabel(Context context) {
+            return labelRes != 0 ? context.getString(labelRes) : label;
         }
     }
 
@@ -57,7 +70,7 @@ final class KeyboardKeyPolicy {
     };
 
     static final TargetSpec[] BIND_TARGETS = {
-        new TargetSpec(99,  "Print (Screenshot)"),
+        new TargetSpec(99,  R.string.kbd_key_print_screen),
         new TargetSpec(59,  "F1"),
         new TargetSpec(60,  "F2"),
         new TargetSpec(61,  "F3"),
@@ -70,16 +83,16 @@ final class KeyboardKeyPolicy {
         new TargetSpec(68,  "F10"),
         new TargetSpec(87,  "F11"),
         new TargetSpec(88,  "F12"),
-        new TargetSpec(191, "XF86TouchpadToggle"),
-        new TargetSpec(190, "XF86AudioMicMute"),
-        new TargetSpec(113, "XF86AudioMute"),
-        new TargetSpec(114, "XF86AudioLowerVolume"),
-        new TargetSpec(115, "XF86AudioRaiseVolume"),
-        new TargetSpec(164, "XF86AudioPlay"),
-        new TargetSpec(165, "XF86AudioPrev"),
-        new TargetSpec(163, "XF86AudioNext"),
-        new TargetSpec(1,   "Escape"),
-        new TargetSpec(125, "Super_L (Meta)"),
+        new TargetSpec(191, R.string.kbd_target_touchpad_toggle),
+        new TargetSpec(190, R.string.kbd_target_mic_mute),
+        new TargetSpec(113, R.string.kbd_key_mute),
+        new TargetSpec(114, R.string.kbd_key_volume_down),
+        new TargetSpec(115, R.string.kbd_key_volume_up),
+        new TargetSpec(164, R.string.kbd_key_play_pause),
+        new TargetSpec(165, R.string.key_media_previous),
+        new TargetSpec(163, R.string.key_media_next),
+        new TargetSpec(1,   "Esc"),
+        new TargetSpec(125, "Super (Meta)"),
         new TargetSpec(111, "Delete"),
         new TargetSpec(102, "Home"),
         new TargetSpec(107, "End"),

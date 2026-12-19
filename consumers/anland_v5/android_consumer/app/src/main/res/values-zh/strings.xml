@@ -507,4 +507,16 @@
     <string name="keepalive_dialog_step2_title">2. 允许完全后台与自启动</string>
     <string name="keepalive_dialog_step2_desc">如未授予 Root 或仍遇系统清理，可在「应用详情 → 耗电管理」中确认已开启允许完全后台行为。</string>
     <string name="keepalive_dialog_got_it">我知道了</string>
+
+    <!-- Local shortcuts -->
+    <string name="section_local_shortcuts">快捷键</string>
+    <string name="local_shortcuts_hint">为本地操作绑定物理按键或组合键（如 Ctrl+Alt+H）。已绑定的触发键将由应用直接处理，不会发送到桌面。</string>
+    <string name="bind_hud_toggle_button">绑定浮动 HUD 开关快捷键</string>
+    <string name="bind_clip_up_button">绑定 Clip Up 快捷键（剪贴板 → 桌面）</string>
+    <string name="bind_clip_down_button">绑定 Clip Down 快捷键（桌面 → 剪贴板）</string>
+    <string name="clear_key_binding">清除</string>
+    <string name="hud_toggled_on">已开启浮动 HUD</string>
+    <string name="hud_toggled_off">已关闭浮动 HUD</string>
+    <string name="kbd_target_touchpad_toggle">触控板开关</string>
+    <string name="kbd_target_mic_mute">麦克风静音</string>
 </resources>

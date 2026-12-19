@@ -120,6 +120,8 @@ final class ImmersiveMode implements InputGrabTransport.Listener {
         void sendMouseScroll(int axis, float value);
         /** Session started or ended; the host re-syncs pointer capture. */
         void onImmersiveChanged(boolean active);
+        /** Local app shortcut triggered from the grabbed evdev keyboard stream. */
+        default void onLocalShortcut(int action) {}
     }
 
     /** Per-device translation state. */
@@ -185,6 +187,13 @@ final class ImmersiveMode implements InputGrabTransport.Listener {
     private final boolean[] keyDown = new boolean[KEY_CODE_LIMIT];
     private final java.util.Map<Integer, Integer> desktopBindings = new java.util.HashMap<>();
     private final java.util.Map<Integer, Integer> activeBoundTargets = new java.util.HashMap<>();
+    private final boolean[] swallowedShortcutKeys = new boolean[KEY_CODE_LIMIT];
+    private int hudToggleScanCode = -1;
+    private int hudToggleMods = 0;
+    private int clipUpScanCode = -1;
+    private int clipUpMods = 0;
+    private int clipDownScanCode = -1;
+    private int clipDownMods = 0;
 
     // Scratch for MotionEvent synthesis; obtain() copies these out immediately,
     // so one set is reused for every event.
@@ -409,6 +418,17 @@ final class ImmersiveMode implements InputGrabTransport.Listener {
         desktopBindings.clear();
         desktopBindings.putAll(KeyboardKeyPolicy.desktopBindings(prefs()));
         activeBoundTargets.clear();
+        java.util.Arrays.fill(swallowedShortcutKeys, false);
+        SharedPreferences p = prefs();
+        hudToggleScanCode = LocalShortcuts.resolveEvdevCode(p,
+                LocalShortcuts.KEY_HUD_TOGGLE_KEYCODE, LocalShortcuts.KEY_HUD_TOGGLE_SCANCODE);
+        hudToggleMods = LocalShortcuts.resolveMods(p, LocalShortcuts.KEY_HUD_TOGGLE_MODS);
+        clipUpScanCode = LocalShortcuts.resolveEvdevCode(p,
+                LocalShortcuts.KEY_CLIP_UP_KEYCODE, LocalShortcuts.KEY_CLIP_UP_SCANCODE);
+        clipUpMods = LocalShortcuts.resolveMods(p, LocalShortcuts.KEY_CLIP_UP_MODS);
+        clipDownScanCode = LocalShortcuts.resolveEvdevCode(p,
+                LocalShortcuts.KEY_CLIP_DOWN_KEYCODE, LocalShortcuts.KEY_CLIP_DOWN_SCANCODE);
+        clipDownMods = LocalShortcuts.resolveMods(p, LocalShortcuts.KEY_CLIP_DOWN_MODS);
         Log.i(TAG, "immersive toggle: configured=" + boundScanCode() + ", session=" + scan);
         if (!grab.start(scan, selectedNodes, excludedNodes, source)) {
             starting = false;
@@ -687,6 +707,29 @@ final class ImmersiveMode implements InputGrabTransport.Listener {
 
         if (code < 0 || code >= KEY_CODE_LIMIT)
             return;
+        if (!pressed && swallowedShortcutKeys[code]) {
+            swallowedShortcutKeys[code] = false;
+            keyDown[code] = false;
+            return;
+        }
+        if (pressed) {
+            int mods = currentEvdevMods();
+            int shortcut = LocalShortcuts.ACTION_NONE;
+            if (code == hudToggleScanCode && mods == hudToggleMods)
+                shortcut = LocalShortcuts.ACTION_TOGGLE_HUD;
+            else if (code == clipUpScanCode && mods == clipUpMods)
+                shortcut = LocalShortcuts.ACTION_CLIP_UP;
+            else if (code == clipDownScanCode && mods == clipDownMods)
+                shortcut = LocalShortcuts.ACTION_CLIP_DOWN;
+            if (shortcut != LocalShortcuts.ACTION_NONE) {
+                if (!keyDown[code]) {
+                    keyDown[code] = true;
+                    swallowedShortcutKeys[code] = true;
+                    host.onLocalShortcut(shortcut);
+                }
+                return;
+            }
+        }
         int outCode = code;
         if (pressed) {
             Integer target = desktopBindings.get(code);
@@ -705,6 +748,16 @@ final class ImmersiveMode implements InputGrabTransport.Listener {
             return;   // a repeated state means a record was dropped, not a new press
         keyDown[outCode] = pressed;
         host.sendKey(pressed ? 0 : 1, outCode);
+    }
+
+    private int currentEvdevMods() {
+        int mods = 0;
+        if (keyDown[29] || keyDown[97])   mods |= LocalShortcuts.MOD_CTRL;
+        if (keyDown[56] || keyDown[100])  mods |= LocalShortcuts.MOD_ALT;
+        if (keyDown[42] || keyDown[54])   mods |= LocalShortcuts.MOD_SHIFT;
+        if (keyDown[125] || keyDown[126]) mods |= LocalShortcuts.MOD_META;
+        if (keyDown[193] || keyDown[464]) mods |= LocalShortcuts.MOD_FN;
+        return mods;
     }
 
     /**
