@@ -120,10 +120,17 @@ while [ "$STOP_REQUESTED" -eq 0 ]; do
     SOCK_INO=$(stat -c %i /run/user/1000/wayland-0 2>/dev/null || echo "")
     START_TS=$(date +%s)
 
+    NIRI_PRELOAD=""
+    if [ -f /usr/local/lib/libanland_niri_env_isolate.so ]; then
+        NIRI_PRELOAD="/usr/local/lib/libanland_niri_env_isolate.so"
+    fi
     if [ -f /usr/local/lib/libanland_dmabuf_preload.so ]; then
-        WAYLAND_DISPLAY=wayland-0 ANLAND_PRELOAD_ONCE=1 LD_PRELOAD=/usr/local/lib/libanland_dmabuf_preload.so /usr/local/bin/niri >/tmp/niri.log 2>&1 &
+        NIRI_PRELOAD="${NIRI_PRELOAD:+${NIRI_PRELOAD}:}/usr/local/lib/libanland_dmabuf_preload.so"
+    fi
+    if [ -n "$NIRI_PRELOAD" ]; then
+        WAYLAND_DISPLAY=wayland-0 ANLAND_PRELOAD_ONCE=1 LD_PRELOAD="$NIRI_PRELOAD" FD_MESA_DEBUG=sysmem /usr/local/bin/niri >/tmp/niri.log 2>&1 &
     else
-        WAYLAND_DISPLAY=wayland-0 /usr/local/bin/niri >/tmp/niri.log 2>&1 &
+        WAYLAND_DISPLAY=wayland-0 FD_MESA_DEBUG=sysmem /usr/local/bin/niri >/tmp/niri.log 2>&1 &
     fi
     NIRI_PID=$!
     tune_perf_pid "$NIRI_PID"
