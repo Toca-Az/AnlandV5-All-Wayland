@@ -449,6 +449,7 @@ public class MainActivity extends Activity
         int customH = prefs.getInt("custom_height", 0);
         customScreenWidth = prefs.getInt("custom_width", 0);
         customScreenHeight = prefs.getInt("custom_height", 0);
+        autoStretch = prefs.getBoolean(KEY_AUTO_STRETCH, true);
         displayScale120 = prefs.getInt(SettingsActivity.KEY_DISPLAY_SCALE_120, 120);
         mNative.setCustomResolution(customW, customH);
         mNative.setDisplayScale(displayScale120);
@@ -2522,6 +2523,7 @@ public class MainActivity extends Activity
         int parentW = mRoot.getWidth();
         int parentH = mRoot.getHeight();
         if (parentW <= 0 || parentH <= 0) {
+            mRoot.post(this::relayout);
             return;
         }
         int availH = Math.max(1, parentH - bottomMargin);
@@ -3126,10 +3128,10 @@ public class MainActivity extends Activity
         if (immersive != null && immersive.handleKey(event))
             return true;
         InputDevice controller = event.getDevice();
-        if (immersive != null && immersive.usesDirectControllers() && controller != null
+        if (controller != null
                 && (controller.supportsSource(InputDevice.SOURCE_GAMEPAD)
                     || controller.supportsSource(InputDevice.SOURCE_JOYSTICK)))
-            return true; // Desktop reads evdev; queued Android buttons must not become keys.
+            return true; // Desktop reads /dev/input evdev directly; controller buttons/dpad must not become Wayland keys.
         if (handlePointerCaptureBackKey(event))
             return true;
         // Mouse Back is already forwarded as BTN_SIDE from the MotionEvent path.
@@ -3779,6 +3781,10 @@ public class MainActivity extends Activity
     }
     
     private float[] convertToNativeCoords(float x, float y) {
+        if (!autoStretch && customScreenWidth > 0 && surfaceScale == 1f
+                && mRoot != null && mRoot.getWidth() > 0 && mRoot.getWidth() != customScreenWidth) {
+            relayout();
+        }
         if (autoStretch) {
             float scaleX = (customScreenWidth > 0 && viewWidth > 0) ? 
                            (float)customScreenWidth / viewWidth : 1.0f;

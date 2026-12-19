@@ -136,8 +136,11 @@ while [ "$STOP_REQUESTED" -eq 0 ]; do
 
     PROXY_PID=$(pgrep -f "^/usr/local/bin/anland-wayland-proxy" 2>/dev/null | head -n 1 || true)
     CLIP_PID=$(pgrep -f "^/usr/local/bin/anland-clipboard-bridge" 2>/dev/null | head -n 1 || true)
-    PORTAL_GTK_PID=$(pgrep -f "^/usr/libexec/xdg-desktop-portal-gtk" 2>/dev/null | head -n 1 || true)
-    PORTAL_PID=$(pgrep -f "^/usr/libexec/xdg-desktop-portal$" 2>/dev/null | head -n 1 || true)
+    # 每次 niri 启动/重启时重置 portal 对，避免旧 xdg-desktop-portal 残留导致 Camera 接口丢失
+    pkill -f "^/usr/libexec/xdg-desktop-portal$" 2>/dev/null || true
+    pkill -f "^/usr/libexec/xdg-desktop-portal-gtk" 2>/dev/null || true
+    PORTAL_GTK_PID=""
+    PORTAL_PID=""
     PERMS_SYNCED=0
 
     while kill -0 "$NIRI_PID" 2>/dev/null; do
@@ -158,10 +161,28 @@ while [ "$STOP_REQUESTED" -eq 0 ]; do
             if [ -x /usr/libexec/xdg-desktop-portal ]; then
                 if [ -x /usr/libexec/xdg-desktop-portal-gtk ] && \
                    { [ -z "$PORTAL_GTK_PID" ] || ! kill -0 "$PORTAL_GTK_PID" 2>/dev/null; }; then
+                    if [ -n "$PORTAL_PID" ] && kill -0 "$PORTAL_PID" 2>/dev/null; then
+                        kill "$PORTAL_PID" 2>/dev/null || true
+                        wait "$PORTAL_PID" 2>/dev/null || true
+                        PORTAL_PID=""
+                    fi
+                    if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+                        XDG_RUNTIME_DIR=/tmp/runtime-root dbus-update-activation-environment WAYLAND_DISPLAY XDG_RUNTIME_DIR PIPEWIRE_RUNTIME_DIR XDG_CURRENT_DESKTOP >/dev/null 2>&1 || true
+                    fi
                     XDG_RUNTIME_DIR=/tmp/runtime-root WAYLAND_DISPLAY=wayland-1 \
                         /usr/libexec/xdg-desktop-portal-gtk </dev/null >/tmp/xdg-portal-gtk.log 2>&1 9>&- &
                     PORTAL_GTK_PID=$!
-                    sleep 0.3
+                    PORTAL_READY=0
+                    for _i in $(seq 1 25); do
+                        if dbus-send --session --print-reply --dest=org.freedesktop.DBus \
+                            /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner \
+                            string:org.freedesktop.impl.portal.desktop.gtk 2>/dev/null | grep -q "boolean true"; then
+                            PORTAL_READY=1
+                            break
+                        fi
+                        sleep 0.2
+                    done
+                    [ "$PORTAL_READY" -eq 1 ] || sleep 0.5
                 fi
                 if [ -z "$PORTAL_PID" ] || ! kill -0 "$PORTAL_PID" 2>/dev/null; then
                     if command -v dbus-update-activation-environment >/dev/null 2>&1; then
