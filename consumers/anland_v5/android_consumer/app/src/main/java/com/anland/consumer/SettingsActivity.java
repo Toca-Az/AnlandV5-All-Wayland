@@ -116,21 +116,6 @@ public class SettingsActivity extends Activity {
         return Page.HOME;
     }
 
-    /**
-     * Bumped whenever the immersive-inputs page is rebuilt. The discovery and
-     * status lookups are asynchronous, and an answer that arrives after the user
-     * has left the page must not touch the view hierarchy it was built for.
-     */
-    private int immersivePageToken;
-
-    /**
-     * The last discovery and occupancy answers, kept so the rows can be redrawn
-     * the moment a setting changes. Without them, flipping "choose automatically"
-     * would save the preference and leave the checkboxes exactly as they were —
-     * disabled — until the user left the page and came back.
-     */
-    private List<InputGrab.DiscoveredDevice> immersiveDevices;
-
     // The key-binding row currently counting down, if any: it gets the next key
     // press. The rows themselves live in the page's view hierarchy.
     private KeyBinding listeningBinding;
@@ -397,8 +382,6 @@ public class SettingsActivity extends Activity {
 
     private void showImmersivePage() {
         currentPage = Page.IMMERSIVE;
-        final int token = ++immersivePageToken;
-        immersiveDevices = null;
 
         LinearLayout root = newPage(R.string.cat_immersive_title);
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
@@ -517,8 +500,6 @@ public class SettingsActivity extends Activity {
             hudTouchHint.setTextColor(Color.GRAY);
             hudTouchHint.setPadding(0, dp(4), 0, dp(8));
             root.addView(hudTouchHint);
-
-            buildDirectNodeSection(root, token);
         }
 
         addSectionHeader(root, R.string.section_immersive_compat, dp(20));
@@ -556,197 +537,6 @@ public class SettingsActivity extends Activity {
             default:
                 return R.string.immersive_inputs_direct_blurb;
         }
-    }
-
-    private void buildDirectNodeSection(LinearLayout root, final int token) {
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-
-        addSectionHeader(root, R.string.section_immersive_inputs_direct, dp(16));
-
-        Switch autoSwitch = new Switch(this);
-        autoSwitch.setText(R.string.immersive_inputs_auto);
-        autoSwitch.setTextSize(14);
-        autoSwitch.setChecked(ImmersiveInputSource.isAutomatic(prefs));
-        root.addView(autoSwitch);
-
-        final TextView status = new TextView(this);
-        final LinearLayout list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-
-        autoSwitch.setOnCheckedChangeListener((v, checked) -> {
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                .putBoolean(ImmersiveInputSource.KEY_AUTO, checked).apply();
-            // The rows below are what the setting acts on, so they have to follow
-            // it now — not on the next visit to the page.
-            renderImmersiveInputRows(status, list);
-        });
-
-        TextView directHint = new TextView(this);
-        directHint.setText(R.string.immersive_inputs_direct_hint);
-        directHint.setTextSize(13);
-        directHint.setTextColor(Color.GRAY);
-        root.addView(directHint);
-
-        status.setText(R.string.immersive_inputs_loading);
-        status.setTextSize(13);
-        status.setPadding(0, dp(12), 0, dp(6));
-        root.addView(status);
-        root.addView(list);
-
-        loadImmersiveInputs(token, status, list);
-    }
-
-    /** Redraws the rows from the answers already in hand, without asking again. */
-    private void renderImmersiveInputRows(TextView status, LinearLayout list) {
-        if (immersiveDevices == null)
-            return;
-        showImmersiveInputRows(status, list, immersiveDevices);
-    }
-
-    /** The device type, in the same terms Gold's own list uses. */
-    private String deviceTypeLabel(InputGrab.DiscoveredDevice device) {
-        switch (device.cls) {
-            case InputGrab.CLASS_TOUCHSCREEN:
-                return getString(R.string.device_class_touchscreen);
-            case InputGrab.CLASS_TOUCHPAD:
-                return getString(R.string.device_class_touchpad);
-            case InputGrab.CLASS_MOUSE:
-                return getString(R.string.device_class_mouse);
-            case InputGrab.CLASS_GAMEPAD:
-                return getString(R.string.device_class_gamepad);
-            case InputGrab.CLASS_KEYBOARD:
-            default:
-                // A node that merely carries a few keys — gpio-keys, a powerkey —
-                // is not the keyboard anyone types on, and labelling it as one
-                // makes the list harder to read than no label at all.
-                return getString(device.alphaKeys
-                    ? R.string.device_class_keyboard
-                    : R.string.device_class_keys);
-        }
-    }
-
-    /** How the device is attached — the same distinction Gold's list draws. */
-    private String deviceBusLabel(InputGrab.DiscoveredDevice device) {
-        switch (device.bus) {
-            case InputGrab.BUS_USB:
-                return getString(R.string.bus_usb);
-            case InputGrab.BUS_BLUETOOTH:
-                return getString(R.string.bus_bluetooth);
-            case InputGrab.BUS_VIRTUAL:
-                return getString(R.string.bus_virtual);
-            case 0:  // panel and platform devices report no bus at all
-            case InputGrab.BUS_I8042:
-            case InputGrab.BUS_HOST:
-                return getString(R.string.bus_builtin);
-            case InputGrab.BUS_I2C:
-                return getString(R.string.bus_i2c);
-            case InputGrab.BUS_SPI:
-                return getString(R.string.bus_spi);
-            default:
-                return getString(R.string.bus_other,
-                    String.format(Locale.ROOT, "%04x", device.bus));
-        }
-    }
-
-    /**
-     * Looks up the nodes and Gold's occupancy off the main thread, then fills the
-     * page in. Both answers are needed before anything can be shown: the nodes to
-     * list, and what Gold holds so those rows can be shown as taken.
-     */
-    private void loadImmersiveInputs(final int token, final TextView status,
-                                     final LinearLayout list) {
-        final Context appContext = getApplicationContext();
-        Thread worker = new Thread(() -> {
-            final List<InputGrab.DiscoveredDevice> devices =
-                InputGrab.discoverDevices(appContext);
-            runOnUiThread(() -> {
-                // The page may have been rebuilt or left while this was in
-                // flight; its views are gone and must not be touched.
-                if (token != immersivePageToken)
-                    return;
-                showImmersiveInputRows(status, list, devices);
-            });
-        }, "anland-immersive-discovery");
-        worker.setDaemon(true);
-        worker.start();
-    }
-
-    private void showImmersiveInputRows(TextView status, LinearLayout list,
-                                        List<InputGrab.DiscoveredDevice> devices) {
-        immersiveDevices = devices;
-        list.removeAllViews();
-
-        if (devices == null) {
-            status.setText(R.string.immersive_inputs_unavailable);
-            return;
-        }
-
-        if (devices.isEmpty())
-            status.setText(R.string.immersive_inputs_none);
-        else
-            status.setText(R.string.immersive_inputs_found);
-
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        boolean automatic = ImmersiveInputSource.isAutomatic(prefs);
-        Set<String> saved = ImmersiveInputSource.savedNodes(prefs);
-        final Set<String> selected = new TreeSet<>(saved);
-
-        // Power, volume and the other button nodes are not offered at all: they
-        // belong to Android's own wake and volume paths, and a row nobody should
-        // ever tick is worse than no row.
-        List<InputGrab.DiscoveredDevice> visible = new ArrayList<>();
-        for (InputGrab.DiscoveredDevice device : devices) {
-            if (InputGrab.isVisible(device))
-                visible.add(device);
-        }
-        if (visible.isEmpty()) {
-            status.setText(R.string.immersive_inputs_none);
-            return;
-        }
-
-        for (InputGrab.DiscoveredDevice device : visible) {
-            CheckBox row = new CheckBox(this);
-            String label = device.node + "  ·  " + device.name
-                + "  ·  " + deviceTypeLabel(device)
-                + "  ·  " + deviceBusLabel(device);
-            if (!InputGrab.isSelectable(device)) {
-                row.setText(getString(R.string.immersive_inputs_system_power, label));
-                row.setChecked(false);
-                row.setEnabled(false);
-            } else if (automatic) {
-                // Show what automatic selection is about to take. Leaving these
-                // blank next to a switch that says "choose automatically" tells
-                // the user nothing about what is going to be taken from Android.
-                row.setText(label);
-                row.setChecked(true);
-                row.setEnabled(false);
-            } else {
-                row.setText(label);
-                row.setChecked(selected.contains(device.node));
-                row.setEnabled(true);
-                row.setOnCheckedChangeListener((v, isChecked) -> {
-                    if (isChecked)
-                        selected.add(device.node);
-                    else
-                        selected.remove(device.node);
-                    saveSelectedNodes(selected);
-                });
-            }
-            list.addView(row);
-        }
-    }
-
-    /** Persists the selection sorted, so the stored value never depends on row order. */
-    private void saveSelectedNodes(Set<String> nodes) {
-        StringBuilder value = new StringBuilder();
-        for (String node : new TreeSet<>(nodes)) {
-            if (value.length() > 0)
-                value.append(',');
-            value.append(node);
-        }
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-            .putString(ImmersiveInputSource.KEY_NODES, value.toString())
-            .apply();
     }
 
     @Override

@@ -206,8 +206,7 @@ final class ImmersiveInputController {
             toast(R.string.immersive_source_unavailable);
             return;
         }
-        boolean started = source.takesDevices() ? startDirectNow(source, toggleScanCode)
-                : direct.startWith(null, null, source, toggleScanCode);
+        boolean started = direct.startWith(null, null, source, toggleScanCode);
         if (!started)
             return;
         direct.announceWhenReady(getString(R.string.immersive_entering_mode, sourceLabel(source)));
