@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+import glob
+import json
+import os
+import signal
+import subprocess
+import sys
+
+IGNORE_COMMS = {
+    "bash", "sh", "zsh", "dash", "fish", "dbus-daemon", "runuser",
+    "steamwebhelper", "steam-launch-wr", "reaper", "pw-audio-namesp",
+    "wineserver", "winedevice.exe", "services.exe", "plugplay.exe",
+    "svchost.exe", "rpcss.exe", "explorer.exe", "conhost.exe",
+    "tabtip.exe", "steam.exe", "crashhandler", "anland-bgmgr",
+    "anland-niri-sta", "niri", "waybar", "xwayland-satell", "dunst",
+    "pipewire", "wireplumber", "pipewire-pulse", "xdg-desktop-por",
+    "anland-wayland-", "anland-input-ud", "su", "sudo", "sleep",
+}
+
+ICON_MAP = {
+    "steam": "steam",
+    "kitty": "kitty",
+    "firefox": "firefox",
+    "firefox-esr": "firefox-esr",
+    "chromium": "chromium",
+    "mpv": "mpv",
+    "vlc": "vlc",
+    "fuzzel": "system-run",
+}
+
+
+def find_niri_socket():
+    sock = os.environ.get("NIRI_SOCKET", "")
+    if sock and os.path.exists(sock):
+        return sock
+    try:
+        niri_pid = subprocess.check_output(["pgrep", "-x", "niri"], text=True).strip().splitlines()[-1]
+        for pat in (f"/run/user/1000/niri.*.{niri_pid}.sock", f"/tmp/runtime-root/niri.*.{niri_pid}.sock"):
+            matches = glob.glob(pat)
+            if matches:
+                return matches[0]
+    except Exception:
+        pass
+    all_socks = glob.glob("/run/user/1000/niri*.sock") + glob.glob("/tmp/runtime-root/niri*.sock")
+    if all_socks:
+        all_socks.sort(key=os.path.getmtime, reverse=True)
+        return all_socks[0]
+    return ""
+
+
+def get_niri_windows():
+    sock = find_niri_socket()
+    if not sock:
+        return []
+    env = os.environ.copy()
+    env["NIRI_SOCKET"] = sock
+    try:
+        out = subprocess.check_output(
+            ["niri", "msg", "-j", "windows"], env=env, text=True, stderr=subprocess.DEVNULL
+        )
+        return json.loads(out)
+    except Exception:
+        return []
+
+
+def load_desktop_icons():
+    icons = dict(ICON_MAP)
+    for d in ("/home/Toca/.local/share/applications", "/usr/share/applications"):
+        for path in glob.glob(os.path.join(d, "*.desktop")):
+            name = os.path.basename(path)[:-8].lower()
+            icon = None
+            try:
+                with open(path, "r", errors="ignore") as f:
+                    for line in f:
+                        if line.startswith("Icon="):
+                            icon = line.split("=", 1)[1].strip()
+                            break
+            except OSError:
+                pass
+            if icon:
+                icons.setdefault(name, icon)
+    return icons
+
+
+def get_rss_mb(pid):
+    try:
+        with open(f"/proc/{pid}/statm", "r") as f:
+            pages = int(f.read().split()[1])
+        return round(pages * os.sysconf("SC_PAGE_SIZE") / (1024 * 1024))
+    except Exception:
+        return 0
+
+
+def read_proc_table():
+    """Return {pid: (ppid, comm)} for all readable processes."""
+    table = {}
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        try:
+            with open(f"/proc/{pid}/comm", "r") as f:
+                comm = f.read().strip()
+            with open(f"/proc/{pid}/stat", "r") as f:
+                stat = f.read()
+            rparen = stat.rfind(")")
+            ppid = int(stat[rparen + 2:].split()[1]) if rparen != -1 else 0
+            table[pid] = (ppid, comm)
+        except Exception:
+            continue
+    return table
+
+
+def collect_descendant_pids(root_pids, proc_table):
+    """Collect root_pids and their descendant/same-comm worker PIDs, excluding system daemons."""
+    children = {}
+    for pid, (ppid, _) in proc_table.items():
+        children.setdefault(ppid, []).append(pid)
+
+    result = set()
+    queue = [p for p in root_pids if p in proc_table and proc_table[p][1] not in IGNORE_COMMS]
+    while queue:
+        cur = queue.pop()
+        if cur in result:
+            continue
+        _, comm = proc_table[cur]
+        if comm in IGNORE_COMMS:
+            continue
+        result.add(cur)
+        for ch in children.get(cur, ()):
+            if ch not in result:
+                queue.append(ch)
+    return result
+
+
+def collect_apps():
+    windows = get_niri_windows()
+    if not windows:
+        return []
+
+    icons = load_desktop_icons()
+    proc_table = read_proc_table()
+    groups = {}
+
+    for w in windows:
+        app_id = (w.get("app_id") or "").strip()
+        title = (w.get("title") or "").strip()
+        wpid = w.get("pid")
+        comm = proc_table[wpid][1] if (wpid and wpid in proc_table) else ""
+
+        if app_id:
+            group_key = f"aid:{app_id.lower()}"
+        elif comm and comm not in IGNORE_COMMS:
+            group_key = f"comm:{comm.lower()}"
+        elif title:
+            group_key = f"title:{title.lower()}"
+        else:
+            group_key = f"win:{w.get('id')}"
+
+        grp = groups.get(group_key)
+        if grp is None:
+            grp = {
+                "group_key": group_key,
+                "app_id": app_id,
+                "comm": comm,
+                "title": title or app_id or comm or "App",
+                "win_ids": [],
+                "win_id": w.get("id"),
+                "focused": bool(w.get("is_focused")),
+                "root_pids": set(),
+            }
+            groups[group_key] = grp
+
+        grp["win_ids"].append(w.get("id"))
+        if w.get("is_focused"):
+            grp["focused"] = True
+            grp["win_id"] = w.get("id")
+            if title:
+                grp["title"] = title
+        if wpid:
+            grp["root_pids"].add(wpid)
+
+    apps = []
+    for grp in groups.values():
+        aid_l = grp["app_id"].lower()
+        comm_l = grp["comm"].lower()
+        if aid_l == "steam" or comm_l == "steam":
+            grp["title"] = "Steam"
+
+        pids = collect_descendant_pids(grp["root_pids"], proc_table)
+        # Also merge sibling helper processes sharing the same non-ignored comm (e.g. multi-process browsers)
+        if grp["comm"] and grp["comm"] not in IGNORE_COMMS:
+            for p, (_, c) in proc_table.items():
+                if c == grp["comm"]:
+                    pids.add(p)
+
+        rss = sum(get_rss_mb(p) for p in pids) if pids else 0
+        primary_pid = min(pids) if pids else None
+
+        icon = (
+            icons.get(aid_l)
+            or icons.get(comm_l)
+            or icons.get(aid_l.split(".")[-1] if "." in aid_l else "", "")
+        )
+        if not icon:
+            icon = "wine" if comm_l.endswith(".exe") else "application-x-executable"
+
+        apps.append({
+            "pid": primary_pid,
+            "pids": sorted(pids),
+            "win_count": len(grp["win_ids"]),
+            "comm": grp["comm"] or aid_l,
+            "title": grp["title"],
+            "has_gui": True,
+            "win_id": grp["win_id"],
+            "icon": icon,
+            "rss": rss,
+        })
+
+    apps.sort(key=lambda a: (a["title"].lower(), a["win_id"] or 0))
+    return apps
+
+
+def cmd_status():
+    apps = collect_apps()
+    if not apps:
+        print(json.dumps({"text": "󰀻 0", "tooltip": "无运行中的 GUI 应用", "class": "empty"}, ensure_ascii=False))
+        return
+    lines = []
+    for a in apps:
+        detail = f"{a['win_count']}窗" if a["win_count"] > 1 else "窗口"
+        if a["pid"] is not None:
+            lines.append(f"{a['title']} [{detail}] (PID {a['pid']}, {a['rss']}MB)")
+        else:
+            lines.append(f"{a['title']} [{detail}]")
+    print(json.dumps({
+        "text": f"󰀻 {len(apps)}",
+        "tooltip": "\n".join(lines),
+        "class": "active",
+    }, ensure_ascii=False))
+
+
+def run_fuzzel(items, prompt):
+    payload = "".join(f"{label}\0icon\x1f{icon}\n" for label, icon in items)
+    p = subprocess.run(
+        ["fuzzel", "--dmenu", "--index", "--anchor=top-right", "--x-margin=8", "--y-margin=38", "--width=26", "--lines=7", "-p", prompt],
+        input=payload,
+        text=True,
+        capture_output=True,
+    )
+    if p.returncode != 0 or not p.stdout.strip():
+        return None
+    try:
+        return int(p.stdout.strip())
+    except ValueError:
+        return None
+
+
+def focus_app(app):
+    sock = find_niri_socket()
+    if app["win_id"] is not None and sock:
+        env = os.environ.copy()
+        env["NIRI_SOCKET"] = sock
+        subprocess.run(["niri", "msg", "action", "focus-window", "--id", str(app["win_id"])], env=env)
+        return
+    if app["comm"].lower() == "steam":
+        subprocess.Popen(
+            ["/usr/local/bin/toca-run", "/usr/local/bin/steam", "steam://open/main"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+
+
+def kill_app(app, force=False):
+    sig = signal.SIGKILL if force else signal.SIGTERM
+    if app["comm"].lower() == "steam":
+        if not force:
+            subprocess.Popen(
+                ["/usr/local/bin/toca-run", "/usr/local/bin/steam", "-shutdown"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        else:
+            subprocess.run(["pkill", "-9", "-u", "Toca", "-f", "steam"], stderr=subprocess.DEVNULL)
+            for shm in glob.glob("/dev/shm/u1000-Shm_*"):
+                try:
+                    os.remove(shm)
+                except OSError:
+                    pass
+    elif app["pids"]:
+        for p in app["pids"]:
+            try:
+                os.kill(p, sig)
+            except ProcessLookupError:
+                pass
+    elif app["win_id"] is not None:
+        sock = find_niri_socket()
+        if sock:
+            env = os.environ.copy()
+            env["NIRI_SOCKET"] = sock
+            subprocess.run(["niri", "msg", "action", "close-window", "--id", str(app["win_id"])], env=env)
+    subprocess.run(["pkill", "-RTMIN+10", "waybar"], stderr=subprocess.DEVNULL)
+
+
+def cmd_menu():
+    if subprocess.run(["pkill", "-x", "fuzzel"], stderr=subprocess.DEVNULL).returncode == 0:
+        return
+    while True:
+        apps = collect_apps()
+        if not apps:
+            run_fuzzel([("当前没有运行中的 GUI 应用", "dialog-information")], "GUI 管理 > ")
+            return
+        items = []
+        for a in apps:
+            tag = f"{a['win_count']}窗" if a["win_count"] > 1 else "窗口"
+            mem = f" · {a['rss']}MB" if a["rss"] > 0 else ""
+            items.append((f"{a['title']} · {tag}{mem}", a["icon"]))
+        items.append(("󰜺  关闭 / 取消", "window-close"))
+        idx = run_fuzzel(items, "GUI 管理 > ")
+        if idx is None or idx < 0 or idx >= len(apps):
+            return
+        app = apps[idx]
+        actions = [
+            ("󰖯  拉起 / 聚焦 GUI 界面", "view-restore"),
+            ("󰅖  结束进程 (SIGTERM)", "process-stop"),
+            ("󰚌  强制结束 (SIGKILL)", "edit-delete"),
+            ("󰌍  返回列表", "go-previous"),
+        ]
+        act = run_fuzzel(actions, f"{app['title']} > ")
+        if act == 0:
+            focus_app(app)
+            return
+        elif act == 1:
+            kill_app(app, force=False)
+            return
+        elif act == 2:
+            kill_app(app, force=True)
+            return
+        elif act == 3:
+            continue
+        else:
+            return
+
+
+if __name__ == "__main__":
+    mode = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if mode == "status":
+        cmd_status()
+    elif mode == "menu":
+        cmd_menu()
