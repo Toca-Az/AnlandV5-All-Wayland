@@ -11,7 +11,7 @@ IGNORE_COMMS = {
     "steamwebhelper", "steam-launch-wr", "reaper", "pw-audio-namesp",
     "wineserver", "winedevice.exe", "services.exe", "plugplay.exe",
     "svchost.exe", "rpcss.exe", "explorer.exe", "conhost.exe",
-    "tabtip.exe", "steam.exe", "crashhandler", "anland-bgmgr",
+    "tabtip.exe", "steam.exe", "crashhandler", "anland-bgmgr", "wofi",
     "anland-niri-sta", "niri", "waybar", "xwayland-satell", "dunst",
     "pipewire", "wireplumber", "pipewire-pulse", "xdg-desktop-por",
     "anland-wayland-", "anland-input-ud", "su", "sudo", "sleep",
@@ -240,20 +240,30 @@ def cmd_status():
     }, ensure_ascii=False))
 
 
-def run_fuzzel(items, prompt):
-    payload = "".join(f"{label}\0icon\x1f{icon}\n" for label, icon in items)
+def run_menu(items, prompt):
+    payload = "\n".join(label for label, _ in items) + "\n"
     p = subprocess.run(
-        ["fuzzel", "--dmenu", "--index", "--anchor=top-right", "--x-margin=8", "--y-margin=38", "--width=26", "--lines=7", "-p", prompt],
+        [
+            "wofi",
+            "--dmenu",
+            "--location=top_right",
+            "--xoffset=-8",
+            "--yoffset=38",
+            "--width=380",
+            "--lines=8",
+            f"--prompt={prompt}",
+        ],
         input=payload,
         text=True,
         capture_output=True,
     )
-    if p.returncode != 0 or not p.stdout.strip():
+    selected = p.stdout.strip()
+    if p.returncode != 0 or not selected:
         return None
-    try:
-        return int(p.stdout.strip())
-    except ValueError:
-        return None
+    for i, (label, _) in enumerate(items):
+        if label == selected:
+            return i
+    return None
 
 
 def focus_app(app):
@@ -305,12 +315,12 @@ def kill_app(app, force=False):
 
 
 def cmd_menu():
-    if subprocess.run(["pkill", "-x", "fuzzel"], stderr=subprocess.DEVNULL).returncode == 0:
+    if subprocess.run(["pkill", "-x", "wofi"], stderr=subprocess.DEVNULL).returncode == 0:
         return
     while True:
         apps = collect_apps()
         if not apps:
-            run_fuzzel([("当前没有运行中的 GUI 应用", "dialog-information")], "GUI 管理 > ")
+            run_menu([("当前没有运行中的 GUI 应用", "dialog-information")], "GUI 管理 > ")
             return
         items = []
         for a in apps:
@@ -318,7 +328,7 @@ def cmd_menu():
             mem = f" · {a['rss']}MB" if a["rss"] > 0 else ""
             items.append((f"{a['title']} · {tag}{mem}", a["icon"]))
         items.append(("󰜺  关闭 / 取消", "window-close"))
-        idx = run_fuzzel(items, "GUI 管理 > ")
+        idx = run_menu(items, "GUI 管理 > ")
         if idx is None or idx < 0 or idx >= len(apps):
             return
         app = apps[idx]
@@ -328,7 +338,7 @@ def cmd_menu():
             ("󰚌  强制结束 (SIGKILL)", "edit-delete"),
             ("󰌍  返回列表", "go-previous"),
         ]
-        act = run_fuzzel(actions, f"{app['title']} > ")
+        act = run_menu(actions, f"{app['title']} > ")
         if act == 0:
             focus_app(app)
             return
