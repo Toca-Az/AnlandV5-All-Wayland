@@ -3,7 +3,12 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <new>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <unistd.h>
 #include <utility>
 
 namespace wc {
@@ -140,18 +145,20 @@ struct DmabufManager::Impl {
                                      wl_resource* resource,
                                      uint32_t params_id) noexcept;
 
-    static void dmabuf_get_default_feedback(wl_client* client,
-                                            wl_resource* /*resource*/,
-                                            uint32_t /*id*/) noexcept {
-        wl_client_post_no_memory(client);
+    static void feedback_destroy(wl_client* /*client*/, wl_resource* resource) noexcept {
+        wl_resource_destroy(resource);
     }
 
+    static void send_feedback_events(Impl* mgr, wl_resource* fb_res) noexcept;
+
+    static void dmabuf_get_default_feedback(wl_client* client,
+                                            wl_resource* resource,
+                                            uint32_t id) noexcept;
+
     static void dmabuf_get_surface_feedback(wl_client* client,
-                                            wl_resource* /*resource*/,
-                                            uint32_t /*id*/,
-                                            wl_resource* /*surface*/) noexcept {
-        wl_client_post_no_memory(client);
-    }
+                                            wl_resource* resource,
+                                            uint32_t id,
+                                            wl_resource* /*surface*/) noexcept;
 
     static void bind_dmabuf(wl_client* client,
                             void* data,
@@ -160,6 +167,7 @@ struct DmabufManager::Impl {
 
     static const struct wl_buffer_interface kBufferInterface;
     static const struct zwp_linux_buffer_params_v1_interface kParamsInterface;
+    static const struct zwp_linux_dmabuf_feedback_v1_interface kFeedbackInterface;
     static const struct zwp_linux_dmabuf_v1_interface kDmabufInterface;
 };
 
@@ -174,12 +182,119 @@ const struct zwp_linux_buffer_params_v1_interface DmabufManager::Impl::kParamsIn
     Impl::params_create_immed,
 };
 
+const struct zwp_linux_dmabuf_feedback_v1_interface DmabufManager::Impl::kFeedbackInterface = {
+    Impl::feedback_destroy,
+};
+
 const struct zwp_linux_dmabuf_v1_interface DmabufManager::Impl::kDmabufInterface = {
     Impl::dmabuf_destroy,
     Impl::dmabuf_create_params,
     Impl::dmabuf_get_default_feedback,
     Impl::dmabuf_get_surface_feedback,
 };
+
+void DmabufManager::Impl::send_feedback_events(Impl* mgr, wl_resource* fb_res) noexcept {
+    if (mgr == nullptr || fb_res == nullptr) {
+        return;
+    }
+
+    struct FormatTableEntry {
+        uint32_t format;
+        uint32_t pad;
+        uint64_t modifier;
+    };
+    static_assert(sizeof(FormatTableEntry) == 16, "dmabuf format_table entry must be 16 bytes");
+
+    std::vector<FormatTableEntry> entries;
+    std::vector<uint16_t> indices;
+    entries.reserve(mgr->formats.size());
+    indices.reserve(mgr->formats.size());
+    for (size_t i = 0; i < mgr->formats.size() && i < 65535u; ++i) {
+        entries.push_back(FormatTableEntry{
+            mgr->formats[i].format,
+            0u,
+            mgr->formats[i].modifier,
+        });
+        indices.push_back(static_cast<uint16_t>(i));
+    }
+
+    if (!entries.empty()) {
+        const size_t table_bytes = entries.size() * sizeof(FormatTableEntry);
+        UniqueFd table_fd(memfd_create("wc-dmabuf-fmt", MFD_CLOEXEC));
+        if (table_fd.valid()) {
+            const auto* ptr = reinterpret_cast<const uint8_t*>(entries.data());
+            size_t written = 0;
+            bool write_ok = true;
+            while (written < table_bytes) {
+                const ssize_t n = write(table_fd.get(), ptr + written, table_bytes - written);
+                if (n <= 0) {
+                    write_ok = false;
+                    break;
+                }
+                written += static_cast<size_t>(n);
+            }
+            if (write_ok && lseek(table_fd.get(), 0, SEEK_SET) == 0) {
+                zwp_linux_dmabuf_feedback_v1_send_format_table(
+                    fb_res, table_fd.get(), static_cast<uint32_t>(table_bytes));
+            }
+        }
+    }
+
+    dev_t rdev = makedev(226, 128);
+    struct stat st {};
+    if (stat("/dev/dri/renderD128", &st) == 0 && S_ISCHR(st.st_mode)) {
+        rdev = st.st_rdev;
+    }
+    wl_array dev_arr{};
+    dev_arr.size = sizeof(dev_t);
+    dev_arr.alloc = sizeof(dev_t);
+    dev_arr.data = &rdev;
+    zwp_linux_dmabuf_feedback_v1_send_main_device(fb_res, &dev_arr);
+
+    if (!indices.empty()) {
+        zwp_linux_dmabuf_feedback_v1_send_tranche_target_device(fb_res, &dev_arr);
+        wl_array idx_arr{};
+        idx_arr.size = indices.size() * sizeof(uint16_t);
+        idx_arr.alloc = idx_arr.size;
+        idx_arr.data = indices.data();
+        zwp_linux_dmabuf_feedback_v1_send_tranche_formats(fb_res, &idx_arr);
+        zwp_linux_dmabuf_feedback_v1_send_tranche_flags(fb_res, 0u);
+        zwp_linux_dmabuf_feedback_v1_send_tranche_done(fb_res);
+    }
+
+    zwp_linux_dmabuf_feedback_v1_send_done(fb_res);
+}
+
+void DmabufManager::Impl::dmabuf_get_default_feedback(wl_client* client,
+                                                      wl_resource* resource,
+                                                      uint32_t id) noexcept {
+    auto* mgr = static_cast<Impl*>(wl_resource_get_user_data(resource));
+    const uint32_t ver = wl_resource_get_version(resource);
+    wl_resource* fb_res = wl_resource_create(
+        client, &zwp_linux_dmabuf_feedback_v1_interface, static_cast<int>(ver), id);
+    if (fb_res == nullptr) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(fb_res, &kFeedbackInterface, nullptr, nullptr);
+    send_feedback_events(mgr, fb_res);
+}
+
+void DmabufManager::Impl::dmabuf_get_surface_feedback(wl_client* client,
+                                                      wl_resource* resource,
+                                                      uint32_t id,
+                                                      wl_resource* /*surface*/) noexcept {
+    auto* mgr = static_cast<Impl*>(wl_resource_get_user_data(resource));
+    const uint32_t ver = wl_resource_get_version(resource);
+    wl_resource* fb_res = wl_resource_create(
+        client, &zwp_linux_dmabuf_feedback_v1_interface, static_cast<int>(ver), id);
+    if (fb_res == nullptr) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(fb_res, &kFeedbackInterface, nullptr, nullptr);
+    send_feedback_events(mgr, fb_res);
+}
 
 void DmabufManager::Impl::create_buffer_common(wl_client* client,
                                                wl_resource* params_res,
@@ -297,7 +412,7 @@ void DmabufManager::Impl::bind_dmabuf(wl_client* client,
                                       uint32_t version,
                                       uint32_t id) noexcept {
     auto* mgr = static_cast<Impl*>(data);
-    uint32_t bound = version < 3 ? version : 3;
+    uint32_t bound = version < 4 ? version : 4;
     wl_resource* res = wl_resource_create(
         client, &zwp_linux_dmabuf_v1_interface, static_cast<int>(bound), id);
     if (res == nullptr) {
@@ -306,7 +421,7 @@ void DmabufManager::Impl::bind_dmabuf(wl_client* client,
     }
     wl_resource_set_implementation(res, &kDmabufInterface, mgr, nullptr);
 
-    if (mgr != nullptr) {
+    if (mgr != nullptr && bound < 4) {
         for (size_t i = 0; i < mgr->formats.size(); ++i) {
             const auto& fm = mgr->formats[i];
             if (bound >= ZWP_LINUX_DMABUF_V1_MODIFIER_SINCE_VERSION) {
@@ -356,7 +471,7 @@ bool DmabufManager::init(wl_display* display,
     impl->renderer = renderer;
     impl->formats = std::move(formats);
     impl->dmabuf_global = wl_global_create(
-        display, &zwp_linux_dmabuf_v1_interface, 3, impl, Impl::bind_dmabuf);
+        display, &zwp_linux_dmabuf_v1_interface, 4, impl, Impl::bind_dmabuf);
     if (impl->dmabuf_global == nullptr) {
         delete impl;
         return false;
