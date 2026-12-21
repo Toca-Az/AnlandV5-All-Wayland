@@ -32,7 +32,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             cmake pkg-config gcc g++ ninja-build meson \
-            autoconf automake libtool \
             libwayland-dev libwayland-bin wayland-protocols
 
       - name: Build host wayland_core and run CTest
@@ -70,7 +69,8 @@ jobs:
         if: steps.cache-deps.outputs.cache-hit != 'true'
         run: |
           mkdir -p third_party
-          git clone --depth 1 --branch v3.4.6 https://github.com/libffi/libffi.git third_party/libffi
+          curl -fsSL https://github.com/libffi/libffi/releases/download/v3.4.6/libffi-3.4.6.tar.gz | tar -xz -C third_party
+          mv third_party/libffi-3.4.6 third_party/libffi
           git clone --depth 1 --branch 1.24.0 https://gitlab.freedesktop.org/wayland/wayland.git third_party/wayland
           export NDK_DIR="${ANDROID_HOME}/ndk/29.0.13113456"
           bash scripts/build_deps_android.sh
