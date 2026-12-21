@@ -25,11 +25,17 @@ resolve_ndk_dir() {
 }
 
 NDK_DIR="$(resolve_ndk_dir || true)"
-WAYLAND_ROOT="${WAYLAND_ROOT:-$ROOT_DIR/third_party/prebuilt/android-arm64}"
+DEFAULT_WAYLAND_ROOT="$ROOT_DIR/third_party/prebuilt/android-arm64"
+WAYLAND_ROOT="${WAYLAND_ROOT:-$DEFAULT_WAYLAND_ROOT}"
 
 if [ -z "$NDK_DIR" ] || [ ! -f "$NDK_DIR/build/cmake/android.toolchain.cmake" ]; then
     echo "ERROR: Android NDK toolchain not found. Set NDK_DIR or ANDROID_NDK_HOME." >&2
     exit 1
+fi
+
+if [ "$WAYLAND_ROOT" = "$DEFAULT_WAYLAND_ROOT" ] && [ ! -f "$WAYLAND_ROOT/lib/libwayland-server.a" ]; then
+    echo "==> Prebuilt wayland-server not found, building third_party dependencies..."
+    NDK_DIR="$NDK_DIR" bash "$SCRIPT_DIR/build_deps_android.sh"
 fi
 
 rm -rf "$BUILD_DIR"

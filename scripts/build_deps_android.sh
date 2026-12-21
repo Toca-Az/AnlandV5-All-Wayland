@@ -50,7 +50,21 @@ if ! command -v meson >/dev/null 2>&1; then
     pip3 install --user --break-system-packages meson
 fi
 
-mkdir -p "$BUILD_ROOT" "$PREFIX"
+mkdir -p "$BUILD_ROOT" "$PREFIX" "$ROOT_DIR/third_party"
+
+LIBFFI_SRC="$ROOT_DIR/third_party/libffi"
+if [ ! -d "$LIBFFI_SRC" ]; then
+    echo "==> Fetching libffi 3.4.6..."
+    rm -rf "$ROOT_DIR/third_party/libffi-3.4.6"
+    curl -fsSL https://github.com/libffi/libffi/releases/download/v3.4.6/libffi-3.4.6.tar.gz | tar -xz -C "$ROOT_DIR/third_party"
+    mv "$ROOT_DIR/third_party/libffi-3.4.6" "$LIBFFI_SRC"
+fi
+
+WAYLAND_SRC="$ROOT_DIR/third_party/wayland"
+if [ ! -d "$WAYLAND_SRC" ]; then
+    echo "==> Fetching wayland 1.24.0..."
+    git clone --depth 1 --branch 1.24.0 https://gitlab.freedesktop.org/wayland/wayland.git "$WAYLAND_SRC"
+fi
 
 cat > "$CROSS_FILE" <<EOF
 [binaries]
