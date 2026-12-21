@@ -18,34 +18,27 @@ permissions:
   contents: write
 
 jobs:
-  test-wayland-core:
-    name: Host wayland_core Build & CTest
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install host build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            cmake pkg-config gcc g++ \
-            libwayland-dev wayland-protocols
-
-      - name: Build wayland_core and run CTest
-        run: |
-          cmake -S wayland_core -B build_wc_host -DCMAKE_BUILD_TYPE=Release
-          cmake --build build_wc_host -j"$(nproc)"
-          ctest --test-dir build_wc_host --output-on-failure
-
-  build-android:
-    name: Build Android libwayland_core.so & Consumer APK
+  build:
+    name: Test wayland_core & Build Android APK
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake pkg-config gcc g++ \
+            libwayland-dev libwayland-bin wayland-protocols
+
+      - name: Build host wayland_core and run CTest
+        run: |
+          cmake -S wayland_core -B build_wc_host -DCMAKE_BUILD_TYPE=Release
+          cmake --build build_wc_host -j"$(nproc)"
+          ctest --test-dir build_wc_host --output-on-failure
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -54,25 +47,23 @@ jobs:
           java-version: "17"
 
       - name: Set up Android SDK & NDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK platform 36 & NDK 29.0.13113456
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-36" "build-tools;35.0.0" "ndk;29.0.13113456"
-
-      - name: Install wayland-scanner & cmake
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake libwayland-bin
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.13113456"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
       - name: Build Android libwayland_core.so (arm64-v8a)
-        env:
-          NDK_DIR: ${{ env.ANDROID_HOME }}/ndk/29.0.13113456
         run: |
+          export NDK_DIR="${ANDROID_HOME}/ndk/29.0.13113456"
           bash scripts/build_wayland_android.sh
 
       - name: Run unit tests and build APKs
