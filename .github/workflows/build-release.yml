@@ -1,0 +1,108 @@
+name: Build & Release (Android)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      build_tracy:
+        description: "Also build tracy debug APK"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  test-wayland-core:
+    name: Host wayland_core Build & CTest
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake pkg-config gcc g++ \
+            libwayland-dev wayland-protocols
+
+      - name: Build wayland_core and run CTest
+        run: |
+          cmake -S wayland_core -B build_wc_host -DCMAKE_BUILD_TYPE=Release
+          cmake --build build_wc_host -j"$(nproc)"
+          ctest --test-dir build_wc_host --output-on-failure
+
+  build-android:
+    name: Build Android libwayland_core.so & Consumer APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK platform 36 & NDK 29.0.13113456
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;35.0.0" "ndk;29.0.13113456"
+
+      - name: Install wayland-scanner & cmake
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake libwayland-bin
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Android libwayland_core.so (arm64-v8a)
+        env:
+          NDK_DIR: ${{ env.ANDROID_HOME }}/ndk/29.0.13113456
+        run: |
+          bash scripts/build_wayland_android.sh
+
+      - name: Run unit tests and build APKs
+        working-directory: consumers/anland_v5/android_consumer
+        run: |
+          chmod +x gradlew
+          ./gradlew testPlainDebugUnitTest assemblePlainDebug assemblePlainRelease --no-daemon --console=plain
+          if [ "${{ inputs.build_tracy }}" = "true" ]; then
+            ./gradlew assembleTracyDebug --no-daemon --console=plain
+          fi
+
+      - name: Collect build artifacts
+        run: |
+          mkdir -p dist
+          cp build_wayland_android/wayland_core/libwayland_core.so dist/
+          cp consumers/anland_v5/android_consumer/app/build/outputs/apk/plain/debug/app-plain-debug.apk dist/
+          cp consumers/anland_v5/android_consumer/app/build/outputs/apk/plain/release/app-plain-release-unsigned.apk dist/
+          if [ -f consumers/anland_v5/android_consumer/app/build/outputs/apk/tracy/debug/app-tracy-debug.apk ]; then
+            cp consumers/anland_v5/android_consumer/app/build/outputs/apk/tracy/debug/app-tracy-debug.apk dist/
+          fi
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: anland-v5-android-arm64
+          path: dist/*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
