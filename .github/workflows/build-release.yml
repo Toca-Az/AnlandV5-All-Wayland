@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
@@ -60,7 +60,7 @@ jobs:
 
       - name: Cache Android third_party prebuilts
         id: cache-deps
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: third_party/prebuilt/android-arm64
           key: android-arm64-deps-v1-${{ hashFiles('scripts/build_deps_android.sh') }}
@@ -72,7 +72,7 @@ jobs:
           bash scripts/build_deps_android.sh
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Build Android libwayland_core.so (arm64-v8a)
         run: |
@@ -99,7 +99,7 @@ jobs:
           fi
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: anland-v5-android-arm64
           path: dist/*
