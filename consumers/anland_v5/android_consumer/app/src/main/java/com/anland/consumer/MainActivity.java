@@ -81,7 +81,9 @@ public class MainActivity extends Activity
     // Camera service fds/threads are created once and persist across reconnects;
     // this guards that one-time init (see applyCameraState).
     private boolean cameraInited = false;
-    private static final String DEFAULT_SOCKET_PATH = "/data/local/tmp/display_daemon.sock";
+    private String getDefaultSocketPath() {
+        return new java.io.File(getCacheDir(), "wayland-0").getAbsolutePath();
+    }
     // Multi-instance launch parameters. A secondary window is started with these
     // Intent extras (see SecondaryActivity / SettingsActivity); the launcher icon
     // starts MainActivity with none, i.e. the default socket and window name "anland".
@@ -465,10 +467,10 @@ public class MainActivity extends Activity
                 return new java.io.File(getCacheDir(), "wayland-anland-1").getAbsolutePath();
             }
             sock = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                    .getString(KEY_SOCKET_PATH, DEFAULT_SOCKET_PATH);
+                    .getString(KEY_SOCKET_PATH, "");
         }
         if (sock == null || sock.trim().isEmpty())
-            sock = DEFAULT_SOCKET_PATH;
+            sock = getDefaultSocketPath();
         return sock.trim();
     }
 

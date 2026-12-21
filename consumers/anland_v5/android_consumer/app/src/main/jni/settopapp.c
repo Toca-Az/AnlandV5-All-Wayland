@@ -251,7 +251,7 @@ static pid_t get_ppid(const char *proc_root, pid_t pid)
  * (":"-separated comm names). A custom list REPLACES the default; include
  * whatever you need from it explicitly. */
 static const char *const default_stop_names[] = {
-    "init", "systemd", "droidspaces", "droidspacesd",
+    "init", "systemd",
     "zygote", "zygote64", "app_process",
     "magisk", "magiskd", "su", "daemonsu", "supersu",
     NULL
@@ -319,15 +319,29 @@ static bool is_stop_name(const char *proc_root, pid_t pid)
     return hit;
 }
 
-/* Walk up from `pid` to the session's init process (init/systemd/zygote/su
- * or pid 1's direct child) and return THAT as the tree root, so the whole
- * desktop session -- compositor plus every app the session manager spawned
- * -- is one tree. Guards against loops (broken /proc) with a depth cap.
- * Runs on the HOST procfs: the resulting pid is a HOST pid even though the
- * walk crosses into the container (a container init still has a host
- * parent, e.g. the container runtime). */
+/* Read `/proc/<pid>/ns/pid` symlink target (e.g. "pid:[4026531836]").
+ * Returns true on success. */
+static bool read_pid_ns(const char *proc_root, pid_t pid, char *buf, size_t len)
+{
+    char path[160];
+    snprintf(path, sizeof(path), "%s/%d/ns/pid", proc_root, (int)pid);
+    ssize_t n = readlink(path, buf, len - 1);
+    if (n <= 0 || (size_t)n >= len)
+        return false;
+    buf[n] = '\0';
+    return true;
+}
+
+/* Walk up from `pid` to the session's init process (stopping when crossing out
+ * of the origin PID namespace, or on a stop name / pid 1's direct child) and
+ * return THAT as the tree root, so the whole desktop session -- compositor plus
+ * every app the session manager spawned -- is one tree. Guards against loops
+ * (broken /proc) with a depth cap. */
 static pid_t find_tree_root(const char *proc_root, pid_t pid)
 {
+    char origin_ns[64];
+    bool has_origin_ns = read_pid_ns(proc_root, pid, origin_ns, sizeof(origin_ns));
+
     pid_t cur = pid;
     for (int depth = 0; depth < 32; depth++) {
         if (is_stop_name(proc_root, cur))
@@ -335,6 +349,13 @@ static pid_t find_tree_root(const char *proc_root, pid_t pid)
         pid_t ppid = get_ppid(proc_root, cur);
         if (ppid <= 1)
             return cur;   /* orphaned / reparented: this is the best root */
+        if (has_origin_ns) {
+            char ppid_ns[64];
+            if (read_pid_ns(proc_root, ppid, ppid_ns, sizeof(ppid_ns)) &&
+                strcmp(origin_ns, ppid_ns) != 0) {
+                return cur; /* crossed out of container PID namespace */
+            }
+        }
         cur = ppid;
     }
     return cur;

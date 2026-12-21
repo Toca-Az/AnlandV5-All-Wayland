@@ -46,6 +46,7 @@ android {
 
     defaultConfig {
         applicationId "com.toca.anland.wayland"
+        resValue "string", "app_package_id", applicationId
         minSdk 30
         targetSdk 36
         versionCode gitCommitCount

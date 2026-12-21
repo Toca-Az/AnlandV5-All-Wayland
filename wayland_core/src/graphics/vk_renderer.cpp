@@ -63,10 +63,11 @@ void vk_log(const char* fmt, ...) noexcept {
     if (!kEnableVkFileLog) {
         return;
     }
-    FILE* f = std::fopen("/data/data/com.toca.anland.wayland/cache/vk_debug.log", "a");
-    if (f == nullptr) {
-        f = std::fopen("/data/local/tmp/awl/vk_debug.log", "a");
-    }
+    const char* env_path = std::getenv("WC_VK_LOG_PATH");
+    const char* log_path = (env_path != nullptr && env_path[0] != '\0')
+        ? env_path
+        : "/data/local/tmp/awl/vk_debug.log";
+    FILE* f = std::fopen(log_path, "a");
     if (f != nullptr) {
         va_list ap;
         va_start(ap, fmt);

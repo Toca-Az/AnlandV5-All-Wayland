@@ -47,7 +47,7 @@
 #define ANLAND_HDR_CONTENT_GAIN_MIN_PERCENT 50u
 #define ANLAND_HDR_CONTENT_GAIN_MAX_PERCENT 200u
 
-#define DEFAULT_WAYLAND_SOCKET "/data/data/com.toca.anland.wayland/cache/wayland-0"
+#define DEFAULT_WAYLAND_SOCKET "/data/local/tmp/wayland-0"
 
 /* Saved JVM reference for wayland_core JNI callbacks. Process-global (the JVM is);
  * the per-thread env is attached as needed. The activity callback target is
@@ -1149,12 +1149,9 @@ Java_com_anland_consumer_Native_nativeStart(
                          dir_len, wl_sock);
             }
         } else {
-            snprintf(audio_sock, sizeof(audio_sock),
-                     "/data/data/com.toca.anland.wayland/cache/anland-audio.sock");
-            snprintf(cam_sock, sizeof(cam_sock),
-                     "/data/data/com.toca.anland.wayland/cache/anland-camera.sock");
-            snprintf(clip_sock, sizeof(clip_sock),
-                     "/data/data/com.toca.anland.wayland/cache/anland-clipboard.sock");
+            snprintf(audio_sock, sizeof(audio_sock), "/data/local/tmp/anland-audio.sock");
+            snprintf(cam_sock, sizeof(cam_sock), "/data/local/tmp/anland-camera.sock");
+            snprintf(clip_sock, sizeof(clip_sock), "/data/local/tmp/anland-clipboard.sock");
         }
         audio_set_socket_path(s->audio, audio_sock);
         clipboard_bridge_set_socket_path(s->clipboard, clip_sock);

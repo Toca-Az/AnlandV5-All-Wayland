@@ -107,7 +107,7 @@ public final class DisplaySessionService extends Service {
 
     public SessionEntry acquireSession(String socketPath) {
         if (socketPath == null || socketPath.trim().isEmpty()) {
-            socketPath = "/data/data/com.toca.anland.wayland/cache/wayland-0";
+            socketPath = new java.io.File(getCacheDir(), "wayland-0").getAbsolutePath();
         }
         synchronized (sessions) {
             SessionEntry existing = sessions.get(socketPath);
