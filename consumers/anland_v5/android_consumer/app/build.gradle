@@ -94,9 +94,27 @@ android {
         }
     }
 
+    signingConfigs {
+        def ksPath = System.getenv("ANLAND_KEYSTORE_FILE")
+        def ksPass = System.getenv("ANLAND_KEYSTORE_PASSWORD")
+        def ksAlias = System.getenv("ANLAND_KEY_ALIAS")
+        def keyPass = System.getenv("ANLAND_KEY_PASSWORD")
+        if (ksPath && ksPass && ksAlias && keyPass && file(ksPath).exists()) {
+            release {
+                storeFile file(ksPath)
+                storePassword ksPass
+                keyAlias ksAlias
+                keyPassword keyPass
+            }
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled false
+            if (signingConfigs.findByName("release") != null) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 

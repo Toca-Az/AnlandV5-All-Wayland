@@ -79,6 +79,22 @@ jobs:
           export NDK_DIR="${ANDROID_HOME}/ndk/29.0.13113456"
           bash scripts/build_wayland_android.sh
 
+      - name: Decode release keystore (if configured)
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            KS_PATH="${{ runner.temp }}/release.jks"
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$KS_PATH"
+            echo "ANLAND_KEYSTORE_FILE=${KS_PATH}" >> "$GITHUB_ENV"
+            echo "ANLAND_KEYSTORE_PASSWORD=${KEYSTORE_PASS}" >> "$GITHUB_ENV"
+            echo "ANLAND_KEY_ALIAS=${KEY_ALIAS}" >> "$GITHUB_ENV"
+            echo "ANLAND_KEY_PASSWORD=${KEY_PASS}" >> "$GITHUB_ENV"
+          fi
+
       - name: Run unit tests and build APKs
         working-directory: consumers/anland_v5/android_consumer
         run: |
@@ -93,7 +109,11 @@ jobs:
           mkdir -p dist
           cp build_wayland_android/wayland_core/libwayland_core.so dist/
           cp consumers/anland_v5/android_consumer/app/build/outputs/apk/plain/debug/app-plain-debug.apk dist/
-          cp consumers/anland_v5/android_consumer/app/build/outputs/apk/plain/release/app-plain-release-unsigned.apk dist/
+          if [ -f consumers/anland_v5/android_consumer/app/build/outputs/apk/plain/release/app-plain-release.apk ]; then
+            cp consumers/anland_v5/android_consumer/app/build/outputs/apk/plain/release/app-plain-release.apk dist/
+          else
+            cp consumers/anland_v5/android_consumer/app/build/outputs/apk/plain/release/app-plain-release-unsigned.apk dist/
+          fi
           if [ -f consumers/anland_v5/android_consumer/app/build/outputs/apk/tracy/debug/app-tracy-debug.apk ]; then
             cp consumers/anland_v5/android_consumer/app/build/outputs/apk/tracy/debug/app-tracy-debug.apk dist/
           fi
