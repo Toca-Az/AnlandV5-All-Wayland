@@ -31,7 +31,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake pkg-config gcc g++ \
+            cmake pkg-config gcc g++ ninja-build meson \
+            autoconf automake libtool \
             libwayland-dev libwayland-bin wayland-protocols
 
       - name: Build host wayland_core and run CTest
@@ -57,6 +58,22 @@ jobs:
           fi
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.13113456"
+
+      - name: Cache Android third_party prebuilts
+        id: cache-deps
+        uses: actions/cache@v4
+        with:
+          path: third_party/prebuilt/android-arm64
+          key: android-arm64-deps-v1-${{ hashFiles('scripts/build_deps_android.sh') }}
+
+      - name: Build Android third_party deps (libffi & wayland)
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p third_party
+          git clone --depth 1 --branch v3.4.6 https://github.com/libffi/libffi.git third_party/libffi
+          git clone --depth 1 --branch 1.24.0 https://gitlab.freedesktop.org/wayland/wayland.git third_party/wayland
+          export NDK_DIR="${ANDROID_HOME}/ndk/29.0.13113456"
+          bash scripts/build_deps_android.sh
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
