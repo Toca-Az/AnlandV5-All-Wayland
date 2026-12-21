@@ -9,6 +9,6 @@
             android:action="android.intent.action.MAIN"
             android:category="android.intent.category.LAUNCHER"
             android:targetClass="com.anland.consumer.SettingsActivity"
-            android:targetPackage="@string/app_package_id"/>
+            android:targetPackage="com.toca.anland.wayland"/>
     </shortcut>
 </shortcuts>
