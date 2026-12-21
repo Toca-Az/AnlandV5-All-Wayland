@@ -4,11 +4,31 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 BUILD_DIR="$ROOT_DIR/build_wayland_android"
-NDK_DIR="${NDK_DIR:-/home/Toca/android-ndk/android-ndk-r27c}"
+resolve_ndk_dir() {
+    for candidate in "${NDK_DIR:-}" "${ANDROID_NDK_HOME:-}" "${ANDROID_NDK_ROOT:-}"; do
+        if [ -n "$candidate" ] && [ -f "$candidate/build/cmake/android.toolchain.cmake" ]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    local base
+    for base in "${ANDROID_HOME:-}/ndk" "${ANDROID_SDK_ROOT:-}/ndk" "$HOME/Android/Sdk/ndk" "$HOME/android-ndk"; do
+        [ -d "$base" ] || continue
+        local found
+        found=$(find "$base" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1)
+        if [ -n "$found" ] && [ -f "$found/build/cmake/android.toolchain.cmake" ]; then
+            printf '%s\n' "$found"
+            return 0
+        fi
+    done
+    return 1
+}
+
+NDK_DIR="$(resolve_ndk_dir || true)"
 WAYLAND_ROOT="${WAYLAND_ROOT:-$ROOT_DIR/third_party/prebuilt/android-arm64}"
 
-if [ ! -f "$NDK_DIR/build/cmake/android.toolchain.cmake" ]; then
-    echo "ERROR: Android NDK toolchain not found at $NDK_DIR" >&2
+if [ -z "$NDK_DIR" ] || [ ! -f "$NDK_DIR/build/cmake/android.toolchain.cmake" ]; then
+    echo "ERROR: Android NDK toolchain not found. Set NDK_DIR or ANDROID_NDK_HOME." >&2
     exit 1
 fi
 

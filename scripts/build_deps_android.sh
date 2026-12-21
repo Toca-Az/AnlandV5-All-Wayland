@@ -4,15 +4,35 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-NDK_DIR="${NDK_DIR:-/home/Toca/android-ndk/android-ndk-r27c}"
+resolve_ndk_dir() {
+    for candidate in "${NDK_DIR:-}" "${ANDROID_NDK_HOME:-}" "${ANDROID_NDK_ROOT:-}"; do
+        if [ -n "$candidate" ] && [ -d "$candidate/toolchains/llvm/prebuilt/linux-x86_64/bin" ]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    local base
+    for base in "${ANDROID_HOME:-}/ndk" "${ANDROID_SDK_ROOT:-}/ndk" "$HOME/Android/Sdk/ndk" "$HOME/android-ndk"; do
+        [ -d "$base" ] || continue
+        local found
+        found=$(find "$base" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1)
+        if [ -n "$found" ] && [ -d "$found/toolchains/llvm/prebuilt/linux-x86_64/bin" ]; then
+            printf '%s\n' "$found"
+            return 0
+        fi
+    done
+    return 1
+}
+
+NDK_DIR="$(resolve_ndk_dir || true)"
 API_LEVEL="${API_LEVEL:-30}"
-TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+TOOLCHAIN="${NDK_DIR}/toolchains/llvm/prebuilt/linux-x86_64/bin"
 PREFIX="$ROOT_DIR/third_party/prebuilt/android-arm64"
 BUILD_ROOT="$ROOT_DIR/build_deps_android_arm64"
 CROSS_FILE="$BUILD_ROOT/meson-android-arm64.ini"
 
-if [ ! -d "$TOOLCHAIN" ]; then
-    echo "ERROR: Android NDK toolchain not found at $TOOLCHAIN" >&2
+if [ -z "$NDK_DIR" ] || [ ! -d "$TOOLCHAIN" ]; then
+    echo "ERROR: Android NDK toolchain not found. Set NDK_DIR or ANDROID_NDK_HOME." >&2
     exit 1
 fi
 
