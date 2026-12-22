@@ -1884,8 +1884,14 @@ public class MainActivity extends Activity
     private void sendCapturedPointerMotion(float dx, float dy, float baseSpeed) {
         if (dx == 0f && dy == 0f)
             return;
-        float distance = (float) Math.hypot(dx, dy);
-        float scale = computePointerScale(baseSpeed, distance / 10.0f);
+        float scale;
+        if (captureMouseForced) {
+            // Locked 3D games expect linear, unaccelerated relative deltas.
+            scale = baseSpeed;
+        } else {
+            float distance = (float) Math.hypot(dx, dy);
+            scale = computePointerScale(baseSpeed, distance / 10.0f);
+        }
         movePointerBy(dx * scale, dy * scale);
     }
 
@@ -2960,8 +2966,11 @@ public class MainActivity extends Activity
         if (dx == 0f && dy == 0f)
             return;
         // The speed comes from the device's timestamps, never main-thread timing.
-        float scale = computePointerScale(evdevMouseSpeed,
-                speedCountsPerSecond / RELATIVE_ACCEL_REFERENCE_COUNTS_PER_S);
+        // Bypass non-linear acceleration while a Wayland client holds a pointer lock.
+        float scale = captureMouseForced
+                ? evdevMouseSpeed
+                : computePointerScale(evdevMouseSpeed,
+                        speedCountsPerSecond / RELATIVE_ACCEL_REFERENCE_COUNTS_PER_S);
         float density = Math.max(1.0f, getResources().getDisplayMetrics().density);
         movePointerBy(dx * scale * density, dy * scale * density);
     }
