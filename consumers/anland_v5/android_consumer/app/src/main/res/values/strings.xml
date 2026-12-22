@@ -288,8 +288,20 @@
     <string name="disable_multi_finger_hint">ON: two-finger pinch/zoom and three-or-more-finger gestures are swallowed and never reach the desktop; two-finger scrolling and two-finger right-click still work. OFF: pinch and multi-finger gestures are forwarded to the desktop as touch.</string>
 
     <!-- Connection -->
+    <string name="container_switcher_label">Active display container / compositor</string>
+    <string name="container_switcher_hint">Each container uses an isolated socket directory under cache/containers/&lt;name&gt;/ so multiple compositors can stay alive simultaneously without competing.</string>
+    <string name="container_empty_hint">No connected container yet. It will appear automatically once booted.</string>
+    <string name="container_keepalive_label">Background keep-alive containers</string>
+    <string name="container_add_hint">Container name (e.g. Debian13Base, TEST)</string>
+    <string name="container_add_btn">Add</string>
+    <string name="container_refresh_btn">Refresh</string>
+    <string name="container_remove_btn">Remove</string>
+    <string name="container_status_connected">Connected (PID %1$d)</string>
+    <string name="container_status_waiting">Listening (waiting)</string>
+    <string name="container_status_stopped">Stopped</string>
     <string name="socket_path_label">Wayland socket path (leave blank for default)</string>
-    <string name="second_window_label">Open a second window (independent Wayland socket &amp; title)</string>
+    <string name="second_window_label">Open a second window (independent window &amp; title)</string>
+    <string name="second_window_default_target">Standalone secondary socket (wayland-anland-1)</string>
     <string name="second_window_name_hint">Window name (e.g. work)</string>
     <string name="second_window_open">Open second window</string>
     <string name="root_switch">Connect with root (helper)</string>

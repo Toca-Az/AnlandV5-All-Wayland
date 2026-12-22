@@ -278,8 +278,20 @@
     <string name="disable_multi_finger_switch">禁用双指开合与多指手势</string>
     <string name="disable_multi_finger_hint">开启：双指捏合/张开和三指及以上的手势会被吞掉，不会传到桌面；双指滚动和双指右键仍正常。关闭：双指开合、多指手势作为触摸转发到桌面。</string>
     <!-- Connection -->
+    <string name="container_switcher_label">当前显示容器 / 合成器</string>
+    <string name="container_switcher_hint">每个容器使用独立的 cache/containers/&lt;名称&gt;/ 套接字目录，可同时保活多个合成器而不发生竞争。</string>
+    <string name="container_empty_hint">暂未检测到已连接的容器，启动容器后将自动显示。</string>
+    <string name="container_keepalive_label">后台保活容器列表</string>
+    <string name="container_add_hint">容器名称（如 Debian13Base、TEST）</string>
+    <string name="container_add_btn">添加</string>
+    <string name="container_refresh_btn">刷新</string>
+    <string name="container_remove_btn">移除</string>
+    <string name="container_status_connected">已连接 (PID %1$d)</string>
+    <string name="container_status_waiting">监听中（等待连接）</string>
+    <string name="container_status_stopped">未启动</string>
     <string name="socket_path_label">Wayland 套接字路径（留空使用默认）</string>
-    <string name="second_window_label">打开第二个窗口（独立 Wayland 套接字与标题）</string>
+    <string name="second_window_label">打开第二个窗口（可选独立会话或指定容器）</string>
+    <string name="second_window_default_target">独立第二窗口 (wayland-anland-1)</string>
     <string name="second_window_name_hint">窗口名称（如 work）</string>
     <string name="second_window_open">打开第二个窗口</string>
     <string name="root_switch">使用 root 连接（辅助程序）</string>

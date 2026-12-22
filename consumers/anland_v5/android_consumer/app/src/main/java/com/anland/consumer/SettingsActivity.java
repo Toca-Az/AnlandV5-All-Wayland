@@ -4,9 +4,12 @@ import android.app.Activity;
 import android.app.AlertDialog;
 
 import org.json.JSONObject;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.ServiceConnection;
 import android.content.SharedPreferences;
+import android.os.IBinder;
 import android.net.Uri;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -56,8 +59,6 @@ import java.util.TreeSet;
 public class SettingsActivity extends Activity {
     private static final String TAG = "AnlandSettings";
     private static final String PREFS_NAME = "anland_settings";
-    private static final String KEY_SOCKET_PATH = "socket_path";
-    private static final String KEY_SECOND_WINDOW_NAME = "second_window_name";
     private static final String KEY_SECOND_WINDOW_SOCKET = "second_window_socket";
     private static final String KEY_MIC_ENABLED = "mic_enabled";
     private static final String KEY_CAMERA_ENABLED = "camera_enabled";
@@ -81,7 +82,6 @@ public class SettingsActivity extends Activity {
             VirtualKeyboardView.KEY_SPLIT_ARC_TOP_WINGS;
     private static final String KEY_USE_HUD_OVERLAY = "use_hud_overlay";
     private static final String KEY_HUD_LAYOUT_PROFILE = "hud_layout_profile_v2";
-    private static final String LEGACY_DAEMON_SOCKET = "/data/local/tmp/display_daemon.sock";
     private static final int UNBOUND = -1;
 
     // ===== 新增：触摸板 Key =====
@@ -127,6 +127,26 @@ public class SettingsActivity extends Activity {
     private static final int REQ_EXPORT_HUD_LAYOUT = 2002;
     private static final int REQ_IMPORT_HUD_LAYOUT = 2003;
     private String pendingHudExport;
+    private DisplaySessionService mSessionService;
+    private boolean mSessionBound = false;
+    private LinearLayout mSessionSectionRoot;
+    private final ServiceConnection mSessionConnection = new ServiceConnection() {
+        @Override
+        public void onServiceConnected(ComponentName name, IBinder service) {
+            mSessionService = ((DisplaySessionService.LocalBinder) service).getService();
+            mSessionService.setSessionStateListener(SettingsActivity.this::refreshSessionPageIfVisible);
+            mSessionService.syncConfiguredSessions();
+            refreshSessionPageIfVisible();
+        }
+
+        @Override
+        public void onServiceDisconnected(ComponentName name) {
+            if (mSessionService != null) {
+                mSessionService.setSessionStateListener(null);
+            }
+            mSessionService = null;
+        }
+    };
 
     @Override
     protected void attachBaseContext(Context newBase) {
@@ -138,6 +158,34 @@ public class SettingsActivity extends Activity {
         super.onCreate(savedInstanceState);
         if (savedInstanceState != null) pendingHudExport = savedInstanceState.getString("pending_hud_export");
         showHome();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        Intent intent = new Intent(this, DisplaySessionService.class);
+        startForegroundService(intent);
+        mSessionBound = bindService(intent, mSessionConnection, Context.BIND_AUTO_CREATE);
+    }
+
+    @Override
+    protected void onStop() {
+        if (mSessionService != null) {
+            mSessionService.setSessionStateListener(null);
+        }
+        if (mSessionBound) {
+            unbindService(mSessionConnection);
+            mSessionBound = false;
+        }
+        mSessionService = null;
+        super.onStop();
+    }
+
+    private void refreshSessionPageIfVisible() {
+        if (currentPage == Page.SESSION_PERF && mSessionSectionRoot != null) {
+            mSessionSectionRoot.removeAllViews();
+            addSessionPerformanceSection(mSessionSectionRoot);
+        }
     }
 
     @Override
@@ -178,6 +226,7 @@ public class SettingsActivity extends Activity {
 
     private void showHome() {
         stopListening();
+        mSessionSectionRoot = null;
         currentPage = Page.HOME;
 
         LinearLayout root = new LinearLayout(this);
@@ -1351,35 +1400,156 @@ public class SettingsActivity extends Activity {
     }
 
     private void addSessionPerformanceSection(LinearLayout root) {
+        mSessionSectionRoot = root;
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
 
         addSectionHeader(root, R.string.section_session_multiwindow, 0);
 
-        String defaultWaylandSock = new java.io.File(getCacheDir(), "wayland-0").getAbsolutePath();
-        TextView sockLabel = new TextView(this);
-        sockLabel.setText(R.string.socket_path_label);
-        sockLabel.setTextSize(14);
-        sockLabel.setTextColor(Color.GRAY);
-        sockLabel.setPadding(0, 0, 0, dp(4));
-        root.addView(sockLabel);
-
-        EditText socketInput = new EditText(this);
-        socketInput.setSingleLine(true);
-        String savedSock = prefs.getString(KEY_SOCKET_PATH, "");
-        if (LEGACY_DAEMON_SOCKET.equals(savedSock)) {
-            savedSock = "";
-        }
-        socketInput.setText(savedSock);
-        socketInput.setHint(defaultWaylandSock);
-        socketInput.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void afterTextChanged(Editable s) {
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                    .putString(KEY_SOCKET_PATH, s.toString().trim()).apply();
+        // Multi-container selector & keep-alive management (only show live connected containers)
+        List<String> allDiscovered = ContainerSessionStore.discoverContainers(this);
+        List<String> containers = new ArrayList<>();
+        for (String cid : allDiscovered) {
+            if (ContainerSessionStore.DEFAULT_CONTAINER_ID.equals(cid)) {
+                continue;
             }
-        });
-        root.addView(socketInput);
+            if (mSessionService != null) {
+                String sockPath = ContainerSessionStore.resolveSocketPath(this, cid);
+                if (mSessionService.getSessionClientStatus(sockPath) > 1) {
+                    containers.add(cid);
+                }
+            }
+        }
+        String activeId = ContainerSessionStore.getActiveContainerId(this);
+
+        TextView switcherLabel = new TextView(this);
+        switcherLabel.setText(R.string.container_switcher_label);
+        switcherLabel.setTextSize(14);
+        switcherLabel.setTextColor(Color.BLACK);
+        switcherLabel.setPadding(0, dp(4), 0, dp(4));
+        root.addView(switcherLabel);
+
+        if (containers.isEmpty()) {
+            TextView emptyTv = new TextView(this);
+            emptyTv.setText(R.string.container_empty_hint);
+            emptyTv.setTextSize(13);
+            emptyTv.setTextColor(Color.GRAY);
+            emptyTv.setPadding(0, dp(4), 0, dp(8));
+            root.addView(emptyTv);
+        } else {
+            List<String> spinnerLabels = new ArrayList<>(containers.size());
+            int activeIdx = 0;
+            for (int i = 0; i < containers.size(); i++) {
+                String cid = containers.get(i);
+                if (cid.equals(activeId)) {
+                    activeIdx = i;
+                }
+                spinnerLabels.add(cid + " — " + formatContainerStatus(cid));
+            }
+
+            Spinner activeSpinner = new Spinner(this);
+            ArrayAdapter<String> spinnerAdapter = new ArrayAdapter<>(
+                    this, android.R.layout.simple_spinner_item, spinnerLabels);
+            spinnerAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+            activeSpinner.setAdapter(spinnerAdapter);
+            activeSpinner.setSelection(activeIdx, false);
+            activeSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+                private boolean initialized = false;
+
+                @Override
+                public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                    if (!initialized) {
+                        initialized = true;
+                        return;
+                    }
+                    if (pos < 0 || pos >= containers.size()) {
+                        return;
+                    }
+                    String chosen = containers.get(pos);
+                    if (!chosen.equals(ContainerSessionStore.getActiveContainerId(SettingsActivity.this))) {
+                        ContainerSessionStore.setActiveContainerId(SettingsActivity.this, chosen);
+                        if (mSessionService != null) {
+                            mSessionService.syncConfiguredSessions();
+                        }
+                        root.removeAllViews();
+                        addSessionPerformanceSection(root);
+                    }
+                }
+
+                @Override
+                public void onNothingSelected(AdapterView<?> parent) {}
+            });
+            root.addView(activeSpinner);
+        }
+
+        TextView switcherHint = new TextView(this);
+        switcherHint.setText(R.string.container_switcher_hint);
+        switcherHint.setTextSize(12);
+        switcherHint.setTextColor(Color.GRAY);
+        switcherHint.setPadding(0, dp(4), 0, dp(10));
+        root.addView(switcherHint);
+
+        if (!containers.isEmpty()) {
+            TextView keepAliveLabel = new TextView(this);
+            keepAliveLabel.setText(R.string.container_keepalive_label);
+            keepAliveLabel.setTextSize(14);
+            keepAliveLabel.setTextColor(Color.BLACK);
+            keepAliveLabel.setPadding(0, dp(4), 0, dp(4));
+            root.addView(keepAliveLabel);
+
+            for (final String cid : containers) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(0, dp(4), 0, dp(4));
+
+                LinearLayout infoCol = new LinearLayout(this);
+                infoCol.setOrientation(LinearLayout.VERTICAL);
+                infoCol.setLayoutParams(new LinearLayout.LayoutParams(
+                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView nameTv = new TextView(this);
+                nameTv.setText(cid);
+                nameTv.setTextSize(14);
+                nameTv.setTextColor(Color.BLACK);
+                infoCol.addView(nameTv);
+
+                TextView statusTv = new TextView(this);
+                statusTv.setText(formatContainerStatus(cid));
+                statusTv.setTextSize(12);
+                statusTv.setTextColor(Color.GRAY);
+                infoCol.addView(statusTv);
+
+                row.addView(infoCol);
+
+                Switch keepSwitch = new Switch(this);
+                boolean isActive = cid.equals(activeId);
+                keepSwitch.setChecked(ContainerSessionStore.isContainerEnabled(this, cid));
+                keepSwitch.setEnabled(!isActive);
+                keepSwitch.setOnCheckedChangeListener((v, checked) -> {
+                    ContainerSessionStore.setContainerEnabled(SettingsActivity.this, cid, checked);
+                    if (mSessionService != null) {
+                        mSessionService.syncConfiguredSessions();
+                    }
+                });
+                row.addView(keepSwitch);
+
+                if (!isActive) {
+                    Button removeBtn = new Button(this);
+                    removeBtn.setText(R.string.container_remove_btn);
+                    removeBtn.setTextSize(12);
+                    removeBtn.setOnClickListener(v -> {
+                        ContainerSessionStore.removeContainer(SettingsActivity.this, cid);
+                        if (mSessionService != null) {
+                            mSessionService.syncConfiguredSessions();
+                        }
+                        root.removeAllViews();
+                        addSessionPerformanceSection(root);
+                    });
+                    row.addView(removeBtn);
+                }
+                root.addView(row);
+            }
+        }
 
         // Open a second window
         TextView secLabel = new TextView(this);
@@ -1389,42 +1559,73 @@ public class SettingsActivity extends Activity {
         secLabel.setPadding(0, dp(16), 0, dp(4));
         root.addView(secLabel);
 
-        EditText secName = new EditText(this);
-        secName.setSingleLine(true);
-        secName.setHint(R.string.second_window_name_hint);
-        secName.setText(prefs.getString(KEY_SECOND_WINDOW_NAME, ""));
-        secName.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void afterTextChanged(Editable s) {
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                    .putString(KEY_SECOND_WINDOW_NAME, s.toString().trim()).apply();
+        final List<String> secTargetIds = new ArrayList<>();
+        final List<String> secTargetLabels = new ArrayList<>();
+        secTargetIds.add("");
+        secTargetLabels.add(getString(R.string.second_window_default_target));
+        for (String cid : containers) {
+            if (ContainerSessionStore.DEFAULT_CONTAINER_ID.equals(cid)) {
+                continue;
             }
-        });
-        root.addView(secName);
+            secTargetIds.add(cid);
+            secTargetLabels.add(cid);
+        }
 
-        EditText secSocket = new EditText(this);
-        secSocket.setSingleLine(true);
-        secSocket.setHint(new java.io.File(getCacheDir(), "wayland-anland-1").getAbsolutePath());
-        secSocket.setText(prefs.getString(KEY_SECOND_WINDOW_SOCKET, ""));
-        secSocket.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void afterTextChanged(Editable s) {
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                    .putString(KEY_SECOND_WINDOW_SOCKET, s.toString().trim()).apply();
+        String savedSecSock = prefs.getString(KEY_SECOND_WINDOW_SOCKET, "");
+        int secSelIdx = 0;
+        for (int i = 1; i < secTargetIds.size(); i++) {
+            String sp = ContainerSessionStore.resolveSocketPath(this, secTargetIds.get(i));
+            if (sp.equals(savedSecSock)) {
+                secSelIdx = i;
+                break;
             }
+        }
+
+        Spinner secTargetSpinner = new Spinner(this);
+        ArrayAdapter<String> secAdapter = new ArrayAdapter<>(
+                this, android.R.layout.simple_spinner_item, secTargetLabels);
+        secAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        secTargetSpinner.setAdapter(secAdapter);
+        secTargetSpinner.setSelection(secSelIdx, false);
+        secTargetSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            private boolean initialized = false;
+
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                if (!initialized) {
+                    initialized = true;
+                    return;
+                }
+                String targetId = (pos >= 0 && pos < secTargetIds.size()) ? secTargetIds.get(pos) : "";
+                String sockPath = targetId.isEmpty()
+                        ? ""
+                        : ContainerSessionStore.resolveSocketPath(SettingsActivity.this, targetId);
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                    .putString(KEY_SECOND_WINDOW_SOCKET, sockPath).apply();
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {}
         });
-        root.addView(secSocket);
+        root.addView(secTargetSpinner);
 
         Button secOpen = new Button(this);
         secOpen.setText(R.string.second_window_open);
         secOpen.setOnClickListener(v -> {
             Intent i = new Intent(this, SecondaryActivity.class);
-            String sp = secSocket.getText().toString().trim();
-            String wn = secName.getText().toString().trim();
+            int pos = secTargetSpinner.getSelectedItemPosition();
+            String targetId = (pos >= 0 && pos < secTargetIds.size()) ? secTargetIds.get(pos) : "";
+            String sp = targetId.isEmpty()
+                    ? ""
+                    : ContainerSessionStore.resolveSocketPath(this, targetId);
+            if (!targetId.isEmpty()) {
+                ContainerSessionStore.setContainerEnabled(SettingsActivity.this, targetId, true);
+                if (mSessionService != null) {
+                    mSessionService.syncConfiguredSessions();
+                }
+            }
             if (!sp.isEmpty()) i.putExtra(MainActivity.EXTRA_SOCKET_PATH, sp);
-            if (!wn.isEmpty()) i.putExtra(MainActivity.EXTRA_WINDOW_NAME, wn);
+            if (!targetId.isEmpty()) i.putExtra(MainActivity.EXTRA_WINDOW_NAME, targetId);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
             startActivity(i);
         });
@@ -1455,6 +1656,21 @@ public class SettingsActivity extends Activity {
         topappHint.setTextColor(Color.GRAY);
         topappHint.setPadding(0, dp(4), 0, 0);
         root.addView(topappHint);
+    }
+
+    private String formatContainerStatus(String containerId) {
+        if (mSessionService == null) {
+            return getString(R.string.container_status_stopped);
+        }
+        String sockPath = ContainerSessionStore.resolveSocketPath(this, containerId);
+        int status = mSessionService.getSessionClientStatus(sockPath);
+        if (status > 1) {
+            return getString(R.string.container_status_connected, status);
+        }
+        if (status == 1) {
+            return getString(R.string.container_status_waiting);
+        }
+        return getString(R.string.container_status_stopped);
     }
 
     private void addResolutionSection(LinearLayout root) {

@@ -6,16 +6,23 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.os.Binder;
 import android.os.Build;
+import android.os.FileObserver;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.util.Log;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * ForegroundService holding the long-lived wayland_core instances, audio bridges,
@@ -44,6 +51,8 @@ public final class DisplaySessionService extends Service {
         public final String socketPath;
         public final Native nativeHandle;
         public final Clipboard clipboard;
+        public volatile boolean started = false;
+        public volatile boolean hasWindow = false;
 
         SessionEntry(String socketPath, Native nativeHandle, Clipboard clipboard) {
             this.socketPath = socketPath;
@@ -60,11 +69,21 @@ public final class DisplaySessionService extends Service {
 
     private final IBinder binder = new LocalBinder();
     private final Map<String, SessionEntry> sessions = new LinkedHashMap<>();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private FileObserver containersObserver;
+    private volatile Runnable sessionStateListener;
     private boolean foregroundStarted = false;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        startContainersObserver();
+    }
 
     @Override
     public IBinder onBind(Intent intent) {
         promoteToForeground();
+        syncConfiguredSessions();
         return binder;
     }
 
@@ -75,11 +94,13 @@ public final class DisplaySessionService extends Service {
             String action = intent.getAction();
             if (ACTION_HOT_RELOAD.equals(action)) {
                 hotReloadDesktop(intent.getStringExtra(EXTRA_SOCKET_PATH));
+                return START_STICKY;
             } else if (ACTION_STOP_SESSION.equals(action)) {
                 stopAllSessionsAndSelf();
                 return START_NOT_STICKY;
             }
         }
+        syncConfiguredSessions();
         return START_STICKY;
     }
 
@@ -92,6 +113,7 @@ public final class DisplaySessionService extends Service {
 
     @Override
     public void onDestroy() {
+        stopContainersObserver();
         List<SessionEntry> snapshot;
         synchronized (sessions) {
             snapshot = new ArrayList<>(sessions.values());
@@ -105,6 +127,127 @@ public final class DisplaySessionService extends Service {
         super.onDestroy();
     }
 
+    private void startContainersObserver() {
+        ContainerSessionStore.ensureContainersRoot(this);
+        File root = ContainerSessionStore.getContainersRoot(this);
+        containersObserver = new FileObserver(root, FileObserver.CREATE | FileObserver.MOVED_TO) {
+            @Override
+            public void onEvent(int event, String path) {
+                if (path == null || path.isEmpty()) {
+                    return;
+                }
+                mainHandler.post(() -> {
+                    ContainerSessionStore.discoverContainers(DisplaySessionService.this);
+                    syncConfiguredSessions();
+                });
+            }
+        };
+        containersObserver.startWatching();
+    }
+
+    private void stopContainersObserver() {
+        if (containersObserver != null) {
+            containersObserver.stopWatching();
+            containersObserver = null;
+        }
+    }
+
+    public void syncConfiguredSessions() {
+        List<String> enabledPaths = ContainerSessionStore.getEnabledSocketPaths(this);
+        Set<String> enabledSet = new LinkedHashSet<>(enabledPaths);
+        for (String path : enabledPaths) {
+            SessionEntry entry = acquireSession(path);
+            if (!entry.started) {
+                configureForHeadlessStart(entry);
+                entry.nativeHandle.start(null, entry.clipboard, null);
+                entry.started = true;
+                Log.i(TAG, "Started background headless session on " + path);
+            }
+        }
+
+        String activeMainPath = ContainerSessionStore.resolveSocketPath(
+                this, ContainerSessionStore.getActiveContainerId(this));
+        List<String> toStop = new ArrayList<>();
+        synchronized (sessions) {
+            for (Map.Entry<String, SessionEntry> mapEntry : sessions.entrySet()) {
+                String existingPath = mapEntry.getKey();
+                SessionEntry entry = mapEntry.getValue();
+                if (!enabledSet.contains(existingPath)
+                        && !existingPath.equals(activeMainPath)
+                        && !entry.hasWindow) {
+                    // Only stop background-managed container sessions under containers/ that were disabled.
+                    if (existingPath.contains("/containers/")) {
+                        toStop.add(existingPath);
+                    }
+                }
+            }
+        }
+        for (String path : toStop) {
+            SessionEntry removed;
+            synchronized (sessions) {
+                removed = sessions.remove(path);
+            }
+            if (removed != null) {
+                removed.nativeHandle.stop();
+                removed.nativeHandle.destroy();
+                Log.i(TAG, "Stopped disabled container session on " + path);
+            }
+        }
+        notifySessionStateChanged();
+    }
+
+    public void setSessionStateListener(Runnable listener) {
+        this.sessionStateListener = listener;
+    }
+
+    private void notifySessionStateChanged() {
+        Runnable listener = sessionStateListener;
+        if (listener != null) {
+            mainHandler.post(listener);
+        }
+    }
+
+    private void configureForHeadlessStart(SessionEntry entry) {
+        SharedPreferences prefs = getSharedPreferences(ContainerSessionStore.PREFS_NAME, MODE_PRIVATE);
+        boolean topApp = prefs.getBoolean("topapp_scheduling", false);
+        String topAppStops = prefs.getString("topapp_stops", "");
+        boolean hdrEnabled = prefs.getBoolean("hdr_enabled", false);
+        int customW = prefs.getInt("custom_width", 0);
+        int customH = prefs.getInt("custom_height", 0);
+        int scale120 = prefs.getInt("display_scale_120", 120);
+        boolean micEnabled = prefs.getBoolean("mic_enabled", false);
+        int spkMs = prefs.getInt("speaker_latency_ms", 0);
+        int micMs = prefs.getInt("mic_latency_ms", 0);
+        boolean audioKeepalive = prefs.getBoolean("audio_keepalive", false);
+
+        entry.nativeHandle.configure(
+                entry.socketPath, false, null, null,
+                topApp, null, topAppStops, hdrEnabled, false);
+        entry.nativeHandle.setCustomResolution(customW, customH);
+        entry.nativeHandle.setDisplayScale(scale120);
+        entry.nativeHandle.setMicEnabled(micEnabled);
+        entry.nativeHandle.setAudioLatency(spkMs, micMs);
+        entry.nativeHandle.setAudioKeepalive(audioKeepalive);
+    }
+
+    /** Returns 0 if not started, 1 if listening with no client, or client PID (&gt;1) if connected. */
+    public int getSessionClientStatus(String socketPath) {
+        SessionEntry entry = getSession(socketPath);
+        if (entry == null || !entry.started) {
+            return 0;
+        }
+        int pid = entry.nativeHandle.getClientPid();
+        return pid > 0 ? pid : 1;
+    }
+
+    public void markSessionStarted(String socketPath) {
+        SessionEntry entry = getSession(socketPath);
+        if (entry != null) {
+            entry.started = true;
+            entry.hasWindow = true;
+        }
+    }
+
     public SessionEntry acquireSession(String socketPath) {
         if (socketPath == null || socketPath.trim().isEmpty()) {
             socketPath = new java.io.File(getCacheDir(), "wayland-0").getAbsolutePath();
@@ -115,6 +258,7 @@ public final class DisplaySessionService extends Service {
                 return existing;
             }
             Native n = new Native();
+            n.setStateTarget(() -> mainHandler.post(this::notifySessionStateChanged));
             Clipboard cb = new Clipboard(getApplicationContext(), n);
             SessionEntry created = new SessionEntry(socketPath, n, cb);
             sessions.put(socketPath, created);
@@ -125,6 +269,7 @@ public final class DisplaySessionService extends Service {
     public void detachSurface(String socketPath) {
         SessionEntry entry = getSession(socketPath);
         if (entry != null) {
+            entry.hasWindow = false;
             entry.nativeHandle.detachSurface();
         }
     }

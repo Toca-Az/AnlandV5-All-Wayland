@@ -91,6 +91,7 @@ public class MainActivity extends Activity
     static final String EXTRA_WINDOW_NAME = "window_name";
     // This window's own native transport instance (hosted by DisplaySessionService).
     private Native mNative;
+    private String mBoundSocketPath;
     private DisplaySessionService mSessionService;
     private boolean mSessionBound = false;
     private final android.content.ServiceConnection mSessionConnection =
@@ -104,8 +105,11 @@ public class MainActivity extends Activity
                     mSessionService = ((DisplaySessionService.LocalBinder) service).getService();
                     DisplaySessionService.SessionEntry entry =
                             mSessionService.acquireSession(resolveSocketPath());
+                    mBoundSocketPath = entry.socketPath;
                     mNative = entry.nativeHandle;
                     clipboard = entry.clipboard;
+                    applyConnectionConfig();
+                    mSessionService.syncConfiguredSessions();
                     if (hasWindowFocus() && clipboard != null) {
                         clipboard.pushClipboard();
                     }
@@ -462,16 +466,55 @@ public class MainActivity extends Activity
     // both the native connection target and this window's dedup key.
     private String resolveSocketPath() {
         String sock = mSocketOverride;
-        if (sock == null || sock.trim().isEmpty()) {
-            if (this instanceof SecondaryActivity) {
-                return new java.io.File(getCacheDir(), "wayland-anland-1").getAbsolutePath();
-            }
-            sock = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                    .getString(KEY_SOCKET_PATH, "");
+        if (sock != null && !sock.trim().isEmpty()) {
+            return sock.trim();
         }
-        if (sock == null || sock.trim().isEmpty())
-            sock = getDefaultSocketPath();
-        return sock.trim();
+        if (this instanceof SecondaryActivity) {
+            return new java.io.File(getCacheDir(), "wayland-anland-1").getAbsolutePath();
+        }
+        return ContainerSessionStore.resolveSocketPath(
+                this, ContainerSessionStore.getActiveContainerId(this));
+    }
+
+    private void switchSessionIfNeeded() {
+        if (mSessionService == null || (this instanceof SecondaryActivity)) {
+            return;
+        }
+        if (mSocketOverride != null && !mSocketOverride.trim().isEmpty()) {
+            return;
+        }
+        String desiredSocket = resolveSocketPath();
+        if (mBoundSocketPath != null && mBoundSocketPath.equals(desiredSocket)) {
+            return;
+        }
+        cancelPendingReconnect();
+        if (mNative != null) {
+            mNative.setFocused(false);
+        }
+        if (mBoundSocketPath != null) {
+            mSessionService.detachSurface(mBoundSocketPath);
+            mSessionService.unbindActivity(mBoundSocketPath);
+        }
+        DisplaySessionService.SessionEntry newEntry = mSessionService.acquireSession(desiredSocket);
+        mBoundSocketPath = newEntry.socketPath;
+        mNative = newEntry.nativeHandle;
+        clipboard = newEntry.clipboard;
+        applyConnectionConfig();
+        mSessionService.syncConfiguredSessions();
+        if (surfaceReady && surfaceView != null
+                && surfaceView.getHolder().getSurface() != null
+                && surfaceView.getHolder().getSurface().isValid()) {
+            if (viewWidth > 0 && viewHeight > 0) {
+                mNative.setScreenSize(viewWidth, viewHeight);
+            }
+            startNative(surfaceView.getHolder().getSurface());
+            if (hasWindowFocus()) {
+                mNative.setFocused(true);
+                if (clipboard != null) {
+                    clipboard.pushClipboard();
+                }
+            }
+        }
     }
 
     // Start (or restart) this window's native pipeline, but only if the daemon
@@ -495,6 +538,12 @@ public class MainActivity extends Activity
         if (sc != null && !sc.isValid())
             sc = null;
         mNative.start(surface, sc, clipboard, this);
+        if (mSessionService != null && mBoundSocketPath != null) {
+            mSessionService.markSessionStarted(mBoundSocketPath);
+        }
+        if (hasWindowFocus()) {
+            mNative.setFocused(true);
+        }
         connectedW = viewWidth;
         connectedH = viewHeight;
         lastReconnectTimeMs = android.os.SystemClock.uptimeMillis();
@@ -1056,6 +1105,7 @@ public class MainActivity extends Activity
         setupCursorHiding();
 
         // ===== 加载触摸板设置 =====
+        switchSessionIfNeeded();
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         isTouchpadMode = prefs.getBoolean(KEY_TOUCHPAD_MODE, false);
         screenTouchpad = new Touchpad(this, new TouchpadOutput(true), true);
@@ -1100,6 +1150,7 @@ public class MainActivity extends Activity
         if (isFinishing() || isDestroyed()) {
             return;
         }
+        switchSessionIfNeeded();
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         if (prefs.getBoolean(KEY_KEEPALIVE_GUIDE_SHOWN, false)) {
             return;
@@ -2046,6 +2097,8 @@ public class MainActivity extends Activity
             if (virtualKeyboardView.getVisibility() == View.VISIBLE)
                 virtualKeyboardView.post(this::positionVirtualKeyboard);
         }
+        switchSessionIfNeeded();
+        switchSessionIfNeeded();
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         autoStretch = prefs.getBoolean(KEY_AUTO_STRETCH, true);
         int newCustomW = prefs.getInt("custom_width", 0);
@@ -2264,6 +2317,7 @@ public class MainActivity extends Activity
      * producer's PipeWire nodes). Safe to call after every (re)connect and whenever
      * the user changes a preset. */
     private void applyAudioLatency() {
+        switchSessionIfNeeded();
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         int speakerMs = prefs.getInt(KEY_SPEAKER_LATENCY_MS, 0);
         int micMs = prefs.getInt(KEY_MIC_LATENCY_MS, 0);
@@ -2271,11 +2325,13 @@ public class MainActivity extends Activity
     }
 
     private void applyAudioKeepalive() {
+        switchSessionIfNeeded();
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         mNative.setAudioKeepalive(prefs.getBoolean(KEY_AUDIO_KEEPALIVE, false));
     }
 
     private void applyMicState() {
+        switchSessionIfNeeded();
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         boolean want = prefs.getBoolean(KEY_MIC_ENABLED, false);
         if (!want) {
@@ -2439,6 +2495,7 @@ public class MainActivity extends Activity
         if (mHudOverlay == null) return;
         boolean keyboardUp = virtualKeyboardView != null
                 && virtualKeyboardView.getVisibility() == View.VISIBLE;
+        switchSessionIfNeeded();
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         boolean wantHud = prefs.getBoolean(KEY_USE_HUD_OVERLAY, true);
         mHudOverlay.setLayer(keyboardUp
@@ -3154,6 +3211,7 @@ public class MainActivity extends Activity
     }
 
     private void toggleHudOverlay() {
+        switchSessionIfNeeded();
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         boolean next = !prefs.getBoolean(KEY_USE_HUD_OVERLAY, true);
         prefs.edit().putBoolean(KEY_USE_HUD_OVERLAY, next).apply();
@@ -3198,6 +3256,7 @@ public class MainActivity extends Activity
                     getSharedPreferences(PREFS_NAME, MODE_PRIVATE), event, fnKeyHeld)
                     != LocalShortcuts.ACTION_NONE;
         }
+        switchSessionIfNeeded();
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         int action = LocalShortcuts.matchKeyEvent(prefs, event, fnKeyHeld);
         if (action == LocalShortcuts.ACTION_NONE)
@@ -3310,6 +3369,7 @@ public class MainActivity extends Activity
         int evdev = KeyResolver.resolveEvdevCode(event.getKeyCode(), event.getScanCode(), false);
         if (evdev <= 0)
             return false;
+        switchSessionIfNeeded();
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         return KeyboardKeyPolicy.MODE_ANDROID.equals(
                 KeyboardKeyPolicy.getPolicy(prefs, evdev));
@@ -3320,6 +3380,7 @@ public class MainActivity extends Activity
                 convertBackToEscape);
         if (evdev < 0)
             return false;
+        switchSessionIfNeeded();
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         String policy = KeyboardKeyPolicy.getPolicy(prefs, evdev);
         if (KeyboardKeyPolicy.MODE_ANDROID.equals(policy))
