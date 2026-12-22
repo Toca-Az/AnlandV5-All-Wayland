@@ -59,8 +59,14 @@ public final class Native {
     public void setActivityTarget(Object activityTarget) {
         if (handle != 0) nativeSetActivityTarget(handle, activityTarget);
     }
+    public void setStateTarget(Runnable stateTarget) {
+        if (handle != 0) nativeSetStateTarget(handle, stateTarget);
+    }
     public void disconnectClient() {
         if (handle != 0) nativeDisconnectClient(handle);
+    }
+    public int getClientPid() {
+        return handle != 0 ? nativeGetClientPid(handle) : 0;
     }
     /** Mark this instance focused: its camera client receives real frames, others blank. */
     public void setFocused(boolean focused) { nativeSetFocused(handle, focused); }
@@ -113,7 +119,9 @@ public final class Native {
     private static native void nativeStop(long handle);
     private static native void nativeDetachSurface(long handle);
     private static native void nativeSetActivityTarget(long handle, Object activityTarget);
+    private static native void nativeSetStateTarget(long handle, Runnable stateTarget);
     private static native void nativeDisconnectClient(long handle);
+    private static native int nativeGetClientPid(long handle);
     private static native void nativeSetCustomResolution(long handle, int width, int height);
     private static native void nativeSetDisplayScale(long handle, int scale120);
     private static native void nativeSetScreenSize(long handle, int width, int height);

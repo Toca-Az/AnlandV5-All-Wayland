@@ -64,6 +64,7 @@ struct consumer_state {
     wc_core_t *wc_core;
     char active_wc_socket[256];
     bool active_hdr_enabled;
+    bool is_focused;
 
     volatile uint32_t refresh_mhz;
 
@@ -108,6 +109,7 @@ struct consumer_state {
     pthread_mutex_t cb_lock;
     jobject clipboard_obj;
     jobject activity_obj;
+    jobject state_obj;
 
     /* Per-instance standalone audio bridge (own AAudio streams & socket). */
     audio_bridge *audio;
@@ -226,6 +228,32 @@ static void wc_cb_call_consumer_var(struct consumer_state *s, int var, int value
     wc_jni_detach(attached);
 }
 
+static void wc_cb_notify_state_changed(struct consumer_state *s)
+{
+    if (!s)
+        return;
+    JNIEnv *env = NULL;
+    bool attached = false;
+    if (!wc_jni_attach(&env, &attached))
+        return;
+    pthread_mutex_lock(&s->cb_lock);
+    jobject ref = s->state_obj ? (*env)->NewLocalRef(env, s->state_obj) : NULL;
+    pthread_mutex_unlock(&s->cb_lock);
+    if (ref) {
+        jclass cls = (*env)->GetObjectClass(env, ref);
+        if (cls) {
+            jmethodID mid = (*env)->GetMethodID(env, cls, "run", "()V");
+            if (mid)
+                (*env)->CallVoidMethod(env, ref, mid);
+            (*env)->DeleteLocalRef(env, cls);
+        }
+        (*env)->DeleteLocalRef(env, ref);
+    }
+    if ((*env)->ExceptionCheck(env))
+        (*env)->ExceptionClear(env);
+    wc_jni_detach(attached);
+}
+
 static void wc_cb_client_connected(void *userdata, uint64_t session_id)
 {
     struct consumer_state *s = (struct consumer_state *)userdata;
@@ -254,6 +282,7 @@ static void wc_cb_client_connected(void *userdata, uint64_t session_id)
     if ((*env)->ExceptionCheck(env))
         (*env)->ExceptionClear(env);
     wc_jni_detach(attached);
+    wc_cb_notify_state_changed(s);
 }
 
 static void wc_cb_call_on_fallback(struct consumer_state *s)
@@ -313,6 +342,7 @@ static void wc_cb_client_disconnected(void *userdata, uint64_t session_id,
     if ((*env)->ExceptionCheck(env))
         (*env)->ExceptionClear(env);
     wc_jni_detach(attached);
+    wc_cb_notify_state_changed(s);
 }
 
 static void wc_cb_first_frame(void *userdata, uint32_t width, uint32_t height)
@@ -409,6 +439,72 @@ static void wc_cb_fatal_error(void *userdata, wc_status_t err, const char *msg)
             (*env)->DeleteLocalRef(env, activity);
         }
         wc_jni_detach(attached);
+    }
+}
+
+static void wc_ensure_parent_dir(const char *path)
+{
+    if (!path || path[0] == '\0')
+        return;
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "%s", path);
+    char *last_slash = strrchr(tmp, '/');
+    if (!last_slash || last_slash == tmp)
+        return;
+    *last_slash = '\0';
+
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            (void)mkdir(tmp, 0777);
+            *p = '/';
+        }
+    }
+    (void)mkdir(tmp, 0777);
+    (void)chmod(tmp, 0777);
+}
+
+static void wc_resolve_socket_path(struct consumer_state *s, char *out, size_t out_size);
+
+static void wc_compute_aux_sockets(struct consumer_state *s,
+                                   char *audio_sock, size_t audio_sz,
+                                   char *cam_sock, size_t cam_sz,
+                                   char *clip_sock, size_t clip_sz,
+                                   bool *out_has_suffix)
+{
+    char wl_sock[256];
+    wc_resolve_socket_path(s, wl_sock, sizeof(wl_sock));
+    const char *slash = strrchr(wl_sock, '/');
+    const char *base = slash ? (slash + 1) : wl_sock;
+    const char *suffix = NULL;
+    if (strncmp(base, "wayland-", 8) == 0 && strcmp(base, "wayland-0") != 0 &&
+        base[8] != '\0') {
+        suffix = base + 8;
+    }
+    if (out_has_suffix)
+        *out_has_suffix = (suffix != NULL);
+
+    if (slash && slash > wl_sock) {
+        int dir_len = (int)(slash - wl_sock);
+        if (suffix) {
+            snprintf(audio_sock, audio_sz, "%.*s/anland-audio-%s.sock",
+                     dir_len, wl_sock, suffix);
+            snprintf(cam_sock, cam_sz, "%.*s/anland-camera-%s.sock",
+                     dir_len, wl_sock, suffix);
+            snprintf(clip_sock, clip_sz, "%.*s/anland-clipboard-%s.sock",
+                     dir_len, wl_sock, suffix);
+        } else {
+            snprintf(audio_sock, audio_sz, "%.*s/anland-audio.sock",
+                     dir_len, wl_sock);
+            snprintf(cam_sock, cam_sz, "%.*s/anland-camera.sock",
+                     dir_len, wl_sock);
+            snprintf(clip_sock, clip_sz, "%.*s/anland-clipboard.sock",
+                     dir_len, wl_sock);
+        }
+    } else {
+        snprintf(audio_sock, audio_sz, "/data/local/tmp/anland-audio.sock");
+        snprintf(cam_sock, cam_sz, "/data/local/tmp/anland-camera.sock");
+        snprintf(clip_sock, clip_sz, "/data/local/tmp/anland-clipboard.sock");
     }
 }
 
@@ -709,11 +805,13 @@ Java_com_anland_consumer_Native_nativeDestroy(JNIEnv *env, jclass clazz, jlong h
     pthread_mutex_lock(&s->cb_lock);
     jobject clip_ref = s->clipboard_obj;
     jobject act_ref = s->activity_obj;
+    jobject state_ref = s->state_obj;
     s->clipboard_obj = NULL;
     s->activity_obj = NULL;
+    s->state_obj = NULL;
     pthread_mutex_unlock(&s->cb_lock);
 
-    if ((clip_ref || act_ref) && g_jvm) {
+    if ((clip_ref || act_ref || state_ref) && g_jvm) {
         JNIEnv *e = NULL;
         bool attached = false;
         if ((*g_jvm)->GetEnv(g_jvm, (void **)&e, JNI_VERSION_1_6) == JNI_EDETACHED)
@@ -723,6 +821,8 @@ Java_com_anland_consumer_Native_nativeDestroy(JNIEnv *env, jclass clazz, jlong h
                 (*e)->DeleteGlobalRef(e, clip_ref);
             if (act_ref)
                 (*e)->DeleteGlobalRef(e, act_ref);
+            if (state_ref)
+                (*e)->DeleteGlobalRef(e, state_ref);
         }
         if (attached)
             (*g_jvm)->DetachCurrentThread(g_jvm);
@@ -745,20 +845,35 @@ Java_com_anland_consumer_Native_nativeSetFocused(
     struct consumer_state *s = STATE(handle);
     if (!s)
         return;
-    if (focused)
+    bool is_foc = (focused == JNI_TRUE);
+    s->is_focused = is_foc;
+    if (is_foc) {
         camera_set_focus(s);
+        char audio_sock[256], cam_sock[256], clip_sock[256];
+        bool has_suffix = false;
+        wc_compute_aux_sockets(s, audio_sock, sizeof(audio_sock),
+                               cam_sock, sizeof(cam_sock),
+                               clip_sock, sizeof(clip_sock), &has_suffix);
+        if (!has_suffix) {
+            camera_service_set_socket_path(cam_sock);
+            if (s->wc_core)
+                camera_service_attach_core(s->wc_core);
+        }
+    } else if (s->wc_core) {
+        camera_service_detach_core(s->wc_core);
+    }
     pthread_mutex_lock(&s->input_lock);
     if (s->wc_core) {
         wc_input_event_t ev;
         memset(&ev, 0, sizeof(ev));
         ev.type = WC_INPUT_FOCUS;
         ev.time_msec = wc_now_msec();
-        ev.u.focus.focused = (focused == JNI_TRUE) ? 1 : 0;
+        ev.u.focus.focused = is_foc ? 1 : 0;
         (void)wc_post_input(s->wc_core, &ev);
         int32_t cpid = wc_get_client_pid(s->wc_core);
-        if (focused == JNI_TRUE && cpid > 0)
+        if (is_foc && cpid > 0)
             wc_topapp_request_pid(s, (pid_t)cpid);
-        else if (focused != JNI_TRUE)
+        else if (!is_foc)
             wc_topapp_request_pid(s, 0);
     }
     pthread_mutex_unlock(&s->input_lock);
@@ -958,6 +1073,11 @@ Java_com_anland_consumer_Native_nativeStart(
         s->activity_obj = activityTarget ? (*env)->NewGlobalRef(env, activityTarget) : NULL;
         pthread_mutex_unlock(&s->cb_lock);
 
+        if (!surface) {
+            pthread_mutex_unlock(&s->lock);
+            return;
+        }
+
         ANativeWindow *new_win = ANativeWindow_fromSurface(env, surface);
         if (!new_win) {
             LOGE("ANativeWindow_fromSurface failed on live resize");
@@ -1019,15 +1139,20 @@ Java_com_anland_consumer_Native_nativeStart(
         s->window = NULL;
     }
 
-    s->window = ANativeWindow_fromSurface(env, surface);
-    if (!s->window) {
-        LOGE("ANativeWindow_fromSurface failed");
-        if (hdr_enabled)
-            call_display_error(env, activityTarget, 2);
-        pthread_mutex_unlock(&s->lock);
-        return;
+    if (surface) {
+        s->window = ANativeWindow_fromSurface(env, surface);
+        if (!s->window) {
+            LOGE("ANativeWindow_fromSurface failed");
+            if (hdr_enabled)
+                call_display_error(env, activityTarget, 2);
+            pthread_mutex_unlock(&s->lock);
+            return;
+        }
+        s->surface_control = wc_acquire_surface_control(env, surfaceControl);
+    } else {
+        s->window = NULL;
+        s->surface_control = NULL;
     }
-    s->surface_control = wc_acquire_surface_control(env, surfaceControl);
 
     /* Save JVM (process-global) and callback targets BEFORE starting wayland_core
      * so early callbacks (client connect, first frame, pointer constraint) never
@@ -1050,17 +1175,20 @@ Java_com_anland_consumer_Native_nativeStart(
     {
         uint32_t w = (custom_w > 0 && custom_h > 0) ? (uint32_t)custom_w
                    : (screen_w > 0 && screen_h > 0) ? (uint32_t)screen_w
-                   : (uint32_t)ANativeWindow_getWidth(s->window);
+                   : (s->window ? (uint32_t)ANativeWindow_getWidth(s->window) : 1920U);
         uint32_t h = (custom_w > 0 && custom_h > 0) ? (uint32_t)custom_h
                    : (screen_w > 0 && screen_h > 0) ? (uint32_t)screen_h
-                   : (uint32_t)ANativeWindow_getHeight(s->window);
+                   : (s->window ? (uint32_t)ANativeWindow_getHeight(s->window) : 1080U);
+        if (w == 0) w = 1920;
+        if (h == 0) h = 1080;
         uint32_t hz = s->refresh_mhz ? s->refresh_mhz : 60000;
+        wc_ensure_parent_dir(target_sock);
         wc_config_t cfg;
         memset(&cfg, 0, sizeof(cfg));
         cfg.initial_listen_fd = -1;
         cfg.socket_path = target_sock;
-        cfg.width_px = w > 0 ? w : 1920;
-        cfg.height_px = h > 0 ? h : 1080;
+        cfg.width_px = w;
+        cfg.height_px = h;
         cfg.refresh_mhz = hz;
         cfg.hdr_enabled = hdr_enabled;
         cfg.callbacks.on_client_connected = wc_cb_client_connected;
@@ -1072,29 +1200,31 @@ Java_com_anland_consumer_Native_nativeStart(
         cfg.callbacks.on_fatal_error = wc_cb_fatal_error;
         cfg.userdata = s;
 
-        uint32_t win_fmt = hdr_enabled ? AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM
-                                       : AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
-        int geom_rc = ANativeWindow_setBuffersGeometry(
-            s->window, (int32_t)cfg.width_px, (int32_t)cfg.height_px, (int32_t)win_fmt);
-        int ds_rc = ANativeWindow_setBuffersDataSpace(
-            s->window, hdr_enabled ? ADATASPACE_BT2020_PQ : ADATASPACE_SRGB);
-        if (hdr_enabled && (geom_rc != 0 || ds_rc != 0)) {
-            LOGE("wayland_core HDR surface configuration failed: geom=%d ds=%d", geom_rc, ds_rc);
-            call_display_error(env, activityTarget, 2);
-            wc_release_surface_control(s);
-            ANativeWindow_release(s->window);
-            s->window = NULL;
-            pthread_mutex_unlock(&s->lock);
-            return;
+        if (s->window) {
+            uint32_t win_fmt = hdr_enabled ? AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM
+                                           : AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
+            int geom_rc = ANativeWindow_setBuffersGeometry(
+                s->window, (int32_t)cfg.width_px, (int32_t)cfg.height_px, (int32_t)win_fmt);
+            int ds_rc = ANativeWindow_setBuffersDataSpace(
+                s->window, hdr_enabled ? ADATASPACE_BT2020_PQ : ADATASPACE_SRGB);
+            if (hdr_enabled && (geom_rc != 0 || ds_rc != 0)) {
+                LOGE("wayland_core HDR surface configuration failed: geom=%d ds=%d", geom_rc, ds_rc);
+                call_display_error(env, activityTarget, 2);
+                wc_release_surface_control(s);
+                ANativeWindow_release(s->window);
+                s->window = NULL;
+                pthread_mutex_unlock(&s->lock);
+                return;
+            }
         }
         s->active_hdr_enabled = hdr_enabled;
 
         uint32_t dst_w = (screen_w > 0 && screen_h > 0) ? (uint32_t)screen_w : cfg.width_px;
         uint32_t dst_h = (screen_w > 0 && screen_h > 0) ? (uint32_t)screen_h : cfg.height_px;
 
-        LOGI("wayland_core: starting on %s (%ux%u -> %ux%u @ %u mHz, HDR=%d, sc=%p)",
+        LOGI("wayland_core: starting on %s (%ux%u -> %ux%u @ %u mHz, HDR=%d, sc=%p, headless=%d)",
              target_sock, cfg.width_px, cfg.height_px, dst_w, dst_h, hz,
-             hdr_enabled ? 1 : 0, (void *)s->surface_control);
+             hdr_enabled ? 1 : 0, (void *)s->surface_control, s->window ? 0 : 1);
         wc_topapp_worker_start(s);
         s->wc_core = wc_create(&cfg);
         if (!s->wc_core) {
@@ -1103,8 +1233,10 @@ Java_com_anland_consumer_Native_nativeStart(
             if (hdr_enabled)
                 call_display_error(env, activityTarget, 2);
             wc_release_surface_control(s);
-            ANativeWindow_release(s->window);
-            s->window = NULL;
+            if (s->window) {
+                ANativeWindow_release(s->window);
+                s->window = NULL;
+            }
             pthread_mutex_unlock(&s->lock);
             return;
         }
@@ -1122,40 +1254,13 @@ Java_com_anland_consumer_Native_nativeStart(
         char audio_sock[256];
         char cam_sock[256];
         char clip_sock[256];
-        char wl_sock[256];
-        wc_resolve_socket_path(s, wl_sock, sizeof(wl_sock));
-        const char *slash = strrchr(wl_sock, '/');
-        const char *base = slash ? (slash + 1) : wl_sock;
-        const char *suffix = NULL;
-        if (strncmp(base, "wayland-", 8) == 0 && strcmp(base, "wayland-0") != 0 &&
-            base[8] != '\0') {
-            suffix = base + 8;
-        }
-        if (slash && slash > wl_sock) {
-            int dir_len = (int)(slash - wl_sock);
-            if (suffix) {
-                snprintf(audio_sock, sizeof(audio_sock), "%.*s/anland-audio-%s.sock",
-                         dir_len, wl_sock, suffix);
-                snprintf(cam_sock, sizeof(cam_sock), "%.*s/anland-camera-%s.sock",
-                         dir_len, wl_sock, suffix);
-                snprintf(clip_sock, sizeof(clip_sock), "%.*s/anland-clipboard-%s.sock",
-                         dir_len, wl_sock, suffix);
-            } else {
-                snprintf(audio_sock, sizeof(audio_sock), "%.*s/anland-audio.sock",
-                         dir_len, wl_sock);
-                snprintf(cam_sock, sizeof(cam_sock), "%.*s/anland-camera.sock",
-                         dir_len, wl_sock);
-                snprintf(clip_sock, sizeof(clip_sock), "%.*s/anland-clipboard.sock",
-                         dir_len, wl_sock);
-            }
-        } else {
-            snprintf(audio_sock, sizeof(audio_sock), "/data/local/tmp/anland-audio.sock");
-            snprintf(cam_sock, sizeof(cam_sock), "/data/local/tmp/anland-camera.sock");
-            snprintf(clip_sock, sizeof(clip_sock), "/data/local/tmp/anland-clipboard.sock");
-        }
+        bool has_suffix = false;
+        wc_compute_aux_sockets(s, audio_sock, sizeof(audio_sock),
+                               cam_sock, sizeof(cam_sock),
+                               clip_sock, sizeof(clip_sock), &has_suffix);
         audio_set_socket_path(s->audio, audio_sock);
         clipboard_bridge_set_socket_path(s->clipboard, clip_sock);
-        if (!suffix) {
+        if (!has_suffix && (s->window != NULL || s->is_focused)) {
             camera_service_set_socket_path(cam_sock);
             camera_service_attach_core(s->wc_core);
         }
@@ -1259,6 +1364,28 @@ Java_com_anland_consumer_Native_nativeSetActivityTarget(
 }
 
 JNIEXPORT void JNICALL
+Java_com_anland_consumer_Native_nativeSetStateTarget(
+    JNIEnv *env, jclass clazz, jlong handle, jobject stateTarget)
+{
+    (void)clazz;
+    struct consumer_state *s = STATE(handle);
+    if (!s)
+        return;
+    if (!g_jvm) {
+        (*env)->GetJavaVM(env, &g_jvm);
+    }
+    pthread_mutex_lock(&s->cb_lock);
+    if (s->state_obj) {
+        (*env)->DeleteGlobalRef(env, s->state_obj);
+        s->state_obj = NULL;
+    }
+    if (stateTarget) {
+        s->state_obj = (*env)->NewGlobalRef(env, stateTarget);
+    }
+    pthread_mutex_unlock(&s->cb_lock);
+}
+
+JNIEXPORT void JNICALL
 Java_com_anland_consumer_Native_nativeDisconnectClient(
     JNIEnv *env, jclass clazz, jlong handle)
 {
@@ -1271,6 +1398,23 @@ Java_com_anland_consumer_Native_nativeDisconnectClient(
         (void)wc_disconnect_client(s->wc_core);
     }
     pthread_mutex_unlock(&s->lock);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_anland_consumer_Native_nativeGetClientPid(
+    JNIEnv *env, jclass clazz, jlong handle)
+{
+    (void)env; (void)clazz;
+    struct consumer_state *s = STATE(handle);
+    if (!s)
+        return 0;
+    int32_t pid = 0;
+    pthread_mutex_lock(&s->lock);
+    if (s->wc_core) {
+        pid = wc_get_client_pid(s->wc_core);
+    }
+    pthread_mutex_unlock(&s->lock);
+    return (jint)pid;
 }
 
 JNIEXPORT void JNICALL
