@@ -297,7 +297,7 @@
     <string name="root_switch">使用 root 连接（辅助程序）</string>
     <string name="root_hint">启动一个 root 辅助程序（su）连接到套接字，并将连接传回应用。下次连接时生效（请重新打开应用）。</string>
     <string name="topapp_switch">启用前台调度（root）</string>
-    <string name="topapp_hint">将 Wayland/Niri 桌面会话进程树放入 Android top-app 以获得前台 CPU 优先级。下次连接时生效。</string>
+    <string name="topapp_hint">将 Wayland 桌面会话进程树放入 Android top-app 以获得前台 CPU 优先级。下次连接时生效。</string>
     <string name="topapp_stops_label">扫描结束进程名（可选）</string>
     <string name="topapp_stops_hint">例如 systemd:init（用“:”分隔）；留空使用内置列表</string>
     <string name="mic_switch">将麦克风转发到桌面</string>
@@ -503,7 +503,7 @@
     <string name="keepalive_btn_app_details">打开应用详情（允许完全后台 / 自启动）</string>
     <string name="keepalive_btn_guide">查看锁定后台卡片引导</string>
     <string name="keepalive_battery_already_granted">已加入电池优化白名单</string>
-    <string name="keepalive_hint">为防止切后台或划掉卡片导致 Wayland 会话与 Niri 桌面重启：\n1. 授予电池优化白名单，并在应用详情「耗电管理」中开启「允许完全后台行为」与「允许自启动」。\n2. 在多任务最近任务界面下拉 Anland 卡片，点击右上角「锁定」。</string>
+    <string name="keepalive_hint">为防止切后台或划掉卡片导致 Wayland 会话与桌面重启：\n1. 授予电池优化白名单，并在应用详情「耗电管理」中开启「允许完全后台行为」与「允许自启动」。\n2. 在多任务最近任务界面下拉 Anland 卡片，点击右上角「锁定」。</string>
     <string name="keepalive_dialog_title">后台保活与锁定卡片引导</string>
     <string name="keepalive_dialog_badge_ok">✓ 已通过 Root 自动授予后台白名单</string>
     <string name="keepalive_dialog_badge_pending">! 未检测到电池白名单（可手动授权）</string>

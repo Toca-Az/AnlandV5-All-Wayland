@@ -12,7 +12,6 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.hardware.display.DisplayManager;
-import android.hardware.input.InputManager;
 import android.content.SharedPreferences;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
@@ -23,7 +22,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
-import android.util.SparseArray;
 import android.view.Display;
 import android.view.Gravity;
 import android.view.InputDevice;
@@ -41,8 +39,9 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
 import android.util.DisplayMetrics;   // ADDED
 
+import com.anland.consumer.theme.M3;
+
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
 
 public class MainActivity extends Activity
         implements SurfaceHolder.Callback, ImmersiveMode.Host {
@@ -137,31 +136,16 @@ public class MainActivity extends Activity
                     mSessionService = null;
                 }
             };
-    private final TabletInput tabletInput = new TabletInput(frame -> {
-        if (mNative != null) {
-            mNative.sendTabletSample(frame.toolId, frame.toolType, frame.capabilities,
-                    frame.deviceId, frame.x, frame.y, frame.pressure,
-                    frame.tiltX, frame.tiltY, frame.distance,
-                    frame.flags, frame.buttons, frame.timeMsec);
+    private final TabletBridge tabletBridge = new TabletBridge(new TabletBridge.Host() {
+        @Override public Native getNative() { return mNative; }
+        @Override public float[] convertToNativeCoords(float x, float y) {
+            return MainActivity.this.convertToNativeCoords(x, y);
+        }
+        @Override public void dispatchScreenTouchpad(MotionEvent event) {
+            if (screenTouchpad != null)
+                screenTouchpad.onTouch(event);
         }
     });
-    private final InputManager.InputDeviceListener tabletDeviceListener =
-            new InputManager.InputDeviceListener() {
-                @Override public void onInputDeviceAdded(int deviceId) { }
-
-                @Override public void onInputDeviceRemoved(int deviceId) {
-                    tabletInput.cancelDevice(deviceId, SystemClock.uptimeMillis());
-                }
-
-                @Override public void onInputDeviceChanged(int deviceId) {
-                    tabletInput.cancelDevice(deviceId, SystemClock.uptimeMillis());
-                }
-            };
-    private InputManager tabletInputManager;
-    private boolean tabletDeviceListenerRegistered;
-    private static final int MAX_RAW_TABLET_DEVICES = 32;
-    private final int[] rawTabletDeviceIds = new int[MAX_RAW_TABLET_DEVICES];
-    private int nextRawTabletDeviceId = 1;
     private final TouchLedger forwardedTouches = new TouchLedger(new TouchLedger.Sender() {
         @Override public void touch(int action, int id, float x, float y) {
             if (mNative != null)
@@ -186,9 +170,6 @@ public class MainActivity extends Activity
             new java.util.HashMap<>();
     // The socket path this window is currently registered under in sWindowsBySocket.
     private String mRegisteredSocket = null;
-    // Set when onCreate found the target socket missing and bounced to Settings
-    // (no pipeline was ever initialized). Makes onPause/onResume no-op-and-exit.
-    private boolean mForceSettings = false;
     // When on, the soft keyboard floats over the display instead of shrinking
     // it, so the surface keeps its full size. See relayout().
     private static final String KEY_KEEPALIVE_GUIDE_SHOWN = "keepalive_guide_shown";
@@ -201,12 +182,66 @@ public class MainActivity extends Activity
     private int mImeBottom = 0;   // last IME bottom inset
     private com.anland.consumer.hud.HudOverlayView mHudOverlay;
     private FrameLayout mRoot;    // content root, host of the HUD overlay
-    // Pointer ids of the grabbed evdev stream that belong to the HUD or the
-    // floating keyboard rather than to the desktop.
-    private final java.util.HashSet<Integer> grabbedOverlayPointers = new java.util.HashSet<>();
     // Cached "immersive_hud_touch" preference: read once per session instead of
     // once per evdev frame.
     private boolean immersiveHudTouch = ImmersiveMode.DEFAULT_HUD_TOUCH;
+    private final GrabbedTouchRouter grabbedTouchRouter = new GrabbedTouchRouter(
+            new GrabbedTouchRouter.Host() {
+                @Override public boolean isImmersiveHudTouch() { return immersiveHudTouch; }
+                @Override public boolean isOverlayControlAt(float x, float y) {
+                    return MainActivity.this.isOverlayControlAt(x, y);
+                }
+                @Override public View getRootView() { return mRoot; }
+                @Override public void dispatchTabletMotion(MotionEvent ev) {
+                    tabletBridge.handleTabletMotionEvent(ev);
+                }
+                @Override public void dispatchDesktopTouch(MotionEvent ev) {
+                    if (isTouchpadMode) {
+                        updateTouchpadBounds(null);
+                        tabletBridge.dispatchTouchpadWithoutTablet(ev);
+                    } else {
+                        handleTouchEvent(ev);
+                    }
+                }
+            });
+    private final KeyInputDispatcher keyDispatcher = new KeyInputDispatcher(
+            new KeyInputDispatcher.Host() {
+                @Override public Context getContext() { return MainActivity.this; }
+                @Override public SharedPreferences getPrefs() {
+                    return getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+                }
+                @Override public Native getNative() { return mNative; }
+                @Override public ImmersiveInputController getImmersive() { return immersive; }
+                @Override public Clipboard getClipboard() { return clipboard; }
+                @Override public com.anland.consumer.hud.HudOverlayView getHudOverlay() {
+                    return mHudOverlay;
+                }
+                @Override public View getRootView() { return mRoot; }
+                @Override public void switchSessionIfNeeded() {
+                    MainActivity.this.switchSessionIfNeeded();
+                }
+                @Override public void applyHudVisibility() {
+                    MainActivity.this.applyHudVisibility();
+                }
+                @Override public void releasePointerCaptureFromBack() {
+                    pointerController.releasePointerCaptureFromBack();
+                }
+                @Override public boolean handlePointerCaptureBackKey(KeyEvent event) {
+                    return pointerController.handlePointerCaptureBackKey(event);
+                }
+                @Override public boolean isMouseKeyEvent(KeyEvent event) {
+                    return MainActivity.this.isMouseKeyEvent(event);
+                }
+                @Override public boolean superOnKeyDown(int keyCode, KeyEvent event) {
+                    return MainActivity.super.onKeyDown(keyCode, event);
+                }
+                @Override public boolean superOnKeyUp(int keyCode, KeyEvent event) {
+                    return MainActivity.super.onKeyUp(keyCode, event);
+                }
+                @Override public void runOnUiThread(Runnable action) {
+                    MainActivity.this.runOnUiThread(action);
+                }
+            });
     private float mDensity = 1f;
     // Layout JSON the current bar was built from; used to detect edits on resume.
 
@@ -249,59 +284,46 @@ public class MainActivity extends Activity
     // Touchpad): the on-screen one reads the screen, the captured one reads a
     // physical pad's own coordinate range.
     private Touchpad screenTouchpad;
-    // Its movement output is intentionally dropped: a captured pad reports reliable
-    // relative axes, which drive the cursor from handleCapturedTouchpadEvent below.
-    private Touchpad capturedTouchpad;
-    // Device the captured instance's input bounds were taken from, so the motion
-    // ranges are only looked up when the pad actually changes.
-    private int capturedPadDeviceId = -1;
+    private final CapturedPointerController pointerController = new CapturedPointerController(
+            new CapturedPointerController.Host() {
+                @Override public Context getContext() { return MainActivity.this; }
+                @Override public View getRootView() { return mRoot; }
+                @Override public Native getNative() { return mNative; }
+                @Override public ImmersiveInputController getImmersive() { return immersive; }
+                @Override public int getPointerViewWidth() { return pointerViewWidth(); }
+                @Override public int getPointerViewHeight() { return pointerViewHeight(); }
+                @Override public float getPointerOriginX() { return pointerOriginX(); }
+                @Override public float getPointerOriginY() { return pointerOriginY(); }
+                @Override public float getPointerScaleX() { return pointerScaleX(); }
+                @Override public float getPointerScaleY() { return pointerScaleY(); }
+                @Override public float getTouchpadScrollScale() { return touchpadScrollScale(); }
+                @Override public boolean isMouseKeyEvent(KeyEvent event) {
+                    return MainActivity.this.isMouseKeyEvent(event);
+                }
+                @Override public boolean containsTabletPointer(MotionEvent event) {
+                    return TabletBridge.containsTabletPointer(event);
+                }
+                @Override public void handleTabletMotionEvent(MotionEvent event) {
+                    tabletBridge.handleTabletMotionEvent(event);
+                }
+                @Override public void releaseAllMouseButtons() {
+                    MainActivity.this.releaseAllMouseButtons();
+                }
+                @Override public void updateMouseButtonStateFromEvent(MotionEvent event) {
+                    MainActivity.this.updateMouseButtonStateFromEvent(event);
+                }
+                @Override public void updateTouchpadButtonStateFromEvent(MotionEvent event) {
+                    MainActivity.this.updateTouchpadButtonStateFromEvent(event);
+                }
+                @Override public void resetLastTouchpadBtnPressed() { lastTouchpadBtnPressed = 0; }
+                @Override public void runOnUiThread(Runnable action) {
+                    MainActivity.this.runOnUiThread(action);
+                }
+            });
 
-    // Pointer-capture state. Android delivers captured mouse/touchpad events
-    // directly to the view hierarchy, bypassing
-    // Activity.onGenericMotionEvent/onTouchEvent.  Keep a virtual absolute cursor
-    // for the compositor protocol, which requires both an absolute position and a
-    // relative delta for every motion event.
-    private boolean pointerCaptureEnabled = false;
-    private boolean pointerCaptureSuppressed = false;
-    // Forced by the producer via CONSUMER_VAR_CAPTURE_MOUSE while a Wayland client
-    // holds an active pointer lock (a game grabbed the mouse for relative motion).
-    // Interaction with the user setting (see pointerCaptureWanted()): if the setting
-    // is ON, capture stays on the whole time and the var is ignored; if the setting
-    // is OFF, capture follows the var (on while asserted, off when 0). A manual
-    // Back-key release still suppresses either source. Regressed to false on consumer
-    // fallback; the producer resends the current value on reconnect.
-    private volatile boolean captureMouseForced = false;
-    private static final int CONSUMER_VAR_CAPTURE_MOUSE = 1;
-    // Tracks the Back key whose DOWN released pointer capture, so only its matching
-    // UP is swallowed. Device/downTime matching prevents a stale missing UP from
-    // consuming a later, unrelated Back press.
-    private boolean pointerCaptureBackUpPending = false;
-    private boolean pointerCaptureBackWildcard = false;
-    private int pointerCaptureBackDeviceId = 0;
-    private long pointerCaptureBackDownTime = 0L;
-    private float pointerX = Float.NaN;
-    private float pointerY = Float.NaN;
-
-    // Raw hardware-touchpad coordinate state while pointer capture is active.
-    // Gesture recognition itself belongs to Touchpad above.
-    private float capturedTouchpadAccel = 1.0f;
-    private float evdevMouseSpeed = DEFAULT_EVDEV_MOUSE_SPEED;
     private boolean pointerAccelEnabled = false;
     private float touchpadScrollSpeed = Touchpad.DEFAULT_SCROLL_SPEED;
     private boolean touchpadScrollReversed = false;
-    /** Raw mouse speed at which half of the configured acceleration is applied. */
-    private static final float RELATIVE_ACCEL_REFERENCE_COUNTS_PER_S = 1000f;
-    private boolean capturedTouchpadBaselineValid = false;
-    private int capturedTouchpadBaselinePointers = 0;
-    private float capturedTouchpadLastCentroidX = 0f;
-    private float capturedTouchpadLastCentroidY = 0f;
-    private final float[] capturedTouchpadResolvedDelta = new float[2];
-
-    // Touchpad click-drag: while a mouse button is physically held, the pressing
-    // finger rests and another moves. These hold each contact's last pad position
-    // by pointer id so the moving finger can be isolated and driven as the cursor.
-    private final SparseArray<Float> buttonDragLastX = new SparseArray<>();
-    private final SparseArray<Float> buttonDragLastY = new SparseArray<>();
 
     // Single-button (clickpad) touchpads report every physical press as
     // BUTTON_PRIMARY and cannot tell left from right. On press we ask the
@@ -329,7 +351,7 @@ public class MainActivity extends Activity
         // CameraServices; the last two only declare their natives.
         System.loadLibrary("anland_consumer");
     }
-    // Forwards the current display refresh rate to the daemon so KWin can repace
+    // Forwards the current display refresh rate to the compositor
     // its RenderLoop. Re-fires on every onDisplayChanged (e.g. 60/90/120 switch).
     private final DisplayManager.DisplayListener displayListener =
         new DisplayManager.DisplayListener() {
@@ -364,12 +386,11 @@ public class MainActivity extends Activity
             releaseAllForwardedKeys();
             releaseAllMouseButtons();
             forwardedTouches.releaseAll();
-            tabletInput.cancelAll(SystemClock.uptimeMillis());
-            resetTabletIdentitySession();
-            captureMouseForced = false;
+            tabletBridge.cancelAll(SystemClock.uptimeMillis());
+            tabletBridge.resetIdentitySession();
+            pointerController.resetCaptureMouseForced();
             if (mRoot != null)
-                mRoot.post(this::syncPointerCapture);
-            probeDaemonAsync();
+                mRoot.post(pointerController::syncPointerCapture);
         });
     }
 
@@ -400,8 +421,8 @@ public class MainActivity extends Activity
         }
         if (!hasFocus) {
             if (mNative != null) mNative.setFocused(false);
-            cancelOverlayTouches();
-            tabletInput.cancelAll(SystemClock.uptimeMillis());
+            grabbedTouchRouter.cancelOverlayTouches();
+            tabletBridge.cancelAll(SystemClock.uptimeMillis());
             releaseAllMouseButtons();
         }
         if (hasFocus && clipboard != null) {
@@ -409,11 +430,9 @@ public class MainActivity extends Activity
         }
         if (mRoot != null) {
             if (hasFocus)
-                mRoot.post(this::syncPointerCapture);
-            else {
-                clearPointerCaptureBackTracking();
-                releasePointerCapture(false);
-            }
+                mRoot.post(pointerController::syncPointerCapture);
+            else
+                pointerController.releasePointerCapture(false);
         }
     }
 
@@ -561,20 +580,9 @@ public class MainActivity extends Activity
         }
     }
 
-    // Start (or restart) this window's native pipeline, but only if the daemon
-    // socket is still a live socket. The daemon can go down after launch, so
-    // re-check on every (re)connect; if it is gone, report it and exit the window.
     private void startNative(android.view.Surface surface) {
         if (displayFailed)
             return;
-        // wayland_core creates/listens on the Wayland socket itself, so do not
-        // redirect to SettingsActivity when the socket file does not exist yet.
-        if (false && !isSocketFile(resolveSocketPath())) {
-            android.widget.Toast.makeText(this, R.string.toast_daemon_down,
-                    android.widget.Toast.LENGTH_SHORT).show();
-            finish();
-            return;
-        }
         if (viewWidth > 0 && viewHeight > 0)
             mNative.setScreenSize(viewWidth, viewHeight);
         android.view.SurfaceControl sc = (surfaceView != null)
@@ -601,23 +609,23 @@ public class MainActivity extends Activity
     }
 
     private void detachNativeSurface() {
-        tabletInput.cancelAll(SystemClock.uptimeMillis());
-        cancelOverlayTouches();
+        tabletBridge.cancelAll(SystemClock.uptimeMillis());
+        grabbedTouchRouter.cancelOverlayTouches();
         cancelPendingReconnect();
         if (mNative != null)
             mNative.detachSurface();
-        resetTabletIdentitySession();
+        tabletBridge.resetIdentitySession();
         connectedW = 0;
         connectedH = 0;
     }
 
     private void stopNativePipeline() {
-        tabletInput.cancelAll(SystemClock.uptimeMillis());
-        cancelOverlayTouches();
+        tabletBridge.cancelAll(SystemClock.uptimeMillis());
+        grabbedTouchRouter.cancelOverlayTouches();
         cancelPendingReconnect();
         if (mNative != null)
             mNative.stop();
-        resetTabletIdentitySession();
+        tabletBridge.resetIdentitySession();
         connectedW = 0;
         connectedH = 0;
     }
@@ -648,11 +656,11 @@ public class MainActivity extends Activity
             return;
 
         updateDisplayRotation();
-        ensurePointerPosition();
+        pointerController.ensurePointerPosition();
         applyCameraState();
-        tabletInput.cancelAll(SystemClock.uptimeMillis());
+        tabletBridge.cancelAll(SystemClock.uptimeMillis());
         releaseScreenTouches();
-        resetTabletIdentitySession();
+        tabletBridge.resetIdentitySession();
         connectedW = 0;
         connectedH = 0;
         applyConnectionConfig();
@@ -678,80 +686,9 @@ public class MainActivity extends Activity
         scheduleReconnect(surfaceView.getHolder());
     }
 
-    // True only when `path` exists and is a unix-domain socket. In root mode the
-    // daemon socket usually lives in a root-only location (e.g. /data/local/tmp),
-    // which this untrusted_app process cannot stat() directly -- a direct stat
-    // would EACCES and wrongly report "no socket". So when root mode is on we run
-    // the bundled helper as root (`su -c "<helper> <path> test"`) and read its
-    // exit code instead; otherwise we stat() locally.
-    private boolean isSocketFile(String path) {
-        boolean useRoot = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                .getBoolean(KEY_USE_ROOT, true);
-        return useRoot ? isSocketFileRoot(path) : isSocketFileLocal(path);
-    }
-
-    // stat(2) both resolves existence and reports the file type, so a stale
-    // regular file / dir (or an unreadable / missing path -> ErrnoException)
-    // counts as "no socket".
-    private static boolean isSocketFileLocal(String path) {
-        try {
-            android.system.StructStat st = android.system.Os.stat(path);
-            return android.system.OsConstants.S_ISSOCK(st.st_mode);
-        } catch (android.system.ErrnoException e) {
-            return false;
-        }
-    }
-
-    /** How long a rooted socket probe may take before it is abandoned. */
-    private static final long SU_PROBE_TIMEOUT_MS = 3000L;
-
-    // Probe the socket from root context via the bundled helper's "test" mode.
-    // Exit 0 means the path exists and is a unix socket; a clean non-zero exit
-    // means it is gone.
-    //
-    // A probe that cannot answer -- su slow, refused, or waiting on a permission
-    // prompt -- is *not* the same as a socket that is gone, which is why this
-    // answers in three states rather than two. Treating "could not tell" as
-    // "gone" closes a window that was working perfectly.
-    private Boolean probeSocketRoot(String path) {
-        String helperPath = getApplicationInfo().nativeLibraryDir + "/libfdhelper.so";
-        Process p = null;
-        try {
-            // `path` is not ours: it comes from the saved preference, which is
-            // editable, or from the launch Intent, which any app can send to
-            // this exported activity. Quoted, or a path containing a shell
-            // metacharacter is a command run as root.
-            p = new ProcessBuilder("su", "-c",
-                    SuCommand.shellQuote(helperPath) + " " + SuCommand.shellQuote(path)
-                            + " test")
-                    .redirectErrorStream(true)
-                    .start();
-            // Bounded on purpose. Unbounded, a wedged su pins whichever thread
-            // called this for as long as it likes.
-            if (!p.waitFor(SU_PROBE_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS))
-                return null;
-            return p.exitValue() == 0;
-        } catch (Exception e) {
-            Log.w(TAG, "root socket probe failed: " + e);
-            return null;
-        } finally {
-            if (p != null) p.destroy();
-        }
-    }
-
-    /** Whether the path is a socket, with "could not tell" folded into "no". */
-    private boolean isSocketFileRoot(String path) {
-        return Boolean.TRUE.equals(probeSocketRoot(path));
-    }
-
-    /** Guards against probes piling up while focus flips back and forth. */
-    private volatile boolean socketProbeInFlight;
     private final Handler lifecycleHandler = new Handler(Looper.getMainLooper());
     private static final long FOCUS_STOP_DELAY_MS = 750L;
     private static final long SURFACE_STOP_DELAY_MS = 750L;
-    private static final long SOCKET_PROBE_RETRY_MS = 400L;
-    private static final int SOCKET_PROBE_FAILURES_TO_CLOSE = 3;
-    private int socketProbeFailures;
     private final AutomaticImmersiveEntry automaticImmersive = new AutomaticImmersiveEntry();
     private final Runnable automaticImmersiveEntry = this::tryAutomaticImmersiveEntry;
 
@@ -800,52 +737,6 @@ public class MainActivity extends Activity
         }
     };
 
-    /**
-     * Checks the daemon socket without blocking the UI thread. A single failed
-     * root probe is not proof that the daemon is gone: su/SELinux and socket
-     * namespace visibility can fail transiently during a display reconnect.
-     */
-    private void probeDaemonAsync() {
-        if (socketProbeInFlight)
-            return;
-        socketProbeInFlight = true;
-        final String path = resolveSocketPath();
-        final boolean useRoot = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                .getBoolean(KEY_USE_ROOT, true);
-        Thread worker = new Thread(() -> {
-            final Boolean present = useRoot ? probeSocketRoot(path)
-                    : Boolean.valueOf(isSocketFileLocal(path));
-            runOnUiThread(() -> {
-                socketProbeInFlight = false;
-                if (isFinishing() || isDestroyed())
-                    return;
-                if (present == null) {
-                    Log.w(TAG, "daemon socket probe inconclusive");
-                    lifecycleHandler.postDelayed(MainActivity.this::probeDaemonAsync,
-                            SOCKET_PROBE_RETRY_MS);
-                    return;
-                }
-                if (present) {
-                    socketProbeFailures = 0;
-                    return;
-                }
-                socketProbeFailures++;
-                Log.w(TAG, "daemon socket probe says missing (" + socketProbeFailures
-                        + "/" + SOCKET_PROBE_FAILURES_TO_CLOSE + ")");
-                if (socketProbeFailures < SOCKET_PROBE_FAILURES_TO_CLOSE) {
-                    lifecycleHandler.postDelayed(MainActivity.this::probeDaemonAsync,
-                            SOCKET_PROBE_RETRY_MS);
-                    return;
-                }
-                android.widget.Toast.makeText(this, R.string.toast_daemon_down,
-                        android.widget.Toast.LENGTH_SHORT).show();
-                finish();
-            });
-        }, "anland-socket-probe");
-        worker.setDaemon(true);
-        worker.start();
-    }
-
     // (Re)register this window under its current socket in sWindowsBySocket. A
     // window with no Intent override resolves its socket from the saved pref, which
     // the user can change in Settings, so re-key whenever it may have moved.
@@ -893,24 +784,6 @@ public class MainActivity extends Activity
             return;
         }
 
-        // The target must exist AND be a unix-domain socket before we bring up any
-        // pipeline. If it is not: a parameter launch has nowhere to fall back to
-        // (toast and quit); a plain launcher start bounces to Settings so the user
-        // can fix the path.
-        // wayland_core creates/listens on the Wayland socket itself, so do not
-        // redirect to SettingsActivity when the socket file does not exist yet.
-        if (false && !isSocketFile(resolveSocketPath())) {
-            if (mSocketOverride != null) {
-                android.widget.Toast.makeText(this, R.string.toast_socket_not_found,
-                        android.widget.Toast.LENGTH_SHORT).show();
-                finishAndRemoveTask();
-                return;
-            }
-            mForceSettings = true;
-            startActivity(new Intent(this, SettingsActivity.class));
-            return;
-        }
-
         sInstance = this;
 
         // Bind to DisplaySessionService (ForegroundService) which owns wc_core across
@@ -941,22 +814,17 @@ public class MainActivity extends Activity
         FrameLayout root = new FrameLayout(this) {
             @Override
             public boolean dispatchTouchEvent(MotionEvent event) {
-                if (!containsTabletPointer(event))
+                if (!TabletBridge.containsTabletPointer(event))
                     return super.dispatchTouchEvent(event);
 
                 // HUD children otherwise receive stylus DOWN first and can
                 // turn it into a mouse click. Route the pen at the window edge,
                 // then let only the remaining finger pointers reach the views.
-                handleTabletMotionEvent(event);
-                MotionEvent fingers = filterTabletPointers(event, false);
+                tabletBridge.handleTabletMotionEvent(event);
+                MotionEvent fingers = TabletBridge.filterTabletPointers(event, false);
                 if (fingers == null)
                     return true;
                 try {
-                    // Activity.dispatchTouchEvent normally falls back to
-                    // Activity.onTouchEvent with the original event when the
-                    // window returns false. The original still contains the pen,
-                    // which would submit the same native sample a second time.
-                    // Reproduce that fallback with the finger-only event here.
                     if (!super.dispatchTouchEvent(fingers))
                         MainActivity.this.onTouchEvent(fingers);
                     return true;
@@ -967,18 +835,16 @@ public class MainActivity extends Activity
 
             @Override
             public boolean dispatchGenericMotionEvent(MotionEvent event) {
-                if (!containsTabletPointer(event))
+                if (!TabletBridge.containsTabletPointer(event))
                     return super.dispatchGenericMotionEvent(event);
 
                 // Hover and button samples can be consumed by a HUD child just
                 // like touch DOWN; deliver the pen first at the window edge.
-                handleTabletMotionEvent(event);
-                MotionEvent fingers = filterTabletPointers(event, false);
+                tabletBridge.handleTabletMotionEvent(event);
+                MotionEvent fingers = TabletBridge.filterTabletPointers(event, false);
                 if (fingers == null)
                     return true;
                 try {
-                    // Keep Activity's fallback on the filtered event too, so
-                    // generic pen motion cannot be delivered twice.
                     if (!super.dispatchGenericMotionEvent(fingers))
                         MainActivity.this.onGenericMotionEvent(fingers);
                     return true;
@@ -989,7 +855,7 @@ public class MainActivity extends Activity
 
             @Override
             public boolean dispatchCapturedPointerEvent(MotionEvent event) {
-                if (handleCapturedPointerEvent(event))
+                if (pointerController.handleCapturedPointerEvent(event))
                     return true;
                 return super.dispatchCapturedPointerEvent(event);
             }
@@ -997,10 +863,10 @@ public class MainActivity extends Activity
             @Override
             public void dispatchPointerCaptureChanged(boolean hasCapture) {
                 super.dispatchPointerCaptureChanged(hasCapture);
-                tabletInput.cancelAll(SystemClock.uptimeMillis());
+                tabletBridge.cancelAll(SystemClock.uptimeMillis());
                 if (!hasCapture) {
                     releaseAllMouseButtons();
-                    resetCapturedTouchpadGesture();
+                    pointerController.resetCapturedTouchpadGesture();
                 }
             }
         };
@@ -1021,7 +887,7 @@ public class MainActivity extends Activity
                 if (mNative != null) mNative.sendTextInput(utf8);
             }
             @Override public void sendMouseMotion(float dx, float dy) {
-                sendCapturedTouchpadMotion(dx, dy);
+                pointerController.sendCapturedTouchpadMotion(dx, dy);
             }
             @Override public void sendMouseButton(int button, boolean pressed) {
                 if (mNative != null) mNative.sendMouseButton(button, pressed);
@@ -1039,10 +905,10 @@ public class MainActivity extends Activity
                 startActivity(new Intent(MainActivity.this, SettingsActivity.class));
             }
             @Override public void pushClipboardToRemote() {
-                MainActivity.this.pushClipboardToRemote();
+                keyDispatcher.pushClipboardToRemote();
             }
             @Override public void pullClipboardFromRemote() {
-                MainActivity.this.pullClipboardFromRemote();
+                keyDispatcher.pullClipboardFromRemote();
             }
             @Override public void onLayoutSaved() {
                 if (mRoot != null) relayout();
@@ -1154,9 +1020,8 @@ public class MainActivity extends Activity
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         isTouchpadMode = prefs.getBoolean(KEY_TOUCHPAD_MODE, false);
         screenTouchpad = new Touchpad(this, new TouchpadOutput(true), true);
-        capturedTouchpad = new Touchpad(this, new TouchpadOutput(false), false);
+        pointerController.initTouchpad(new Touchpad(this, new TouchpadOutput(false), false));
         applyTouchpadPrefs(prefs);
-        pointerCaptureEnabled = prefs.getBoolean(KEY_POINTER_CAPTURE, false);
         updateDisplayRotation();
         // Never starts a session by itself: the user has to enable it in Settings
         // and press the key they bound to it.
@@ -1165,7 +1030,7 @@ public class MainActivity extends Activity
         // Requesting capture before the window is attached is a no-op. The post
         // below covers the initial attach; onWindowFocusChanged() retries after a
         // focus transition (including returning from Settings).
-        root.post(this::syncPointerCapture);
+        root.post(pointerController::syncPointerCapture);
 
         registerWindow();
         ensureBackgroundWhitelistAndGuide();
@@ -1258,7 +1123,7 @@ public class MainActivity extends Activity
             return;
         }
         float x = (parentW - w) / 2f;
-        float y = parentH - h - dpToPx(50);
+        float y = parentH - h - M3.dp(this, 50);
         // Clamp to visible area.
         x = Math.max(0, Math.min(x, parentW - w));
         y = Math.max(0, Math.min(y, parentH - h));
@@ -1266,10 +1131,6 @@ public class MainActivity extends Activity
         virtualKeyboardView.setTranslationY(y);
         Log.d("VirtualKeyboard", "positionVirtualKeyboard: x=" + x + ", y=" + y
                 + " parent=" + parentW + "x" + parentH + " view=" + w + "x" + h);
-    }
-
-    private int dpToPx(int dp) {
-        return (int) (dp * getResources().getDisplayMetrics().density);
     }
 
     private void setupFullscreen() {
@@ -1306,7 +1167,7 @@ public class MainActivity extends Activity
         @Override
         public void onMotion(float dx, float dy) {
             if (emitMotion)
-                movePointerBy(dx, dy);
+                pointerController.movePointerBy(dx, dy);
         }
 
         @Override
@@ -1337,14 +1198,12 @@ public class MainActivity extends Activity
 
         @Override
         public float cursorX() {
-            ensurePointerPosition();
-            return pointerX;
+            return pointerController.getPointerX();
         }
 
         @Override
         public float cursorY() {
-            ensurePointerPosition();
-            return pointerY;
+            return pointerController.getPointerY();
         }
     }
 
@@ -1353,17 +1212,18 @@ public class MainActivity extends Activity
      * and again on resume, so edits made in Settings take effect on return.
      */
     private void applyTouchpadPrefs(SharedPreferences prefs) {
-        capturedTouchpadAccel = Math.max(0.5f,
+        float capturedTouchpadAccel = Math.max(0.5f,
                 Math.min(10.0f, prefs.getFloat(KEY_MOUSE_ACCEL, 1.0f)));
-        evdevMouseSpeed = Math.max(0.5f,
+        float evdevMouseSpeed = Math.max(0.5f,
                 Math.min(10.0f, prefs.getFloat(KEY_EVDEV_MOUSE_SPEED, DEFAULT_EVDEV_MOUSE_SPEED)));
         pointerAccelEnabled = prefs.getBoolean(KEY_POINTER_ACCEL, false);
         touchpadScrollSpeed = Math.max(0.05f,
                 Math.min(5.0f, prefs.getFloat(KEY_SCROLL_SPEED, Touchpad.DEFAULT_SCROLL_SPEED)));
         touchpadScrollReversed = prefs.getBoolean(KEY_SCROLL_REVERSE, false);
         disableMultiFingerGestures = prefs.getBoolean(KEY_DISABLE_MULTI_FINGER_GESTURES, false);
+        pointerController.applyPrefs(prefs, capturedTouchpadAccel, evdevMouseSpeed, pointerAccelEnabled);
         applyTouchpadPrefs(prefs, screenTouchpad);
-        applyTouchpadPrefs(prefs, capturedTouchpad);
+        applyTouchpadPrefs(prefs, pointerController.getCapturedTouchpad());
     }
 
     /** The same tuning for one pad, so an immersive session's pad shares it. */
@@ -1405,157 +1265,12 @@ public class MainActivity extends Activity
             screenTouchpad.setInputBounds(0f, 0f, width, height);
             screenTouchpad.setOutputSize(width, height);
         }
-        if (capturedTouchpad == null)
-            return;
-        capturedTouchpad.setOutputSize(width, height);
-        if (capturedEvent == null || capturedEvent.getDeviceId() == capturedPadDeviceId)
-            return;
-        InputDevice.MotionRange xRange = capturedPadRange(capturedEvent,
-                MotionEvent.AXIS_X);
-        InputDevice.MotionRange yRange = capturedPadRange(capturedEvent,
-                MotionEvent.AXIS_Y);
-        if (xRange == null || yRange == null
-                || xRange.getRange() <= 0f || yRange.getRange() <= 0f)
-            return;
-        capturedPadDeviceId = capturedEvent.getDeviceId();
-        capturedTouchpad.setInputBounds(xRange.getMin(), yRange.getMin(),
-                xRange.getRange(), yRange.getRange());
+        pointerController.updateCapturedTouchpadBounds(capturedEvent, width, height);
     }
 
-    /** Whether pointer capture should be active. Setting ON -> always on (the var is
-     *  ignored); setting OFF -> follows the producer's CONSUMER_VAR_CAPTURE_MOUSE.
-     *  An immersive session overrides both: the pointer is already grabbed at the
-     *  evdev level, so Android's capture would only fight with it. */
-    private boolean pointerCaptureWanted() {
-        boolean directPointers = immersive != null && immersive.usesDirectPointers();
-        return !directPointers && (pointerCaptureEnabled || captureMouseForced);
-    }
-
-    /** Called from the native event thread when the producer sets a consumer var.
-     *  CONSUMER_VAR_CAPTURE_MOUSE forces pointer capture on (value != 0) for as long
-     *  as a Wayland client holds a pointer lock; 0 releases it back to the setting. */
+    /** Called from the native event thread when the producer sets a consumer var. */
     public void nativeSetConsumerVar(int var, int value) {
-        runOnUiThread(() -> {
-            if (var == CONSUMER_VAR_CAPTURE_MOUSE) {
-                captureMouseForced = (value != 0);
-                if (mRoot != null)
-                    mRoot.post(this::syncPointerCapture);
-            }
-        });
-    }
-
-    /** Keep the window's pointer-capture state in sync with the saved setting. */
-    private void syncPointerCapture() {
-        if (mRoot == null)
-            return;
-
-        boolean shouldCapture = pointerCaptureWanted()
-                && !pointerCaptureSuppressed
-                && mRoot.hasWindowFocus();
-        if (shouldCapture) {
-            if (!mRoot.hasPointerCapture()) {
-                // The request is window-wide.  Calling it on the root is safe even
-                // when the hidden IME currently owns focus; the root override above
-                // intercepts the resulting captured events first.
-                mRoot.requestPointerCapture();
-            }
-        } else if (mRoot.hasPointerCapture()) {
-            mRoot.releasePointerCapture();
-        }
-    }
-
-    /** Release capture, optionally keeping it off until the next pointer click. */
-    private void releasePointerCapture(boolean suppressUntilClick) {
-        if (suppressUntilClick)
-            pointerCaptureSuppressed = true;
-        releaseAllMouseButtons();
-        resetCapturedTouchpadGesture();
-        if (mRoot != null && mRoot.hasPointerCapture())
-            mRoot.releasePointerCapture();
-    }
-
-    private void clearPointerCaptureBackTracking() {
-        pointerCaptureBackUpPending = false;
-        pointerCaptureBackWildcard = false;
-        pointerCaptureBackDeviceId = 0;
-        pointerCaptureBackDownTime = 0L;
-    }
-
-    private void trackPointerCaptureBack(KeyEvent event) {
-        pointerCaptureBackUpPending = true;
-        pointerCaptureBackWildcard = event == null;
-        if (event != null) {
-            pointerCaptureBackDeviceId = event.getDeviceId();
-            pointerCaptureBackDownTime = event.getDownTime();
-        }
-    }
-
-    private boolean matchesTrackedPointerCaptureBack(KeyEvent event) {
-        return pointerCaptureBackUpPending
-                && (pointerCaptureBackWildcard
-                    || (pointerCaptureBackDeviceId == event.getDeviceId()
-                        && pointerCaptureBackDownTime == event.getDownTime()));
-    }
-
-    /**
-     * Whether a Back key comes from a real keyboard key rather than from Android's
-     * navigation. An external keyboard often reports its physical Esc as Back, and
-     * that key belongs to the desktop, not to the pointer-capture release. The
-     * gesture / three-button navigation Back is a virtual key with no scan code,
-     * so it stays the one way to release the capture.
-     */
-    private boolean isKeyboardBackKey(KeyEvent event) {
-        if (event.getScanCode() == 0)
-            return false;
-        InputDevice device = InputDevice.getDevice(event.getDeviceId());
-        return device != null && !device.isVirtual()
-                && device.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC;
-    }
-
-    /**
-     * Release capture for a non-mouse Android Back key and consume exactly the
-     * matching DOWN/UP pair. Shared by the normal Activity and accessibility-key
-     * paths so the setting behaves identically with interception enabled.
-     */
-    private boolean handlePointerCaptureBackKey(KeyEvent event) {
-        if (event.getKeyCode() != KeyEvent.KEYCODE_BACK || isMouseKeyEvent(event)
-                || isKeyboardBackKey(event))
-            return false;
-
-        if (event.getAction() == KeyEvent.ACTION_DOWN) {
-            if (event.getRepeatCount() > 0)
-                return matchesTrackedPointerCaptureBack(event);
-
-            // A fresh DOWN invalidates any pending state left by an OEM that did
-            // not deliver the previous UP.
-            clearPointerCaptureBackTracking();
-            if (mRoot != null && mRoot.hasPointerCapture()) {
-                releasePointerCapture(true);
-                trackPointerCaptureBack(event);
-                showPointerCaptureReleasedToast();
-                return true;
-            }
-            return false;
-        }
-
-        if (event.getAction() == KeyEvent.ACTION_UP
-                && matchesTrackedPointerCaptureBack(event)) {
-            clearPointerCaptureBackTracking();
-            return true;
-        }
-        return false;
-    }
-
-    private void showPointerCaptureReleasedToast() {
-        android.widget.Toast.makeText(this, R.string.pointer_capture_released,
-                android.widget.Toast.LENGTH_SHORT).show();
-    }
-
-    private void requestPointerCaptureAfterClick() {
-        if (!pointerCaptureWanted() || mRoot == null)
-            return;
-        pointerCaptureSuppressed = false;
-        mRoot.post(this::syncPointerCapture);
+        pointerController.onConsumerVar(var, value);
     }
 
     private int pointerViewWidth() {
@@ -1574,30 +1289,12 @@ public class MainActivity extends Activity
         return mRoot != null ? mRoot.getHeight() : 0;
     }
 
-    // pointerX/pointerY live in root-view coordinates, the same space MotionEvent
-    // reports. With auto-stretch the surface fills the root, so that space starts at
-    // 0; letterboxed, it starts at the surface's centering offset.
     private float pointerOriginX() {
         return autoStretch ? 0f : surfaceOffsetX;
     }
 
     private float pointerOriginY() {
         return autoStretch ? 0f : surfaceOffsetY;
-    }
-
-    private void ensurePointerPosition() {
-        int width = pointerViewWidth();
-        int height = pointerViewHeight();
-        if (width <= 0 || height <= 0)
-            return;
-        float originX = pointerOriginX();
-        float originY = pointerOriginY();
-        if (!Float.isFinite(pointerX))
-            pointerX = originX + width / 2f;
-        if (!Float.isFinite(pointerY))
-            pointerY = originY + height / 2f;
-        pointerX = Math.max(originX, Math.min(pointerX, originX + width));
-        pointerY = Math.max(originY, Math.min(pointerY, originY + height));
     }
 
     private float pointerScaleX() {
@@ -1608,462 +1305,6 @@ public class MainActivity extends Activity
     private float pointerScaleY() {
         return (customScreenHeight > 0 && pointerViewHeight() > 0)
                 ? (float) customScreenHeight / pointerViewHeight() : 1.0f;
-    }
-
-    /** Handle mouse and hardware-touchpad events delivered through pointer capture. */
-    private boolean handleCapturedPointerEvent(MotionEvent event) {
-        if (containsTabletPointer(event)) {
-            handleTabletMotionEvent(event);
-            return true;
-        }
-        // A few OEMs combine source capability bits. Prefer the touchpad path
-        // whenever SOURCE_TOUCHPAD is present so raw multi-pointer events still
-        // reach the gesture state machine.
-        boolean touchpad = event.isFromSource(InputDevice.SOURCE_TOUCHPAD);
-        boolean relativeMouse = !touchpad
-                && event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE);
-        if (!relativeMouse && !touchpad)
-            return false;
-        if (mNative == null)
-            return true;
-
-        if (touchpad)
-            return handleCapturedTouchpadEvent(event);
-
-        int action = event.getActionMasked();
-        if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_HOVER_MOVE) {
-            InputDevice dev = event.getDevice();
-            boolean isTouchpadDevice = dev != null
-                    && dev.supportsSource(InputDevice.SOURCE_TOUCHPAD);
-            // Relative mouse samples can be batched.  Consume every historical
-            // sample so fast movements do not lose deltas between frames.
-            for (int i = 0; i < event.getHistorySize(); i++) {
-                float hx = event.getHistoricalX(0, i);
-                float hy = event.getHistoricalY(0, i);
-                if (isTouchpadDevice)
-                    sendCapturedTouchpadMotion(hx, hy);
-                else
-                    sendCapturedMouseMotion(hx, hy);
-            }
-            if (isTouchpadDevice)
-                sendCapturedTouchpadMotion(event.getX(), event.getY());
-            else
-                sendCapturedMouseMotion(event.getX(), event.getY());
-        }
-
-        if (action == MotionEvent.ACTION_SCROLL) {
-            float vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL);
-            float hScroll = event.getAxisValue(MotionEvent.AXIS_HSCROLL);
-            if (vScroll != 0f)
-                mNative.sendMouseScroll(0, -vScroll * 10f);
-            if (hScroll != 0f)
-                mNative.sendMouseScroll(1, hScroll * 10f);
-        }
-
-        // Button state is present on motion, button, and down/up events.  Keeping
-        // this diff in one place also handles mice that report button actions as
-        // ACTION_BUTTON_PRESS/RELEASE instead of ACTION_DOWN/UP.
-        if (action == MotionEvent.ACTION_CANCEL)
-            releaseAllMouseButtons();
-        else
-            updateMouseButtonStateFromEvent(event);
-        return true;
-    }
-
-    /**
-     * Feed raw capture events to the captured {@link Touchpad}, while keeping raw
-     * relative-axis motion in the capture-specific cursor backend.
-     */
-    private boolean handleCapturedTouchpadEvent(MotionEvent event) {
-        int action = event.getActionMasked();
-        int pointerCount = event.getPointerCount();
-        boolean hasButton = event.getButtonState() != 0
-                || action == MotionEvent.ACTION_BUTTON_PRESS
-                || action == MotionEvent.ACTION_BUTTON_RELEASE;
-        boolean canceled = action == MotionEvent.ACTION_CANCEL
-                || ((action == MotionEvent.ACTION_POINTER_UP
-                    || action == MotionEvent.ACTION_UP)
-                    && (event.getFlags() & MotionEvent.FLAG_CANCELED) != 0);
-        boolean explicitScroll = (action == MotionEvent.ACTION_MOVE
-                || action == MotionEvent.ACTION_HOVER_MOVE)
-                && hasCapturedTouchpadScrollAxes(event);
-        boolean scrollEvent = action == MotionEvent.ACTION_SCROLL || explicitScroll;
-
-        // A touchpad click-drag is driven by the maintained mouse-button state:
-        // when a left/right button is physically held, one finger rests (the
-        // presser) and another moves, and that moving finger must drive the
-        // cursor. While no such button is held the per-finger drag tracker stays
-        // empty, leaving ordinary two-finger gestures untouched.
-        boolean leftOrRightHeld = (effectiveButtonState(event)
-                & (MotionEvent.BUTTON_PRIMARY | MotionEvent.BUTTON_SECONDARY)) != 0;
-        if (!leftOrRightHeld) {
-            buttonDragLastX.clear();
-            buttonDragLastY.clear();
-        }
-
-        // Multi-finger gestures are not filtered out here: the Touchpad sees every
-        // contact count and forwards whatever it does not implement as touch itself.
-        // cancel() also releases any touches it has already forwarded, which the
-        // first three branches all need.
-        if (canceled) {
-            if (capturedTouchpad != null)
-                capturedTouchpad.cancel();
-            capturedTouchpadBaselineValid = false;
-        } else if (scrollEvent) {
-            // Absolute capture normally supplies raw pointer coordinates, but a
-            // few drivers still emit scroll axes. They must cancel a pending tap
-            // before its final ACTION_UP.
-            if (capturedTouchpad != null)
-                capturedTouchpad.cancel();
-            for (int i = 0; i < event.getHistorySize(); i++)
-                sendCapturedTouchpadScrollAxes(event, i);
-            sendCapturedTouchpadScrollAxes(event, -1);
-            capturedTouchpadBaselineValid = false;
-        } else if (hasButton) {
-            if (capturedTouchpad != null)
-                capturedTouchpad.cancel();
-        } else if (capturedTouchpad != null) {
-            updateTouchpadBounds(event);
-            capturedTouchpad.onTouch(event);
-        }
-
-        // A physical button cancels tap recognition, but it must not stop the
-        // relative cursor stream: touchpad click-drag still needs motion. While a
-        // declined gesture is being forwarded as touch the cursor stays put, so its
-        // tail (fingers lifting back to one) cannot drag it away.
-        if (!canceled && !scrollEvent
-                && (capturedTouchpad == null || !capturedTouchpad.isForwardingTouch())) {
-            switch (action) {
-                case MotionEvent.ACTION_DOWN:
-                    setCapturedTouchpadBaseline(event, -1);
-                    for (int i = 0; i < event.getHistorySize(); i++) {
-                        float rx = capturedTouchpadAxis(event, MotionEvent.AXIS_RELATIVE_X, 0, i);
-                        float ry = capturedTouchpadAxis(event, MotionEvent.AXIS_RELATIVE_Y, 0, i);
-                        if (rx != 0f || ry != 0f) sendCapturedTouchpadMotion(rx, ry);
-                    }
-                    {
-                        float rx = capturedTouchpadAxis(event, MotionEvent.AXIS_RELATIVE_X, 0, -1);
-                        float ry = capturedTouchpadAxis(event, MotionEvent.AXIS_RELATIVE_Y, 0, -1);
-                        if (rx != 0f || ry != 0f) sendCapturedTouchpadMotion(rx, ry);
-                    }
-                    buttonDragLastX.clear();
-                    buttonDragLastY.clear();
-                    break;
-                case MotionEvent.ACTION_POINTER_DOWN:
-                    // A pointer-count transition must not create a cursor jump.
-                    capturedTouchpadBaselineValid = false;
-                    buttonDragLastX.clear();
-                    buttonDragLastY.clear();
-                    break;
-                case MotionEvent.ACTION_POINTER_UP:
-                    if (pointerCount == 2) {
-                        int remIdx = (event.getActionIndex() == 0) ? 1 : 0;
-                        capturedTouchpadLastCentroidX = event.getX(remIdx);
-                        capturedTouchpadLastCentroidY = event.getY(remIdx);
-                        capturedTouchpadBaselinePointers = 1;
-                        capturedTouchpadBaselineValid = true;
-                    } else {
-                        capturedTouchpadBaselineValid = false;
-                    }
-                    buttonDragLastX.clear();
-                    buttonDragLastY.clear();
-                    break;
-                case MotionEvent.ACTION_MOVE:
-                case MotionEvent.ACTION_HOVER_MOVE:
-                    if (pointerCount == 1) {
-                        for (int i = 0; i < event.getHistorySize(); i++)
-                            processCapturedTouchpadMotionSample(event, i);
-                        processCapturedTouchpadMotionSample(event, -1);
-                    } else if (leftOrRightHeld) {
-                        // Click-drag: a button is held while one finger rests and
-                        // another moves. Drive the cursor from the moving finger;
-                        // the held button is forwarded by updateMouseButtonState.
-                        processCapturedTouchpadButtonDrag(event);
-                    }
-                    break;
-                case MotionEvent.ACTION_UP:
-                    capturedTouchpadBaselineValid = false;
-                    buttonDragLastX.clear();
-                    buttonDragLastY.clear();
-                    break;
-            }
-        }
-
-        if (action == MotionEvent.ACTION_CANCEL) {
-            lastTouchpadBtnPressed = 0;
-            releaseAllMouseButtons();
-        } else {
-            // Resolve clickpad left/right from the pressing finger's position
-            // and latch it, instead of trusting the hardware's generic primary.
-            updateTouchpadButtonStateFromEvent(event);
-        }
-        return true;
-    }
-
-    private void processCapturedTouchpadMotionSample(MotionEvent event,
-                                                      int historyPos) {
-        if (event.getPointerCount() != 1)
-            return;
-        float dx = capturedTouchpadAxis(event, MotionEvent.AXIS_RELATIVE_X,
-                0, historyPos);
-        float dy = capturedTouchpadAxis(event, MotionEvent.AXIS_RELATIVE_Y,
-                0, historyPos);
-        float[] fallback = applyCapturedTouchpadAbsoluteFallback(
-                event, historyPos, dx, dy);
-        sendCapturedTouchpadMotion(fallback[0], fallback[1]);
-    }
-
-    /**
-     * Touchpad click-drag motion: a mouse button is physically held while one
-     * finger rests and another travels. Isolate the contact that moved the most
-     * this sample (the traveller) and drive the cursor with its delta, ignoring
-     * the resting finger. The held button is forwarded separately by
-     * updateMouseButtonState, so this emits relative motion only. Per-finger
-     * positions are kept by pointer id and reset on every pointer-count change.
-     */
-    private void processCapturedTouchpadButtonDrag(MotionEvent event) {
-        int pointerCount = event.getPointerCount();
-        if (pointerCount < 2)
-            return;
-        float scaleX = capturedTouchpadCoordinateScale(event, MotionEvent.AXIS_X, true);
-        float scaleY = capturedTouchpadCoordinateScale(event, MotionEvent.AXIS_Y, false);
-
-        // Drop contacts that have lifted since the last sample.
-        for (int i = buttonDragLastX.size() - 1; i >= 0; i--) {
-            int id = buttonDragLastX.keyAt(i);
-            if (event.findPointerIndex(id) < 0) {
-                buttonDragLastX.removeAt(i);
-                buttonDragLastY.delete(id);
-            }
-        }
-
-        // The moving finger is the one with the largest travel since the last
-        // sample; the resting finger contributes ~zero and is ignored.
-        float bestDx = 0f, bestDy = 0f;
-        float bestMag = -1f;
-        for (int i = 0; i < pointerCount; i++) {
-            int id = event.getPointerId(i);
-            float lastX = buttonDragLastX.get(id, Float.NaN);
-            float lastY = buttonDragLastY.get(id, Float.NaN);
-            if (Float.isNaN(lastX) || Float.isNaN(lastY))
-                continue; // new contact this sample: no delta yet
-            float dx = (event.getX(i) - lastX) * scaleX;
-            float dy = (event.getY(i) - lastY) * scaleY;
-            float mag = dx * dx + dy * dy;
-            if (mag > bestMag) {
-                bestMag = mag;
-                bestDx = dx;
-                bestDy = dy;
-            }
-        }
-
-        // Record every current contact so the next sample has a baseline.
-        for (int i = 0; i < pointerCount; i++) {
-            int id = event.getPointerId(i);
-            buttonDragLastX.put(id, event.getX(i));
-            buttonDragLastY.put(id, event.getY(i));
-        }
-
-        if (bestMag > 0f)
-            sendCapturedTouchpadMotion(bestDx, bestDy);
-    }
-
-    /** Pad axis range, preferring the touchpad source over the device-wide one. */
-    private InputDevice.MotionRange capturedPadRange(MotionEvent event, int axis) {
-        InputDevice device = event.getDevice();
-        if (device == null)
-            return null;
-        InputDevice.MotionRange range = device.getMotionRange(
-                axis, InputDevice.SOURCE_TOUCHPAD);
-        return range != null ? range : device.getMotionRange(axis);
-    }
-
-    /** Use absolute pad coordinates only when a driver omits the relative axes. */
-    private float[] applyCapturedTouchpadAbsoluteFallback(MotionEvent event,
-                                                           int historyPos,
-                                                           float dx, float dy) {
-        int pointerCount = event.getPointerCount();
-        float centroidX = capturedTouchpadCentroid(event, historyPos, true);
-        float centroidY = capturedTouchpadCentroid(event, historyPos, false);
-        if (dx == 0f && dy == 0f
-                && capturedTouchpadBaselineValid
-                && capturedTouchpadBaselinePointers == pointerCount) {
-            // AXIS_X/Y are device-dependent touchpad units. Normalize the
-            // low-reliability fallback through the device motion ranges before
-            // treating it as a display-pixel delta.
-            dx = (centroidX - capturedTouchpadLastCentroidX)
-                    * capturedTouchpadCoordinateScale(event, MotionEvent.AXIS_X, true);
-            dy = (centroidY - capturedTouchpadLastCentroidY)
-                    * capturedTouchpadCoordinateScale(event, MotionEvent.AXIS_Y, false);
-        }
-        capturedTouchpadLastCentroidX = centroidX;
-        capturedTouchpadLastCentroidY = centroidY;
-        capturedTouchpadBaselinePointers = pointerCount;
-        capturedTouchpadBaselineValid = true;
-        capturedTouchpadResolvedDelta[0] = dx;
-        capturedTouchpadResolvedDelta[1] = dy;
-        return capturedTouchpadResolvedDelta;
-    }
-
-    private float capturedTouchpadCoordinateScale(MotionEvent event, int axis,
-                                                   boolean xAxis) {
-        InputDevice device = event.getDevice();
-        if (device == null)
-            return 0f;
-        InputDevice.MotionRange range = device.getMotionRange(
-                axis, InputDevice.SOURCE_TOUCHPAD);
-        if (range == null)
-            range = device.getMotionRange(axis);
-        float span = range == null ? 0f : range.getRange();
-        int size = xAxis ? pointerViewWidth() : pointerViewHeight();
-        return span > 0f && size > 0 ? size / span : 0f;
-    }
-
-    private float computePointerScale(float baseSpeed, float speedRatio) {
-        if (!pointerAccelEnabled)
-            return baseSpeed;
-        float scale = 1.0f + (baseSpeed - 1.0f) * (speedRatio / (1.0f + speedRatio));
-        return Math.max(0.3f, Math.min(10.0f, scale));
-    }
-
-    private void sendCapturedPointerMotion(float dx, float dy, float baseSpeed) {
-        if (dx == 0f && dy == 0f)
-            return;
-        float scale;
-        if (captureMouseForced) {
-            // Locked 3D games expect linear, unaccelerated relative deltas.
-            scale = baseSpeed;
-        } else {
-            float distance = (float) Math.hypot(dx, dy);
-            scale = computePointerScale(baseSpeed, distance / 10.0f);
-        }
-        movePointerBy(dx * scale, dy * scale);
-    }
-
-    private void sendCapturedMouseMotion(float dx, float dy) {
-        sendCapturedPointerMotion(dx, dy, evdevMouseSpeed);
-    }
-
-    private void sendCapturedTouchpadMotion(float dx, float dy) {
-        sendCapturedPointerMotion(dx, dy, capturedTouchpadAccel);
-    }
-
-    private void sendCapturedTouchpadScrollAxes(MotionEvent event, int historyPos) {
-        if (event.getPointerCount() <= 0)
-            return;
-        float vScroll = capturedTouchpadAxis(event, MotionEvent.AXIS_VSCROLL,
-                0, historyPos);
-        float hScroll = capturedTouchpadAxis(event, MotionEvent.AXIS_HSCROLL,
-                0, historyPos);
-        if (vScroll != 0f || hScroll != 0f) {
-            if (vScroll != 0f)
-                mNative.sendMouseScroll(0, -vScroll * 10f);
-            if (hScroll != 0f)
-                mNative.sendMouseScroll(1, hScroll * 10f);
-            return;
-        }
-
-        float gestureX = capturedTouchpadAxis(event,
-                MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE, 0, historyPos);
-        float gestureY = capturedTouchpadAxis(event,
-                MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE, 0, historyPos);
-        float scale = touchpadScrollScale();
-        if (gestureY != 0f)
-            mNative.sendMouseScroll(0, gestureY * scale);
-        if (gestureX != 0f)
-            mNative.sendMouseScroll(1, gestureX * scale);
-    }
-
-    private boolean hasCapturedTouchpadScrollAxes(MotionEvent event) {
-        if (event.getPointerCount() <= 0)
-            return false;
-        for (int i = 0; i < event.getHistorySize(); i++) {
-            if (capturedTouchpadAxis(event, MotionEvent.AXIS_VSCROLL, 0, i) != 0f
-                    || capturedTouchpadAxis(event, MotionEvent.AXIS_HSCROLL, 0, i) != 0f
-                    || capturedTouchpadAxis(event,
-                            MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE, 0, i) != 0f
-                    || capturedTouchpadAxis(event,
-                            MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE, 0, i) != 0f)
-                return true;
-        }
-        return capturedTouchpadAxis(event, MotionEvent.AXIS_VSCROLL, 0, -1) != 0f
-                || capturedTouchpadAxis(event, MotionEvent.AXIS_HSCROLL, 0, -1) != 0f
-                || capturedTouchpadAxis(event,
-                        MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE, 0, -1) != 0f
-                || capturedTouchpadAxis(event,
-                        MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE, 0, -1) != 0f;
-    }
-
-    private float capturedTouchpadAxis(MotionEvent event, int axis,
-                                       int pointerIndex, int historyPos) {
-        return historyPos >= 0
-                ? event.getHistoricalAxisValue(axis, pointerIndex, historyPos)
-                : event.getAxisValue(axis, pointerIndex);
-    }
-
-    private float capturedTouchpadCentroid(MotionEvent event, int historyPos,
-                                           boolean xAxis) {
-        int pointerCount = event.getPointerCount();
-        if (pointerCount <= 0)
-            return 0f;
-        float total = 0f;
-        for (int i = 0; i < pointerCount; i++) {
-            if (historyPos >= 0) {
-                total += xAxis ? event.getHistoricalX(i, historyPos)
-                        : event.getHistoricalY(i, historyPos);
-            } else {
-                total += xAxis ? event.getX(i) : event.getY(i);
-            }
-        }
-        return total / pointerCount;
-    }
-
-    private void setCapturedTouchpadBaseline(MotionEvent event, int historyPos) {
-        capturedTouchpadLastCentroidX = capturedTouchpadCentroid(
-                event, historyPos, true);
-        capturedTouchpadLastCentroidY = capturedTouchpadCentroid(
-                event, historyPos, false);
-        capturedTouchpadBaselinePointers = event.getPointerCount();
-        capturedTouchpadBaselineValid = capturedTouchpadBaselinePointers > 0;
-    }
-
-    private void resetCapturedTouchpadGesture() {
-        if (capturedTouchpad != null)
-            capturedTouchpad.cancel();
-        capturedTouchpadBaselineValid = false;
-        capturedTouchpadBaselinePointers = 0;
-        capturedTouchpadLastCentroidX = 0f;
-        capturedTouchpadLastCentroidY = 0f;
-        lastTouchpadBtnPressed = 0;
-    }
-
-    /**
-     * Move the shared cursor by a delta in view pixels and report it to the remote.
-     * Both touchpads and a captured mouse end up here.
-     */
-    private void movePointerBy(float dx, float dy) {
-        if (!Float.isFinite(dx) || !Float.isFinite(dy)
-                || (dx == 0f && dy == 0f))
-            return;
-        ensurePointerPosition();
-        int width = pointerViewWidth();
-        int height = pointerViewHeight();
-        if (width <= 0 || height <= 0)
-            return;
-
-        float originX = pointerOriginX();
-        float originY = pointerOriginY();
-        pointerX = Math.max(originX, Math.min(pointerX + dx, originX + width));
-        pointerY = Math.max(originY, Math.min(pointerY + dy, originY + height));
-        float scaleX = pointerScaleX();
-        float scaleY = pointerScaleY();
-        // Keep the absolute position clamped, but preserve the raw relative delta
-        // (scaled into the output coordinate space).  This is important for games:
-        // movement continues to be reported even while the virtual cursor is at an
-        // output edge.
-        mNative.sendMouseMotion((pointerX - originX) * scaleX,
-                (pointerY - originY) * scaleY,
-                dx * scaleX, dy * scaleY);
     }
 
     /*
@@ -2113,18 +1354,7 @@ public class MainActivity extends Activity
         immersiveHudTouch = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                 .getBoolean(ImmersiveMode.KEY_HUD_TOUCH, ImmersiveMode.DEFAULT_HUD_TOUCH);
 
-        // Bounced to Settings from onCreate (socket missing): nothing was set up, so
-        // just exit this window instead of running the connect logic.
-        if (mForceSettings) {
-            finish();
-            return;
-        }
-
-        tabletInputManager = getSystemService(InputManager.class);
-        if (tabletInputManager != null && !tabletDeviceListenerRegistered) {
-            tabletInputManager.registerInputDeviceListener(tabletDeviceListener, lifecycleHandler);
-            tabletDeviceListenerRegistered = true;
-        }
+        tabletBridge.registerDeviceListener(this, lifecycleHandler);
 
         requestMediaAudioFocus();
 
@@ -2195,17 +1425,13 @@ public class MainActivity extends Activity
         // ===== 重新读取触摸板设置 =====
         isTouchpadMode = prefs.getBoolean(KEY_TOUCHPAD_MODE, false);
         applyTouchpadPrefs(prefs);
-        pointerCaptureEnabled = prefs.getBoolean(KEY_POINTER_CAPTURE, false);
         // A manual Back-key release lasts until the next click or lifecycle
         // transition. Returning from Settings starts a fresh capture session.
-        pointerCaptureSuppressed = false;
+        pointerController.clearSuppressed();
         if (mRoot != null)
-            mRoot.post(this::syncPointerCapture);
+            mRoot.post(pointerController::syncPointerCapture);
 
-        // Warm the occupancy cache off the critical path, so the immersive
-        // toggle never has to wait on an su round trip to know what Gold holds.
         if (immersive != null) {
-            immersive.refreshGoldStatus();
             armAutomaticImmersiveEntry();
         }
 
@@ -2225,16 +1451,10 @@ public class MainActivity extends Activity
         mResumed = false;
         automaticImmersive.cancel();
         lifecycleHandler.removeCallbacks(automaticImmersiveEntry);
-        tabletInput.cancelAll(SystemClock.uptimeMillis());
-        if (tabletInputManager != null && tabletDeviceListenerRegistered) {
-            tabletInputManager.unregisterInputDeviceListener(tabletDeviceListener);
-            tabletDeviceListenerRegistered = false;
-        }
+        tabletBridge.cancelAll(SystemClock.uptimeMillis());
+        tabletBridge.unregisterDeviceListener();
         lifecycleHandler.removeCallbacks(delayedFocusStop);
         lifecycleHandler.removeCallbacks(delayedSurfaceStop);
-        // Socket-missing bounce: no pipeline exists, so skip teardown (mNative is
-        // null) and don't let the jump to Settings trigger any of it.
-        if (mForceSettings) return;
         // A session must never outlive the foreground: leaving the input devices
         // grabbed for a window the user has left is how a tablet gets bricked.
         if (immersive != null) immersive.stop();
@@ -2244,8 +1464,7 @@ public class MainActivity extends Activity
         // presses that key again.
         releaseAllForwardedKeys();
         releaseScreenTouches();
-        clearPointerCaptureBackTracking();
-        releasePointerCapture(false);
+        pointerController.releasePointerCapture(false);
     }
 
     @Override
@@ -2257,7 +1476,6 @@ public class MainActivity extends Activity
             }
             return;
         }
-        if (mForceSettings) return;
         Log.i(TAG, "lost top resumed activity; releasing immersive input");
         automaticImmersive.cancel();
         lifecycleHandler.removeCallbacks(automaticImmersiveEntry);
@@ -2266,14 +1484,12 @@ public class MainActivity extends Activity
         OplusRefreshRateLease.release(this);
         releaseAllForwardedKeys();
         releaseScreenTouches();
-        clearPointerCaptureBackTracking();
-        releasePointerCapture(false);
+        pointerController.releasePointerCapture(false);
     }
 
     @Override
     protected void onStop() {
         super.onStop();
-        if (mForceSettings) return;
         // IMEs can pause the activity while remaining visible. Keep the display
         // pipeline alive until the whole window leaves the screen.
         DisplayManager dm = getSystemService(DisplayManager.class);
@@ -2293,11 +1509,8 @@ public class MainActivity extends Activity
         automaticImmersive.cancel();
         lifecycleHandler.removeCallbacks(automaticImmersiveEntry);
         abandonMediaAudioFocus();
-        tabletInput.cancelAll(SystemClock.uptimeMillis());
-        if (tabletInputManager != null && tabletDeviceListenerRegistered) {
-            tabletInputManager.unregisterInputDeviceListener(tabletDeviceListener);
-            tabletDeviceListenerRegistered = false;
-        }
+        tabletBridge.cancelAll(SystemClock.uptimeMillis());
+        tabletBridge.unregisterDeviceListener();
         if (immersive != null) immersive.stop();
         OplusRefreshRateLease.release(this);
         // Before the pipeline stops: a key this window forwarded and never saw
@@ -2305,7 +1518,7 @@ public class MainActivity extends Activity
         // presses that key again.
         releaseAllForwardedKeys();
         releaseScreenTouches();
-        releasePointerCapture(false);
+        pointerController.releasePointerCapture(false);
         if (mRegisteredSocket != null) {
             sWindowsBySocket.remove(mRegisteredSocket, this);
             mRegisteredSocket = null;
@@ -2429,7 +1642,7 @@ public class MainActivity extends Activity
         if (width > 0 && height > 0 && mNative != null)
             mNative.setScreenSize(width, height);
         updateDisplayRotation();
-        ensurePointerPosition();
+        pointerController.ensurePointerPosition();
         surfaceReady = true;
         scheduleReconnect(holder);
         scheduleAutomaticImmersiveEntry();
@@ -2437,7 +1650,7 @@ public class MainActivity extends Activity
         // ===== 更新屏幕尺寸并重置平滑状态 =====
         updateTouchpadBounds(null);
         if (mRoot != null) {
-            mRoot.post(this::syncPointerCapture);
+            mRoot.post(pointerController::syncPointerCapture);
             mRoot.postDelayed(this::syncScreenSizeToSurface, 500L);
         }
     }
@@ -2455,7 +1668,7 @@ public class MainActivity extends Activity
             releaseAllForwardedKeys();
             releaseScreenTouches();
         }
-        releasePointerCapture(false);
+        pointerController.releasePointerCapture(false);
         detachNativeSurface();
     }
 
@@ -2555,7 +1768,7 @@ public class MainActivity extends Activity
         if (next == View.GONE && mHudOverlay.getVisibility() != View.GONE) {
             // A widget hidden under the finger never sees its ACTION_UP, so the
             // gesture has to be cancelled here instead of ending in limbo.
-            cancelOverlayTouches();
+            grabbedTouchRouter.cancelOverlayTouches();
         }
         mHudOverlay.setVisibility(next);
     }
@@ -2732,155 +1945,25 @@ public class MainActivity extends Activity
     public void onGrabbedTouch(MotionEvent ev) {
         if (mNative == null)
             return;
-        routeGrabbedTouch(ev);
-    }
-
-    private int rawTabletDeviceId(int helperDevice) {
-        // Android InputDevice ids are nonnegative. Allocate a new high-bit id
-        // when the helper reuses a slot for a hotplugged physical device.
-        if (helperDevice < 0 || helperDevice >= rawTabletDeviceIds.length)
-            return 0x80000000 | (helperDevice & 0x7fffffff);
-        if (rawTabletDeviceIds[helperDevice] == 0) {
-            if (nextRawTabletDeviceId <= 0)
-                return 0;
-            rawTabletDeviceIds[helperDevice] = 0x80000000 | nextRawTabletDeviceId++;
-        }
-        return rawTabletDeviceIds[helperDevice];
+        grabbedTouchRouter.routeGrabbedTouch(ev);
     }
 
     @Override
     public void onEvdevTabletSample(int helperDevice, EvdevTabletState.Sample sample,
                                    float viewX, float viewY) {
-        if (mNative == null || sample == null)
-            return;
-        float[] nativeCoords = convertToNativeCoords(viewX, viewY);
-        tabletInput.update(new TabletInput.Sample(rawTabletDeviceId(helperDevice),
-                sample.pointerId, sample.toolType, sample.capabilities,
-                nativeCoords[0], nativeCoords[1], sample.pressure,
-                sample.tiltX, sample.tiltY, sample.distance,
-                sample.proximity, sample.tipDown, sample.tipState, false,
-                sample.buttons, sample.timeMsec));
+        tabletBridge.onEvdevTabletSample(helperDevice, sample, viewX, viewY);
     }
 
     @Override
     public void cancelEvdevTabletDevice(int helperDevice, long timeMsec) {
-        if (helperDevice < 0 || helperDevice >= rawTabletDeviceIds.length)
-            return;
-        int deviceId = rawTabletDeviceIds[helperDevice];
-        if (deviceId != 0)
-            tabletInput.cancelDevice(deviceId, timeMsec);
-        rawTabletDeviceIds[helperDevice] = 0;
+        tabletBridge.cancelEvdevTabletDevice(helperDevice, timeMsec);
     }
 
     @Override
     public void cancelEvdevTabletTools(long timeMsec) {
-        for (int deviceId : rawTabletDeviceIds) {
-            if (deviceId != 0)
-                tabletInput.cancelDevice(deviceId, timeMsec);
-        }
+        tabletBridge.cancelEvdevTabletTools(timeMsec);
     }
 
-    private void resetTabletIdentitySession() {
-        tabletInput.resetSession();
-        Arrays.fill(rawTabletDeviceIds, 0);
-        nextRawTabletDeviceId = 1;
-    }
-
-    /**
-     * Hands a grabbed touch frame to whoever owns each of its pointers.
-     *
-     * Immersive mode takes the panel away from Android with EVIOCGRAB, so these
-     * frames never travel through the window: without this the HUD and the
-     * floating keyboard would be dead for the whole session. Ownership is
-     * decided per pointer, where it first touches down — a thumb resting on a
-     * HUD key must not stop the other thumb from dragging the desktop, and the
-     * desktop stream must not be left open when a key is pressed mid-drag.
-     */
-    private void routeGrabbedTouch(MotionEvent ev) {
-        handleTabletMotionEvent(ev);
-        if (!immersiveHudTouch) {
-            // Setting off: the grabbed stream belongs to the desktop alone,
-            // exactly like it did before the HUD could be reached here.
-            grabbedOverlayPointers.clear();
-            if (isTouchpadMode) {
-                updateTouchpadBounds(null);
-                dispatchTouchpadWithoutTablet(ev);
-            } else {
-                handleTouchEvent(ev);
-            }
-            return;
-        }
-        final int action = ev.getActionMasked();
-        final int index = ev.getActionIndex();
-        final int pointerId = ev.getPointerId(index);
-        final boolean isDown = action == MotionEvent.ACTION_DOWN
-                || action == MotionEvent.ACTION_POINTER_DOWN;
-
-        if (isDown) {
-            if (!isTabletTool(ev.getToolType(index))
-                    && isOverlayControlAt(ev.getX(index), ev.getY(index)))
-                grabbedOverlayPointers.add(pointerId);
-            else
-                grabbedOverlayPointers.remove(pointerId);
-        }
-
-        if (anyOverlayPointer(ev)) {
-            MotionEvent overlay = anyDesktopPointer(ev) ? splitGrabbedEvent(ev, true) : ev;
-            boolean handled = false;
-            if (overlay != null) {
-                try {
-                    handled = mRoot != null && mRoot.dispatchTouchEvent(overlay);
-                } finally {
-                    if (overlay != ev) overlay.recycle();
-                }
-            }
-            if (!handled && isDown) {
-                // The control went away between the hit test and the dispatch
-                // (layout rebuilt, keyboard dismissed, ...). Give the pointer
-                // back to the desktop instead of swallowing it.
-                grabbedOverlayPointers.remove(pointerId);
-            }
-        }
-
-        if (anyDesktopPointer(ev)) {
-            MotionEvent desktop = anyOverlayPointer(ev) ? splitGrabbedEvent(ev, false) : ev;
-            if (desktop != null) {
-                try {
-                    if (isTouchpadMode) {
-                        updateTouchpadBounds(null);
-                        dispatchTouchpadWithoutTablet(desktop);
-                    } else {
-                        handleTouchEvent(desktop);
-                    }
-                } finally {
-                    if (desktop != ev) desktop.recycle();
-                }
-            }
-        }
-
-        if (action == MotionEvent.ACTION_CANCEL)
-            grabbedOverlayPointers.clear();   // every pointer of the stream died
-        else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP)
-            grabbedOverlayPointers.remove(pointerId);
-    }
-
-    private boolean anyOverlayPointer(MotionEvent ev) {
-        for (int i = 0; i < ev.getPointerCount(); i++)
-            if (grabbedOverlayPointers.contains(ev.getPointerId(i))) return true;
-        return false;
-    }
-
-    private boolean anyDesktopPointer(MotionEvent ev) {
-        for (int i = 0; i < ev.getPointerCount(); i++)
-            if (!grabbedOverlayPointers.contains(ev.getPointerId(i))) return true;
-        return false;
-    }
-
-    /**
-     * True when a HUD control (or the floating keyboard) would take a touch at
-     * this window-space point. Coordinates already are view pixels, the same
-     * space the overlay lays its widgets out in.
-     */
     private boolean isOverlayControlAt(float x, float y) {
         if (mHudOverlay != null && mHudOverlay.isControlAt(x, y)) return true;
         View kb = virtualKeyboardView;
@@ -2889,93 +1972,11 @@ public class MainActivity extends Activity
                 && x < kb.getX() + kb.getWidth() && y < kb.getY() + kb.getHeight();
     }
 
-    /**
-     * Copies the pointers that belong to one side of the split into a new
-     * event, rewriting the action so each side sees a well-formed stream
-     * (DOWN for its first pointer, POINTER_DOWN / POINTER_UP afterwards, MOVE
-     * for the frames that merely pass by).
-     */
-    private MotionEvent splitGrabbedEvent(MotionEvent src, boolean overlay) {
-        final int count = src.getPointerCount();
-        final int[] keep = new int[count];
-        int n = 0;
-        for (int i = 0; i < count; i++) {
-            if (grabbedOverlayPointers.contains(src.getPointerId(i)) == overlay)
-                keep[n++] = i;
-        }
-        if (n == 0) return null;
-
-        final int masked = src.getActionMasked();
-        final int srcIndex = src.getActionIndex();
-        int newIndex = -1;
-        for (int k = 0; k < n; k++) {
-            if (keep[k] == srcIndex) { newIndex = k; break; }
-        }
-
-        int outAction;
-        switch (masked) {
-            case MotionEvent.ACTION_DOWN:
-            case MotionEvent.ACTION_POINTER_DOWN:
-                outAction = newIndex < 0 ? MotionEvent.ACTION_MOVE
-                        : newIndex == 0 && n == 1 ? MotionEvent.ACTION_DOWN
-                        : MotionEvent.ACTION_POINTER_DOWN
-                                | (newIndex << MotionEvent.ACTION_POINTER_INDEX_SHIFT);
-                break;
-            case MotionEvent.ACTION_UP:
-            case MotionEvent.ACTION_POINTER_UP:
-                outAction = newIndex < 0 ? MotionEvent.ACTION_MOVE
-                        : n == 1 ? MotionEvent.ACTION_UP
-                        : MotionEvent.ACTION_POINTER_UP
-                                | (newIndex << MotionEvent.ACTION_POINTER_INDEX_SHIFT);
-                break;
-            case MotionEvent.ACTION_MOVE:
-                outAction = MotionEvent.ACTION_MOVE;
-                break;
-            case MotionEvent.ACTION_CANCEL:
-                outAction = MotionEvent.ACTION_CANCEL;
-                break;
-            default:
-                return null;
-        }
-
-        MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[n];
-        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[n];
-        for (int k = 0; k < n; k++) {
-            props[k] = new MotionEvent.PointerProperties();
-            src.getPointerProperties(keep[k], props[k]);
-            coords[k] = new MotionEvent.PointerCoords();
-            src.getPointerCoords(keep[k], coords[k]);
-        }
-        return MotionEvent.obtain(src.getDownTime(), src.getEventTime(), outAction, n,
-                props, coords, src.getMetaState(), src.getButtonState(),
-                src.getXPrecision(), src.getYPrecision(), src.getDeviceId(),
-                src.getEdgeFlags(), src.getSource(), src.getFlags());
-    }
-
-    /**
-     * Drops any HUD / keyboard gesture that was in flight when the immersive
-     * session ended. Without this the widget that was held would never see an
-     * ACTION_UP and would keep its modifier latched.
-     */
-    private void cancelOverlayTouches() {
-        grabbedOverlayPointers.clear();
-        if (mRoot == null)
-            return;
-        long now = SystemClock.uptimeMillis();
-        MotionEvent cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL,
-                0f, 0f, 0);
-        try {
-            mRoot.dispatchTouchEvent(cancel);
-        } finally {
-            cancel.recycle();
-        }
-    }
-
     @Override
     public void onTouchscreenGrabChanged(boolean grabbed) {
         if (touchscreenGrabbed == grabbed)
             return;
-        tabletInput.cancelAll(SystemClock.uptimeMillis());
+        tabletBridge.cancelAll(SystemClock.uptimeMillis());
         // The Android contact ids and the helper's slots belong to different
         // streams. End the old stream before accepting any of the new one.
         releaseScreenTouches();
@@ -2985,7 +1986,7 @@ public class MainActivity extends Activity
     private void releaseScreenTouches() {
         // The grab flapped: both streams start over, so no pointer id from the
         // previous one may keep a HUD control latched.
-        cancelOverlayTouches();
+        grabbedTouchRouter.cancelOverlayTouches();
         forwardedTouches.releaseAll();
         if (screenTouchpad != null)
             screenTouchpad.cancel();
@@ -3009,14 +2010,8 @@ public class MainActivity extends Activity
     public void movePointerRelative(float dx, float dy, float speedCountsPerSecond) {
         if (dx == 0f && dy == 0f)
             return;
-        // The speed comes from the device's timestamps, never main-thread timing.
-        // Bypass non-linear acceleration while a Wayland client holds a pointer lock.
-        float scale = captureMouseForced
-                ? evdevMouseSpeed
-                : computePointerScale(evdevMouseSpeed,
-                        speedCountsPerSecond / RELATIVE_ACCEL_REFERENCE_COUNTS_PER_S);
         float density = Math.max(1.0f, getResources().getDisplayMetrics().density);
-        movePointerBy(dx * scale * density, dy * scale * density);
+        pointerController.movePointerRelative(dx, dy, speedCountsPerSecond, density);
     }
 
     @Override
@@ -3039,12 +2034,8 @@ public class MainActivity extends Activity
 
     @Override
     public void onImmersiveChanged(boolean active) {
-        tabletInput.cancelAll(SystemClock.uptimeMillis());
+        tabletBridge.cancelAll(SystemClock.uptimeMillis());
         immersiveActive = active;
-        // This is the one place both sources report a session starting or
-        // ending, so it is where Gold is told to switch profiles and back.
-        if (immersive != null)
-            immersive.onSessionActiveChanged(active);
         if (active) {
             // A manual start consumes a pending automatic attempt too. Its exit
             // must not be undone by an availability retry already on the queue.
@@ -3056,15 +2047,15 @@ public class MainActivity extends Activity
             // Android's capture is dropped for its duration. The user's "capture
             // external pointer" setting is left alone and takes effect again as
             // soon as the session ends.
-            releasePointerCapture(false);
+            pointerController.releasePointerCapture(false);
             syncOplusRefreshRatePolicy();
         } else {
             syncOplusRefreshRatePolicy();
             // A control held through the grabbed stream will never get its
             // ACTION_UP once Android owns the panel again.
-            cancelOverlayTouches();
+            grabbedTouchRouter.cancelOverlayTouches();
             if (mRoot != null)
-                mRoot.post(this::syncPointerCapture);
+                mRoot.post(pointerController::syncPointerCapture);
         }
     }
 
@@ -3131,14 +2122,14 @@ public class MainActivity extends Activity
     public boolean onTouchEvent(MotionEvent event) {
         if (touchscreenGrabbed && event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN))
             return true; // Android may still dispatch the tail queued before EVIOCGRAB.
-        handleTabletMotionEvent(event);
+        tabletBridge.handleTabletMotionEvent(event);
         boolean mouseEvent = isMouseEvent(event);
         if (mouseEvent && event.getActionMasked() == MotionEvent.ACTION_DOWN
-                && pointerCaptureWanted() && mRoot != null
+                && pointerController.pointerCaptureWanted() && mRoot != null
                 && !mRoot.hasPointerCapture()) {
             // A Back-key release leaves the pointer free long enough for the user
             // to move/click normally; the next click starts a new capture session.
-            requestPointerCaptureAfterClick();
+            pointerController.requestPointerCaptureAfterClick();
         }
 
         // ===== 触摸板模式优先处理（仅针对非鼠标触摸事件） =====
@@ -3146,7 +2137,7 @@ public class MainActivity extends Activity
             // Bounds are refreshed here as well as in surfaceChanged: the IME inset
             // resizes the surface without going through it on every path.
             updateTouchpadBounds(null);
-            dispatchTouchpadWithoutTablet(event);
+            tabletBridge.dispatchTouchpadWithoutTablet(event);
             return true;
         }
 
@@ -3163,35 +2154,21 @@ public class MainActivity extends Activity
 
     @Override
     public boolean onGenericMotionEvent(MotionEvent event) {
-        if (containsTabletPointer(event)) {
-            handleTabletMotionEvent(event);
+        if (TabletBridge.containsTabletPointer(event)) {
+            tabletBridge.handleTabletMotionEvent(event);
             return true;
         }
         if (isMouseEvent(event)) {
             int action = event.getActionMasked();
             if (action == MotionEvent.ACTION_BUTTON_PRESS
-                    && pointerCaptureWanted() && mRoot != null
+                    && pointerController.pointerCaptureWanted() && mRoot != null
                     && !mRoot.hasPointerCapture()) {
-                requestPointerCaptureAfterClick();
+                pointerController.requestPointerCaptureAfterClick();
             }
             if (action == MotionEvent.ACTION_HOVER_MOVE) {
-                float nativeX, nativeY;
-                if (autoStretch) {
-                    float scaleX = (customScreenWidth > 0 && viewWidth > 0) ? 
-                            (float)customScreenWidth / viewWidth : 1.0f;
-                    float scaleY = (customScreenHeight > 0 && viewHeight > 0) ? 
-                            (float)customScreenHeight / viewHeight : 1.0f;
-                    nativeX = event.getX() * scaleX;
-                    nativeY = event.getY() * scaleY;
-                } else {
-                    nativeX = (event.getX() - surfaceOffsetX) / surfaceScale;
-                    nativeY = (event.getY() - surfaceOffsetY) / surfaceScale;
-                }
-        
-                pointerX = event.getX();
-                pointerY = event.getY();
-                ensurePointerPosition();
-                mNative.sendMouseMotion(nativeX, nativeY,
+                float[] nativeCoords = convertToNativeCoords(event.getX(), event.getY());
+                pointerController.setPointerPosition(event.getX(), event.getY());
+                mNative.sendMouseMotion(nativeCoords[0], nativeCoords[1],
                                       event.getAxisValue(MotionEvent.AXIS_RELATIVE_X),
                                       event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y));
                 return true;
@@ -3214,133 +2191,14 @@ public class MainActivity extends Activity
         return super.onGenericMotionEvent(event);
     }
 
-    /**
-     * The source-aware part of every key decision, in the one order all three
-     * ingresses must use. Keeping it in one place is what makes the Activity and
-     * the accessibility service behave identically — with interception on, the
-     * service eats keys before the window ever sees them.
-     *
-     * @return true when the event was consumed
-     */
-    private boolean handleSourceAwareKey(KeyEvent event) {
-        // First: the immersive toggle is the way out of a session that has taken
-        // every input device, so nothing else may consume it.
-        if (immersive != null && immersive.handleKey(event))
-            return true;
-        InputDevice controller = event.getDevice();
-        if (controller != null
-                && (controller.supportsSource(InputDevice.SOURCE_GAMEPAD)
-                    || controller.supportsSource(InputDevice.SOURCE_JOYSTICK)))
-            return true; // Desktop reads /dev/input evdev directly; controller buttons/dpad must not become Wayland keys.
-        if (handlePointerCaptureBackKey(event))
-            return true;
-        // Mouse Back is already forwarded as BTN_SIDE from the MotionEvent path.
-        // Swallow Android's duplicate KEYCODE_BACK so it does not release capture.
-        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && isMouseKeyEvent(event))
-            return true;
-        // Discard Android events queued just before the helper's exclusive grab.
-        return immersive != null && immersive.ownsGoldKeyboard()
-                && GoldKeyboard.matches(event.getDevice());
-    }
-
-    private void pushClipboardToRemote() {
-        if (clipboard != null && clipboard.forcePushClipboard()) {
-            android.widget.Toast.makeText(this,
-                    R.string.hud_clip_pushed, android.widget.Toast.LENGTH_SHORT).show();
-        } else {
-            android.widget.Toast.makeText(this,
-                    R.string.hud_clip_empty, android.widget.Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    private void pullClipboardFromRemote() {
-        if (clipboard != null && clipboard.applyRemoteClipboard()) {
-            android.widget.Toast.makeText(this,
-                    R.string.hud_clip_pulled, android.widget.Toast.LENGTH_SHORT).show();
-        } else {
-            android.widget.Toast.makeText(this,
-                    R.string.hud_clip_remote_empty, android.widget.Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    private void toggleHudOverlay() {
-        switchSessionIfNeeded();
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        boolean next = !prefs.getBoolean(KEY_USE_HUD_OVERLAY, true);
-        prefs.edit().putBoolean(KEY_USE_HUD_OVERLAY, next).apply();
-        if (!next && mHudOverlay != null && mHudOverlay.isEditMode()) {
-            mHudOverlay.requestExit();
-        }
-        applyHudVisibility();
-        android.widget.Toast.makeText(this,
-                next ? R.string.hud_toggled_on : R.string.hud_toggled_off,
-                android.widget.Toast.LENGTH_SHORT).show();
-    }
-
-    private void executeLocalShortcut(int action) {
-        switch (action) {
-            case LocalShortcuts.ACTION_TOGGLE_HUD:
-                toggleHudOverlay();
-                break;
-            case LocalShortcuts.ACTION_CLIP_UP:
-                pushClipboardToRemote();
-                break;
-            case LocalShortcuts.ACTION_CLIP_DOWN:
-                pullClipboardFromRemote();
-                break;
-            default:
-                break;
-        }
-    }
-
-    private final java.util.HashSet<Integer> consumedShortcutKeys = new java.util.HashSet<>();
-    private boolean fnKeyHeld = false;
-
-    private boolean handleLocalShortcutKey(KeyEvent event) {
-        int keyCode = event.getKeyCode();
-        if (LocalShortcuts.isFnKey(keyCode, event.getScanCode())) {
-            fnKeyHeld = event.getAction() == KeyEvent.ACTION_DOWN;
-            return false;
-        }
-        if (event.getAction() == KeyEvent.ACTION_UP) {
-            if (consumedShortcutKeys.remove(keyCode))
-                return true;
-            return LocalShortcuts.matchKeyEvent(
-                    getSharedPreferences(PREFS_NAME, MODE_PRIVATE), event, fnKeyHeld)
-                    != LocalShortcuts.ACTION_NONE;
-        }
-        switchSessionIfNeeded();
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        int action = LocalShortcuts.matchKeyEvent(prefs, event, fnKeyHeld);
-        if (action == LocalShortcuts.ACTION_NONE)
-            return false;
-        if (event.getRepeatCount() == 0) {
-            consumedShortcutKeys.add(keyCode);
-            executeLocalShortcut(action);
-        }
-        return true;
-    }
-
     @Override
     public void onLocalShortcut(int action) {
-        runOnUiThread(() -> executeLocalShortcut(action));
+        keyDispatcher.onLocalShortcut(action);
     }
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
-        if (handleSourceAwareKey(event))
-            return true;
-        if (handleLocalShortcutKey(event))
-            return true;
-        if (event.getRepeatCount() > 0)
-            return shouldPassThroughToAndroid(event)
-                    ? super.onKeyDown(keyCode, event) : true;
-
-        if (shouldPassThroughToAndroid(event))
-            return super.onKeyDown(keyCode, event);
-
-        forwardKeyToLinux(event);
-        return true;
+        return keyDispatcher.onKeyDown(keyCode, event);
     }
 
     // Some OEM ROMs (notably Xiaomi/HyperOS) dispatch Back via onBackPressed()
@@ -3349,92 +2207,16 @@ public class MainActivity extends Activity
     // unexpectedly finish via gesture navigation.
     @Override
     public void onBackPressed() {
-        if (mHudOverlay != null && mHudOverlay.isEditMode()) {
-            mHudOverlay.requestExit();
-            return;
-        }
-        if (mRoot != null && mRoot.hasPointerCapture()) {
-            releasePointerCapture(true);
-            // There is no KeyEvent on this OEM path. Use a wildcard so a trailing
-            // Back UP, if one still arrives, is consumed; a fresh DOWN clears it.
-            trackPointerCaptureBack(null);
-            showPointerCaptureReleasedToast();
-            return;
-        }
+        keyDispatcher.onBackPressed();
     }
 
-    /**
-     * evdev codes this window forwarded through the ordinary path and has not
-     * released.
-     *
-     * <p>The immersive sessions keep ledgers of their own, and those cover only
-     * their own keys. Nothing covered this path, so a key forwarded here and
-     * still held when the window went away stayed held on the desktop -- until
-     * the user pressed and released that same key again.
-     */
-    private final java.util.LinkedHashSet<Integer> forwardedKeys =
-            new java.util.LinkedHashSet<>();
-
-    /**
-     * Releases every key this window forwarded and never saw released, in
-     * reverse press order so a modifier is lifted after the key it modified.
-     *
-     * <p>Called everywhere the window stops being the one the user is typing
-     * into, for the same reason the mouse buttons are.
-     */
     private void releaseAllForwardedKeys() {
-        if (forwardedKeys.isEmpty())
-            return;
-        if (mNative != null) {
-            java.util.List<Integer> held = new java.util.ArrayList<>(forwardedKeys);
-            for (int index = held.size() - 1; index >= 0; index--)
-                mNative.sendKey(1, held.get(index));
-        }
-        forwardedKeys.clear();
-        consumedShortcutKeys.clear();
-        fnKeyHeld = false;
-    }
-
-    private boolean shouldPassThroughToAndroid(KeyEvent event) {
-        int evdev = KeyResolver.resolveEvdevCode(event.getKeyCode(), event.getScanCode(), false);
-        if (evdev <= 0)
-            return false;
-        switchSessionIfNeeded();
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        return KeyboardKeyPolicy.MODE_ANDROID.equals(
-                KeyboardKeyPolicy.getPolicy(prefs, evdev));
-    }
-
-    private boolean forwardKeyToLinux(KeyEvent event) {
-        int evdev = KeyResolver.resolveEvdevCode(event.getKeyCode(), event.getScanCode(), false);
-        if (evdev < 0)
-            return false;
-        switchSessionIfNeeded();
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        String policy = KeyboardKeyPolicy.getPolicy(prefs, evdev);
-        if (KeyboardKeyPolicy.MODE_ANDROID.equals(policy))
-            return false;
-        int target = KeyboardKeyPolicy.parseBindTarget(policy);
-        if (target > 0)
-            evdev = target;
-        if (event.getAction() == KeyEvent.ACTION_DOWN)
-            forwardedKeys.add(evdev);
-        else
-            forwardedKeys.remove(evdev);
-        mNative.sendKey(event.getAction() == KeyEvent.ACTION_DOWN ? 0 : 1, evdev);
-        return true;
+        keyDispatcher.releaseAllForwardedKeys();
     }
 
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
-        if (handleSourceAwareKey(event))
-            return true;
-        if (handleLocalShortcutKey(event))
-            return true;
-        if (shouldPassThroughToAndroid(event))
-            return super.onKeyUp(keyCode, event);
-        forwardKeyToLinux(event);
-        return true;
+        return keyDispatcher.onKeyUp(keyCode, event);
     }
 
     private static final int CLASSIFICATION_TWO_FINGER_SWIPE = 3;
@@ -3464,7 +2246,7 @@ public class MainActivity extends Activity
     // ACTION_BUTTON_RELEASE may report a stale buttonState on some touchpad
     // drivers. Use the explicit action button as a correction when available.
     /** Effective button bitmask, correcting PRESS/RELEASE actions against getButtonState. */
-    private static int effectiveButtonState(MotionEvent event) {
+    static int effectiveButtonState(MotionEvent event) {
         int buttonState = event.getButtonState();
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_BUTTON_PRESS)
@@ -3491,8 +2273,7 @@ public class MainActivity extends Activity
         int action = event.getActionMasked();
         int bs = event.getButtonState();
         if (action == MotionEvent.ACTION_BUTTON_PRESS) {
-            int wire = (capturedTouchpad != null)
-                    ? capturedTouchpad.clickpadButton(event) : 0x110; // BTN_LEFT
+            int wire = pointerController.clickpadButton(event);
             lastTouchpadBtnPressed = (wire == 0x111) // BTN_RIGHT
                     ? MotionEvent.BUTTON_SECONDARY : MotionEvent.BUTTON_PRIMARY;
             bs &= ~(MotionEvent.BUTTON_PRIMARY | MotionEvent.BUTTON_SECONDARY);
@@ -3508,274 +2289,6 @@ public class MainActivity extends Activity
             bs |= lastTouchpadBtnPressed;
         }
         updateMouseButtonState(bs);
-    }
-
-    private static boolean isTabletTool(int toolType) {
-        return toolType == MotionEvent.TOOL_TYPE_STYLUS
-                || toolType == MotionEvent.TOOL_TYPE_ERASER;
-    }
-
-    private static boolean containsTabletPointer(MotionEvent event) {
-        for (int i = 0; i < event.getPointerCount(); i++) {
-            if (isTabletTool(event.getToolType(i)))
-                return true;
-        }
-        return false;
-    }
-
-    /** Convert every pen pointer, including historical samples, without mouse emulation. */
-    private void handleTabletMotionEvent(MotionEvent event) {
-        int action = event.getActionMasked();
-        long eventTime = event.getEventTime();
-        if (action == MotionEvent.ACTION_CANCEL) {
-            tabletInput.cancelDevice(event.getDeviceId(), eventTime);
-            return;
-        }
-        if (!containsTabletPointer(event))
-            return;
-
-        int capabilities = tabletCapabilities(event);
-        int buttons = tabletButtons(event);
-        if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_HOVER_MOVE) {
-            for (int history = 0; history < event.getHistorySize(); history++) {
-                long time = event.getHistoricalEventTime(history);
-                for (int pointer = 0; pointer < event.getPointerCount(); pointer++) {
-                    if (isTabletTool(event.getToolType(pointer)))
-                        sendTabletPointerSample(event, pointer, history, capabilities,
-                                buttons, action, time);
-                }
-            }
-        }
-        for (int pointer = 0; pointer < event.getPointerCount(); pointer++) {
-            if (isTabletTool(event.getToolType(pointer)))
-                sendTabletPointerSample(event, pointer, -1, capabilities,
-                        buttons, action, eventTime);
-        }
-    }
-
-    private void dispatchTouchpadWithoutTablet(MotionEvent event) {
-        if (!containsTabletPointer(event) || event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
-            screenTouchpad.onTouch(event);
-            return;
-        }
-        MotionEvent fingers = filterTabletPointers(event, false);
-        if (fingers == null)
-            return;
-        try {
-            screenTouchpad.onTouch(fingers);
-        } finally {
-            fingers.recycle();
-        }
-    }
-
-    /** Makes a well-formed event for one tool class while preserving batched samples. */
-    private MotionEvent filterTabletPointers(MotionEvent source, boolean keepTablet) {
-        int pointerCount = source.getPointerCount();
-        int[] keep = new int[pointerCount];
-        int count = 0;
-        for (int i = 0; i < pointerCount; i++) {
-            if (isTabletTool(source.getToolType(i)) == keepTablet)
-                keep[count++] = i;
-        }
-        if (count == 0)
-            return null;
-
-        int action = source.getActionMasked();
-        int sourceIndex = source.getActionIndex();
-        int newActionIndex = -1;
-        for (int i = 0; i < count; i++) {
-            if (keep[i] == sourceIndex) {
-                newActionIndex = i;
-                break;
-            }
-        }
-
-        int filteredAction;
-        switch (action) {
-            case MotionEvent.ACTION_DOWN:
-            case MotionEvent.ACTION_POINTER_DOWN:
-                filteredAction = newActionIndex < 0 ? MotionEvent.ACTION_MOVE
-                        : newActionIndex == 0 && count == 1 ? MotionEvent.ACTION_DOWN
-                        : MotionEvent.ACTION_POINTER_DOWN
-                                | (newActionIndex << MotionEvent.ACTION_POINTER_INDEX_SHIFT);
-                break;
-            case MotionEvent.ACTION_UP:
-            case MotionEvent.ACTION_POINTER_UP:
-                filteredAction = newActionIndex < 0 ? MotionEvent.ACTION_MOVE
-                        : count == 1 ? MotionEvent.ACTION_UP
-                        : MotionEvent.ACTION_POINTER_UP
-                                | (newActionIndex << MotionEvent.ACTION_POINTER_INDEX_SHIFT);
-                break;
-            case MotionEvent.ACTION_MOVE:
-                filteredAction = MotionEvent.ACTION_MOVE;
-                break;
-            case MotionEvent.ACTION_CANCEL:
-                filteredAction = MotionEvent.ACTION_CANCEL;
-                break;
-            case MotionEvent.ACTION_HOVER_ENTER:
-            case MotionEvent.ACTION_HOVER_MOVE:
-            case MotionEvent.ACTION_HOVER_EXIT:
-            case MotionEvent.ACTION_SCROLL:
-                filteredAction = action;
-                break;
-            case MotionEvent.ACTION_BUTTON_PRESS:
-            case MotionEvent.ACTION_BUTTON_RELEASE:
-                // Stylus buttons were already routed through the tablet frame.
-                // Represent their accompanying finger sample as motion so this
-                // filtered event cannot turn the same side button into a mouse
-                // click in a child view or the Activity fallback.
-                int actionButton = source.getActionButton();
-                boolean tabletButton = actionButton == MotionEvent.BUTTON_STYLUS_PRIMARY
-                        || actionButton == MotionEvent.BUTTON_STYLUS_SECONDARY;
-                filteredAction = tabletButton ? MotionEvent.ACTION_MOVE : action;
-                break;
-            default:
-                return null;
-        }
-
-        MotionEvent.PointerProperties[] properties =
-                new MotionEvent.PointerProperties[count];
-        MotionEvent.PointerCoords[] coordinates = new MotionEvent.PointerCoords[count];
-        for (int i = 0; i < count; i++) {
-            properties[i] = new MotionEvent.PointerProperties();
-            source.getPointerProperties(keep[i], properties[i]);
-            coordinates[i] = new MotionEvent.PointerCoords();
-        }
-
-        int historyCount = source.getHistorySize();
-        boolean hasHistory = historyCount > 0;
-        long firstTime = hasHistory ? source.getHistoricalEventTime(0) : source.getEventTime();
-        for (int i = 0; i < count; i++) {
-            if (hasHistory)
-                source.getHistoricalPointerCoords(keep[i], 0, coordinates[i]);
-            else
-                source.getPointerCoords(keep[i], coordinates[i]);
-        }
-        MotionEvent result = MotionEvent.obtain(source.getDownTime(), firstTime,
-                hasHistory ? MotionEvent.ACTION_MOVE : filteredAction, count,
-                properties, coordinates, source.getMetaState(),
-                keepTablet ? source.getButtonState() : source.getButtonState()
-                        & ~(MotionEvent.BUTTON_STYLUS_PRIMARY
-                                | MotionEvent.BUTTON_STYLUS_SECONDARY),
-                source.getXPrecision(), source.getYPrecision(), source.getDeviceId(),
-                source.getEdgeFlags(), source.getSource(), source.getFlags());
-        if (hasHistory) {
-            for (int history = 1; history < historyCount; history++) {
-                for (int i = 0; i < count; i++)
-                    source.getHistoricalPointerCoords(keep[i], history, coordinates[i]);
-                result.addBatch(source.getHistoricalEventTime(history), coordinates,
-                        source.getMetaState());
-            }
-            for (int i = 0; i < count; i++)
-                source.getPointerCoords(keep[i], coordinates[i]);
-            result.addBatch(source.getEventTime(), coordinates, source.getMetaState());
-            result.setAction(filteredAction);
-        }
-        return result;
-    }
-
-    private void sendTabletPointerSample(MotionEvent event, int pointer, int history,
-                                         int capabilities, int buttons, int action,
-                                         long timeMsec) {
-        int tool = event.getToolType(pointer) == MotionEvent.TOOL_TYPE_ERASER
-                ? TabletInput.TOOL_ERASER : TabletInput.TOOL_PEN;
-        boolean current = history < 0;
-        int actionIndex = event.getActionIndex();
-        float pressure = normalizedTabletAxis(event, MotionEvent.AXIS_PRESSURE,
-                pointer, history);
-        boolean hoveringAction = action == MotionEvent.ACTION_HOVER_ENTER
-                || action == MotionEvent.ACTION_HOVER_MOVE
-                || action == MotionEvent.ACTION_HOVER_EXIT;
-        boolean tipDown = !hoveringAction && pressure > 0f;
-        if (current && pointer == actionIndex) {
-            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN)
-                tipDown = true;
-            else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP)
-                tipDown = false;
-        }
-        boolean proximity = !(current && pointer == actionIndex
-                && action == MotionEvent.ACTION_HOVER_EXIT);
-        int sampleButtons = proximity ? buttons : 0;
-
-        float x = current ? event.getX(pointer) : event.getHistoricalX(pointer, history);
-        float y = current ? event.getY(pointer) : event.getHistoricalY(pointer, history);
-        float[] nativeCoords = convertToNativeCoords(x, y);
-
-        float tiltX = 0f;
-        float tiltY = 0f;
-        if ((capabilities & TabletInput.CAP_TILT) != 0) {
-            float tilt = tabletAxis(event, MotionEvent.AXIS_TILT, pointer, history);
-            float orientation = tabletAxis(event, MotionEvent.AXIS_ORIENTATION, pointer, history);
-            float[] projected = TabletInput.projectTilt(tilt, orientation);
-            tiltX = projected[0];
-            tiltY = projected[1];
-        }
-        float distance = (capabilities & TabletInput.CAP_DISTANCE) != 0
-                ? normalizedTabletAxis(event, MotionEvent.AXIS_DISTANCE, pointer, history) : 0f;
-
-        int tipState = TabletInput.TIP_STATE_UNKNOWN;
-        if (hoveringAction)
-            tipState = TabletInput.TIP_STATE_UP;
-        else if (current && pointer == actionIndex
-                && (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN))
-            tipState = TabletInput.TIP_STATE_DOWN;
-        else if (current && pointer == actionIndex
-                && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP))
-            tipState = TabletInput.TIP_STATE_UP;
-
-        tabletInput.update(new TabletInput.Sample(event.getDeviceId(), event.getPointerId(pointer),
-                tool, capabilities, nativeCoords[0], nativeCoords[1], pressure,
-                tiltX, tiltY, distance, proximity, tipDown, tipState,
-                false, sampleButtons, timeMsec));
-    }
-
-    private static int tabletButtons(MotionEvent event) {
-        int state = event.getButtonState();
-        int action = event.getActionMasked();
-        if (action == MotionEvent.ACTION_BUTTON_PRESS)
-            state |= event.getActionButton();
-        else if (action == MotionEvent.ACTION_BUTTON_RELEASE)
-            state &= ~event.getActionButton();
-        int buttons = 0;
-        if ((state & MotionEvent.BUTTON_STYLUS_PRIMARY) != 0)
-            buttons |= TabletInput.BUTTON_PRIMARY;
-        if ((state & MotionEvent.BUTTON_STYLUS_SECONDARY) != 0)
-            buttons |= TabletInput.BUTTON_SECONDARY;
-        return buttons;
-    }
-
-    private static int tabletCapabilities(MotionEvent event) {
-        int capabilities = 0;
-        if (tabletMotionRange(event, MotionEvent.AXIS_PRESSURE) != null)
-            capabilities |= TabletInput.CAP_PRESSURE;
-        if (tabletMotionRange(event, MotionEvent.AXIS_TILT) != null
-                && tabletMotionRange(event, MotionEvent.AXIS_ORIENTATION) != null)
-            capabilities |= TabletInput.CAP_TILT;
-        if (tabletMotionRange(event, MotionEvent.AXIS_DISTANCE) != null)
-            capabilities |= TabletInput.CAP_DISTANCE;
-        return capabilities;
-    }
-
-    private static InputDevice.MotionRange tabletMotionRange(MotionEvent event, int axis) {
-        InputDevice device = event.getDevice();
-        if (device == null)
-            return null;
-        InputDevice.MotionRange range = device.getMotionRange(axis, event.getSource());
-        return range != null ? range : device.getMotionRange(axis);
-    }
-
-    private static float tabletAxis(MotionEvent event, int axis, int pointer, int history) {
-        return history < 0 ? event.getAxisValue(axis, pointer)
-                : event.getHistoricalAxisValue(axis, pointer, history);
-    }
-
-    private static float normalizedTabletAxis(MotionEvent event, int axis, int pointer,
-                                              int history) {
-        float value = tabletAxis(event, axis, pointer, history);
-        InputDevice.MotionRange range = tabletMotionRange(event, axis);
-        if (range != null && range.getMax() > range.getMin())
-            value = (value - range.getMin()) / (range.getMax() - range.getMin());
-        return Float.isFinite(value) ? Math.max(0f, Math.min(1f, value)) : 0f;
     }
 
     private void releaseAllMouseButtons() {
@@ -3827,35 +2340,16 @@ public class MainActivity extends Activity
     private boolean handleMouseEvent(MotionEvent event) {
         float dx = 0f;
         float dy = 0f;
-        
-        float nativeX, nativeY;
-        if (autoStretch) {
-            float scaleX = (customScreenWidth > 0 && viewWidth > 0) ? 
-                       (float)customScreenWidth / viewWidth : 1.0f;
-            float scaleY = (customScreenHeight > 0 && viewHeight > 0) ? 
-                       (float)customScreenHeight / viewHeight : 1.0f;
-            nativeX = event.getX() * scaleX;
-            nativeY = event.getY() * scaleY;
-            if (event.getHistorySize() > 0) {
-                int last = event.getHistorySize() - 1;
-                dx = (event.getX() - event.getHistoricalX(0, last))*scaleX;
-                dy = (event.getY() - event.getHistoricalY(0, last))*scaleY;
-            }
-        } else {
-            nativeX = (event.getX() - surfaceOffsetX) / surfaceScale;
-            nativeY = (event.getY() - surfaceOffsetY) / surfaceScale;
-            if (event.getHistorySize() > 0) {
-                int last = event.getHistorySize() - 1;
-                dx = (event.getX() - event.getHistoricalX(0, last)) / surfaceScale;
-                dy = (event.getY() - event.getHistoricalY(0, last)) / surfaceScale;
-            }
+        float[] nativeCoords = convertToNativeCoords(event.getX(), event.getY());
+        if (event.getHistorySize() > 0) {
+            int last = event.getHistorySize() - 1;
+            dx = (event.getX() - event.getHistoricalX(0, last)) * nativeScaleX();
+            dy = (event.getY() - event.getHistoricalY(0, last)) * nativeScaleY();
         }
         if (Float.isFinite(event.getX()) && Float.isFinite(event.getY())) {
-            pointerX = event.getX();
-            pointerY = event.getY();
-            ensurePointerPosition();
+            pointerController.setPointerPosition(event.getX(), event.getY());
         }
-        mNative.sendMouseMotion(nativeX, nativeY, dx, dy);
+        mNative.sendMouseMotion(nativeCoords[0], nativeCoords[1], dx, dy);
 
         updateMouseButtonStateFromEvent(event);
         return true;
@@ -3905,11 +2399,11 @@ public class MainActivity extends Activity
         switch (action) {
             case MotionEvent.ACTION_DOWN:
                 forwardedTouches.releaseAll();
-                if (isTabletTool(event.getToolType(pointerIdx)))
+                if (TabletBridge.isTabletTool(event.getToolType(pointerIdx)))
                     return true;
                 // fall through
             case MotionEvent.ACTION_POINTER_DOWN:
-                if (isTabletTool(event.getToolType(pointerIdx)))
+                if (TabletBridge.isTabletTool(event.getToolType(pointerIdx)))
                     return true;
                 float[] downCoords = convertToNativeCoords(event.getX(pointerIdx), event.getY(pointerIdx));
                 forwardedTouches.send(0, pointerId, downCoords[0], downCoords[1]);
@@ -3918,7 +2412,7 @@ public class MainActivity extends Activity
             
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_POINTER_UP:
-                if (isTabletTool(event.getToolType(pointerIdx)))
+                if (TabletBridge.isTabletTool(event.getToolType(pointerIdx)))
                     return true;
                 float[] upCoords = convertToNativeCoords(event.getX(pointerIdx), event.getY(pointerIdx));
                 forwardedTouches.send(1, pointerId, upCoords[0], upCoords[1]);
@@ -3929,7 +2423,7 @@ public class MainActivity extends Activity
             
             case MotionEvent.ACTION_MOVE:
                 for (int i = 0; i < event.getPointerCount(); i++) {
-                    if (isTabletTool(event.getToolType(i)))
+                    if (TabletBridge.isTabletTool(event.getToolType(i)))
                         continue;
                     float[] moveCoords = convertToNativeCoords(event.getX(i), event.getY(i));
                     forwardedTouches.send(2, event.getPointerId(i), moveCoords[0], moveCoords[1]);
@@ -3944,20 +2438,31 @@ public class MainActivity extends Activity
         return false;
     }
     
+    private float nativeScaleX() {
+        if (!autoStretch)
+            return 1.0f / surfaceScale;
+        return (customScreenWidth > 0 && viewWidth > 0)
+                ? (float) customScreenWidth / viewWidth : 1.0f;
+    }
+
+    private float nativeScaleY() {
+        if (!autoStretch)
+            return 1.0f / surfaceScale;
+        return (customScreenHeight > 0 && viewHeight > 0)
+                ? (float) customScreenHeight / viewHeight : 1.0f;
+    }
+
     private float[] convertToNativeCoords(float x, float y) {
         if (!autoStretch && customScreenWidth > 0 && surfaceScale == 1f
                 && mRoot != null && mRoot.getWidth() > 0 && mRoot.getWidth() != customScreenWidth) {
             relayout();
         }
+        float scaleX = nativeScaleX();
+        float scaleY = nativeScaleY();
         if (autoStretch) {
-            float scaleX = (customScreenWidth > 0 && viewWidth > 0) ? 
-                           (float)customScreenWidth / viewWidth : 1.0f;
-            float scaleY = (customScreenHeight > 0 && viewHeight > 0) ? 
-                           (float)customScreenHeight / viewHeight : 1.0f;
             return new float[]{x * scaleX, y * scaleY};
-        } else {
-            return new float[]{(x - surfaceOffsetX) / surfaceScale, (y - surfaceOffsetY) / surfaceScale};
         }
+        return new float[]{(x - surfaceOffsetX) * scaleX, (y - surfaceOffsetY) * scaleY};
     }
     
 }

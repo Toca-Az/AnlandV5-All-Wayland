@@ -1280,7 +1280,7 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
     // Material-style flat button. All top-bar buttons share the rounded
     // 8dp Material surface, the same corner radius the rest of the
     // editor UI uses. Background is a subtle translucent white so the
-    // chrome blends with the dark scrim above Niri.
+    // chrome blends with the dark scrim above the desktop.
     private View createToolButton(String label, String iconId) {
         Context ctx = getContext();
         if (iconId == null || iconId.isEmpty()) {
@@ -2295,12 +2295,10 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
         } else if (HudAction.TYPE_MODIFIER.equals(action.type)) {
             toggleModifier(action.code);
         } else if (HudAction.TYPE_COMBO.equals(action.type)) {
-            for (int k : action.comboKeys) mHost.sendKey(0, k);
-            postDelayed(() -> {
-                for (int i = action.comboKeys.size() - 1; i >= 0; i--) {
-                    mHost.sendKey(1, action.comboKeys.get(i));
-                }
-            }, 50);
+            HudAction.sendComboKeys(this, action.comboKeys,
+                    (down, code) -> {
+                        if (mHost != null) mHost.sendKey(down ? 0 : 1, code);
+                    });
         } else if (HudAction.TYPE_TEXT.equals(action.type)) {
             sendWithModifiers(() -> {
                 if (mHost != null) {
@@ -2308,29 +2306,25 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
                 }
             });
         } else if (HudAction.TYPE_SYSTEM.equals(action.type)) {
-            if ("switch_layout_1".equals(action.systemCommand)) post(() -> switchLayoutSlot(0));
-            else if ("switch_layout_2".equals(action.systemCommand)) post(() -> switchLayoutSlot(1));
-            else if ("switch_layout_3".equals(action.systemCommand)) post(() -> switchLayoutSlot(2));
-            else if ("toggle_ime".equals(action.systemCommand)) mHost.toggleSystemKeyboard();
-            else if ("toggle_vk".equals(action.systemCommand)) mHost.toggleVirtualKeyboard();
-            else if ("toggle_hud_hidden".equals(action.systemCommand)) toggleHudHidden();
-            else if ("open_settings".equals(action.systemCommand)) mHost.openSettings();
-            else if ("clipboard_push".equals(action.systemCommand)) mHost.pushClipboardToRemote();
-            else if ("clipboard_pull".equals(action.systemCommand)) mHost.pullClipboardFromRemote();
-            else if ("mouse_left".equals(action.systemCommand)) {
-                mHost.sendMouseButton(0x110, true);
-                postDelayed(() -> mHost.sendMouseButton(0x110, false), 50);
-            } else if ("mouse_right".equals(action.systemCommand)) {
-                mHost.sendMouseButton(0x111, true);
-                postDelayed(() -> mHost.sendMouseButton(0x111, false), 50);
-            } else if ("mouse_middle".equals(action.systemCommand)) {
-                mHost.sendMouseButton(0x112, true);
-                postDelayed(() -> mHost.sendMouseButton(0x112, false), 50);
+            switch (action.systemCommand) {
+                case "switch_layout_1": post(() -> switchLayoutSlot(0)); break;
+                case "switch_layout_2": post(() -> switchLayoutSlot(1)); break;
+                case "switch_layout_3": post(() -> switchLayoutSlot(2)); break;
+                case "toggle_ime": mHost.toggleSystemKeyboard(); break;
+                case "toggle_vk": mHost.toggleVirtualKeyboard(); break;
+                case "toggle_hud_hidden": toggleHudHidden(); break;
+                case "open_settings": mHost.openSettings(); break;
+                case "clipboard_push": mHost.pushClipboardToRemote(); break;
+                case "clipboard_pull": mHost.pullClipboardFromRemote(); break;
+                case "mouse_left": HudAction.sendMouseClick(this, 0x110, mHost::sendMouseButton); break;
+                case "mouse_right": HudAction.sendMouseClick(this, 0x111, mHost::sendMouseButton); break;
+                case "mouse_middle": HudAction.sendMouseClick(this, 0x112, mHost::sendMouseButton); break;
+                default: break;
             }
         }
     }
 
     private int dp(int val) {
-        return Math.round(val * getResources().getDisplayMetrics().density);
+        return com.anland.consumer.theme.M3.dp(this, val);
     }
 }

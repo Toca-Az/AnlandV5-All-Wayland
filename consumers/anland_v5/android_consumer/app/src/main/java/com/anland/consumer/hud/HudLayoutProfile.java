@@ -8,7 +8,7 @@ import org.json.JSONObject;
  */
 public final class HudLayoutProfile {
     public int version = 3;
-    public String profileName = "Niri WM Profile";
+    public String profileName = "Desktop WM Profile";
     public boolean firstTimeNoticeShown = false;
 
     public HudLayout portraitLayout = new HudLayout();
@@ -215,7 +215,7 @@ public final class HudLayoutProfile {
     }
 
     /**
-     * Ergonomic Productivity & Niri Desktop Preset (10% Margin):
+     * Ergonomic Productivity & Desktop Preset (10% Margin):
      * - Left side: TrackPoint Mouse Nub, ESC, TAB, CTRL, ALT.
      * - Right side: Super Gesture Bar, Q (Super+Q), OV (Super+O), CP (Copy-Paste), ENTER, BKSP, KB, Settings.
      */
@@ -450,7 +450,7 @@ public final class HudLayoutProfile {
             JSONObject obj = new JSONObject(jsonStr);
             HudLayoutProfile p = new HudLayoutProfile();
             p.version = obj.optInt("version", 2);
-            p.profileName = obj.optString("profile_name", "Niri WM Profile");
+            p.profileName = obj.optString("profile_name", "Desktop WM Profile");
             p.firstTimeNoticeShown = obj.optBoolean("first_time_notice_shown", false);
             if (obj.has("portrait_layout")) {
                 p.portraitLayout = HudLayout.fromJSON(obj.optJSONObject("portrait_layout"));

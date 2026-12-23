@@ -304,6 +304,6 @@ public final class KeyboardWingsDialog {
     }
 
     private static int dp(Activity activity, int value) {
-        return Math.round(value * activity.getResources().getDisplayMetrics().density);
+        return com.anland.consumer.theme.M3.dp(activity, value);
     }
 }

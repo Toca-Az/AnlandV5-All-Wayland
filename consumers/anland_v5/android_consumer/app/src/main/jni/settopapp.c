@@ -24,7 +24,7 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 
-/* Tree capacity: a desktop session (kwin + plasmashell + helpers) is a few
+/* Tree capacity: a desktop session (compositor + shell + helpers) is a few
  * dozen processes; allow generous headroom for Wayland clients. */
 #define MAX_PIDS 512
 
@@ -151,7 +151,7 @@ static pid_t get_ppid(const char *proc_root, pid_t pid)
  * Android framework roots / the su chain. The walk stops ON one of these and
  * uses IT as the tree root, so every process it spawned -- the compositor AND
  * the apps it activated (KDE launches konsole etc. as direct children of
- * `systemd --user`, not of kwin) -- is included in the move. Writing the
+ * `systemd --user`, not of the compositor) -- is included in the move. Writing the
  * init's own pid into a cgroup file is harmless: it stays put (its cgroup is
  * pinned/immutable or it just moves with the tree, which is exactly what we
  * want for the session manager).

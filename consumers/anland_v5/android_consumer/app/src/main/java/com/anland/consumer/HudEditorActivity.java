@@ -363,7 +363,7 @@ public final class HudEditorActivity extends Activity {
     }
 
     private int dp(int value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
+        return com.anland.consumer.theme.M3.dp(this, value);
     }
 
     private void configureFullscreenWindow() {

@@ -440,9 +440,6 @@ public class SettingsActivity extends Activity {
         addSectionHeader(root, R.string.section_immersive_inputs_source, dp(8));
 
         ImmersiveInputSource source = ImmersiveInputSource.read(prefs);
-        if (source.listensToGoldKeyboard()) {
-            source = ImmersiveInputSource.KEYBOARD_AND_POINTER;
-        }
 
         final ImmersiveInputSource[] sources = {
             ImmersiveInputSource.KEYBOARD_AND_POINTER,
@@ -495,99 +492,39 @@ public class SettingsActivity extends Activity {
         });
 
         if (source.isLightweightDirect()) {
-            Switch autoEnter = new Switch(this);
-            autoEnter.setText(R.string.immersive_auto_enter);
-            autoEnter.setTextSize(14);
-            autoEnter.setChecked(prefs.getBoolean(ImmersiveInputController.KEY_AUTO_ENTER, true));
-            autoEnter.setOnCheckedChangeListener((v, checked) ->
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                    .putBoolean(ImmersiveInputController.KEY_AUTO_ENTER, checked).apply());
-            root.addView(autoEnter);
-
-            TextView autoHint = new TextView(this);
-            autoHint.setText(R.string.immersive_keyboard_pointer_auto_hint);
-            autoHint.setTextSize(12);
-            autoHint.setTextColor(Color.GRAY);
-            autoHint.setPadding(0, dp(4), 0, dp(12));
-            root.addView(autoHint);
+            addPrefSwitch(root, R.string.immersive_auto_enter,
+                    R.string.immersive_keyboard_pointer_auto_hint,
+                    ImmersiveInputController.KEY_AUTO_ENTER, true, 0, 12);
 
             new KeyBinding(root, KEY_IMMERSIVE_KEYCODE, KEY_IMMERSIVE_SCANCODE,
                     R.string.bind_immersive_key_button);
         } else {
-            Switch immersiveSwitch = new Switch(this);
-            immersiveSwitch.setText(R.string.immersive_switch);
-            immersiveSwitch.setTextSize(14);
-            immersiveSwitch.setPadding(0, 0, 0, 0);
-            immersiveSwitch.setChecked(prefs.getBoolean(KEY_IMMERSIVE_ENABLED, false));
-            immersiveSwitch.setOnCheckedChangeListener((v, checked) ->
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                    .putBoolean(KEY_IMMERSIVE_ENABLED, checked).apply());
-            root.addView(immersiveSwitch);
-
-            TextView immersiveHint = new TextView(this);
-            immersiveHint.setText(R.string.immersive_hint);
-            immersiveHint.setTextSize(12);
-            immersiveHint.setTextColor(Color.GRAY);
-            immersiveHint.setPadding(0, dp(4), 0, dp(12));
-            root.addView(immersiveHint);
+            addPrefSwitch(root, R.string.immersive_switch, R.string.immersive_hint,
+                    KEY_IMMERSIVE_ENABLED, false, 0, 12);
 
             new KeyBinding(root, KEY_IMMERSIVE_KEYCODE, KEY_IMMERSIVE_SCANCODE,
                     R.string.bind_immersive_key_button);
 
-            Switch hudTouchSwitch = new Switch(this);
-            hudTouchSwitch.setText(R.string.immersive_hud_touch_switch);
-            hudTouchSwitch.setTextSize(14);
-            hudTouchSwitch.setPadding(0, dp(12), 0, 0);
-            hudTouchSwitch.setChecked(prefs.getBoolean(ImmersiveMode.KEY_HUD_TOUCH,
-                    ImmersiveMode.DEFAULT_HUD_TOUCH));
-            hudTouchSwitch.setOnCheckedChangeListener((v, checked) ->
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                    .putBoolean(ImmersiveMode.KEY_HUD_TOUCH, checked).apply());
-            root.addView(hudTouchSwitch);
-
-            TextView hudTouchHint = new TextView(this);
-            hudTouchHint.setText(R.string.immersive_hud_touch_hint);
-            hudTouchHint.setTextSize(12);
-            hudTouchHint.setTextColor(Color.GRAY);
-            hudTouchHint.setPadding(0, dp(4), 0, dp(8));
-            root.addView(hudTouchHint);
+            addPrefSwitch(root, R.string.immersive_hud_touch_switch,
+                    R.string.immersive_hud_touch_hint,
+                    ImmersiveMode.KEY_HUD_TOUCH, ImmersiveMode.DEFAULT_HUD_TOUCH, 12, 8);
         }
 
         addSectionHeader(root, R.string.section_immersive_compat, dp(20));
 
-        Switch refreshRateSwitch = new Switch(this);
-        refreshRateSwitch.setText(R.string.immersive_oplus_refresh_rate_switch);
-        refreshRateSwitch.setTextSize(14);
-        refreshRateSwitch.setChecked(prefs.getBoolean(KEY_OPLUS_REFRESH_RATE_LOCK,
-                OplusRefreshRateLease.DEFAULT_ENABLED));
-        refreshRateSwitch.setOnCheckedChangeListener((v, checked) ->
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                .putBoolean(KEY_OPLUS_REFRESH_RATE_LOCK, checked).apply());
-        root.addView(refreshRateSwitch);
-
-        TextView refreshRateHint = new TextView(this);
-        refreshRateHint.setText(R.string.immersive_oplus_refresh_rate_hint);
-        refreshRateHint.setTextSize(12);
-        refreshRateHint.setTextColor(Color.GRAY);
-        refreshRateHint.setPadding(0, dp(4), 0, dp(12));
-        root.addView(refreshRateHint);
+        addPrefSwitch(root, R.string.immersive_oplus_refresh_rate_switch,
+                R.string.immersive_oplus_refresh_rate_hint,
+                KEY_OPLUS_REFRESH_RATE_LOCK, OplusRefreshRateLease.DEFAULT_ENABLED, 0, 12);
 
         setContent(root);
     }
 
     /** The line under the source picker, describing the source it names. */
     private int sourceHintFor(ImmersiveInputSource source) {
-        switch (source) {
-            case EXISTING_UINPUT_BUS:
-                return R.string.immersive_inputs_bus_hint;
-            case DIRECT_PLUS_GOLD_KEYBOARD:
-                return R.string.immersive_inputs_combined_hint;
-            case KEYBOARD_AND_POINTER:
-                return R.string.immersive_inputs_keyboard_pointer_hint;
-            case DIRECT_EVENT_NODES:
-            default:
-                return R.string.immersive_inputs_direct_blurb;
+        if (source == ImmersiveInputSource.KEYBOARD_AND_POINTER) {
+            return R.string.immersive_inputs_keyboard_pointer_hint;
         }
+        return R.string.immersive_inputs_direct_blurb;
     }
 
     @Override
@@ -1132,13 +1069,17 @@ public class SettingsActivity extends Activity {
         root.addView(layout);
 
         if (hintRes != null) {
-            TextView hint = new TextView(this);
-            hint.setText(hintRes);
-            hint.setTextSize(12);
-            hint.setTextColor(Color.GRAY);
-            hint.setPadding(0, dp(2), 0, dp(12));
-            root.addView(hint);
+            addHint(root, hintRes, 2, 12);
         }
+    }
+
+    private void addHint(LinearLayout root, int textRes, int topDp, int bottomDp) {
+        TextView hint = new TextView(this);
+        hint.setText(textRes);
+        hint.setTextSize(12);
+        hint.setTextColor(Color.GRAY);
+        hint.setPadding(0, dp(topDp), 0, dp(bottomDp));
+        root.addView(hint);
     }
 
     private void addPrefSwitch(LinearLayout root, int labelRes, Integer hintRes,
@@ -1155,12 +1096,7 @@ public class SettingsActivity extends Activity {
         root.addView(sw);
 
         if (hintRes != null) {
-            TextView hint = new TextView(this);
-            hint.setText(hintRes);
-            hint.setTextSize(12);
-            hint.setTextColor(Color.GRAY);
-            hint.setPadding(0, dp(4), 0, dp(bottomDp));
-            root.addView(hint);
+            addHint(root, hintRes, 4, bottomDp);
         }
     }
 
@@ -1187,12 +1123,7 @@ public class SettingsActivity extends Activity {
         root.addView(makeLatencySpinner(getString(R.string.latency_mic_label),
                                         KEY_MIC_LATENCY_MS, prefs));
 
-        TextView latHint = new TextView(this);
-        latHint.setText(R.string.latency_hint);
-        latHint.setTextSize(12);
-        latHint.setTextColor(Color.GRAY);
-        latHint.setPadding(0, dp(4), 0, 0);
-        root.addView(latHint);
+        addHint(root, R.string.latency_hint, 4, 0);
     }
 
     private void addSessionPerformanceSection(LinearLayout root) {

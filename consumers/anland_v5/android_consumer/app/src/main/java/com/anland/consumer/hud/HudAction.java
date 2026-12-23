@@ -105,6 +105,34 @@ public final class HudAction {
         return a;
     }
 
+    public interface KeySink {
+        void sendKey(boolean down, int evdevCode);
+    }
+
+    public interface MouseSink {
+        void sendButton(int buttonCode, boolean pressed);
+    }
+
+    public static void sendComboKeys(android.view.View scheduler, List<Integer> comboKeys,
+                                     KeySink sink) {
+        if (scheduler == null || sink == null || comboKeys == null || comboKeys.isEmpty()) return;
+        for (int k : comboKeys) {
+            sink.sendKey(true, k);
+        }
+        scheduler.postDelayed(() -> {
+            for (int i = comboKeys.size() - 1; i >= 0; i--) {
+                sink.sendKey(false, comboKeys.get(i));
+            }
+        }, 50);
+    }
+
+    public static void sendMouseClick(android.view.View scheduler, int buttonCode,
+                                      MouseSink sink) {
+        if (scheduler == null || sink == null) return;
+        sink.sendButton(buttonCode, true);
+        scheduler.postDelayed(() -> sink.sendButton(buttonCode, false), 50);
+    }
+
     public HudAction copy() {
         HudAction c = new HudAction();
         c.type = this.type;

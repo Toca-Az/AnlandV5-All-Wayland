@@ -6,22 +6,18 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 
 /**
- * All sources use the root helper's exclusive evdev stream. Gold sources take
- * Gold's remapped output; Gold keeps its physical devices and mapping profiles.
+ * Input sources for the root helper's exclusive evdev stream.
  */
 enum ImmersiveInputSource {
     DIRECT_EVENT_NODES("direct_event_nodes"),
-    EXISTING_UINPUT_BUS("existing_uinput_bus"),
-    /** Physical pointers/touch/controllers plus Gold's remapped keyboard output. */
-    DIRECT_PLUS_GOLD_KEYBOARD("direct_plus_gold_keyboard"),
     /** Lightweight mode: exclusively grab keyboards, mice & touchpads while keeping touchscreen. */
     KEYBOARD_AND_POINTER("keyboard_and_pointer");
 
     /**
-     * Whether this source includes physical nodes in addition to Gold output.
+     * Whether this source grabs all physical devices including touch/controllers.
      */
     boolean takesDevices() {
-        return this == DIRECT_EVENT_NODES || this == DIRECT_PLUS_GOLD_KEYBOARD;
+        return this == DIRECT_EVENT_NODES;
     }
 
     /**
@@ -38,59 +34,20 @@ enum ImmersiveInputSource {
     boolean isLightweightDirect() {
         return this == KEYBOARD_AND_POINTER;
     }
-    /**
-     * Whether the helper exclusively reads Gold's output nodes.
-     */
-    boolean listensToGoldKeyboard() {
-        return this == EXISTING_UINPUT_BUS || this == DIRECT_PLUS_GOLD_KEYBOARD;
-    }
-
-    /**
-     * Whether this source can run at all right now.
-     *
-     * <p>The two sources that forward Gold's keyboard have nothing to forward
-     * without it, and Gold is a separate Magisk module that may simply not be
-     * installed. Asking here rather than at the point of use is what lets the
-     * picker say so before the user chooses, instead of accepting the choice
-     * and then doing nothing with it.
-     */
-    boolean isAvailable(android.content.Context context) {
-        return !listensToGoldKeyboard() || GoldKeyboard.goldKeyboardPresent(context);
-    }
 
     String helperArgument() {
-        switch (this) {
-            case EXISTING_UINPUT_BUS: return "source=gold";
-            case DIRECT_PLUS_GOLD_KEYBOARD: return "source=combined";
-            case KEYBOARD_AND_POINTER: return "source=keyboard_pointer";
-            default: return "source=physical";
-        }
+        return this == KEYBOARD_AND_POINTER ? "source=keyboard_pointer" : "source=physical";
     }
 
     boolean allowsUnboundToggle() {
-        return this == EXISTING_UINPUT_BUS || isLightweightDirect();
+        return isLightweightDirect();
     }
 
     static final String KEY_PREFERENCE = "immersive_input_source";
 
-    /**
-     * The order the picker lists them in, and the order the names in
-     * {@code R.array.immersive_source_options} are written in. One list, so a
-     * fourth source cannot be added to the menu and forgotten by the code that
-     * has to name it in a message.
-     */
-    static final ImmersiveInputSource[] ORDER = {
-        DIRECT_EVENT_NODES, EXISTING_UINPUT_BUS, DIRECT_PLUS_GOLD_KEYBOARD,
-        KEYBOARD_AND_POINTER,
-    };
-
-    /** Index into {@link #ORDER} and the parallel string array. */
+    /** Index into {@code R.array.immersive_source_options}. */
     int menuIndex() {
-        for (int i = 0; i < ORDER.length; i++) {
-            if (ORDER[i] == this)
-                return i;
-        }
-        return 0;
+        return this == KEYBOARD_AND_POINTER ? 3 : 0;
     }
 
     final String preferenceValue;
@@ -100,14 +57,11 @@ enum ImmersiveInputSource {
     }
 
     /**
-     * Anything unrecognised — missing, empty, or a value written by a future
-     * version — falls back to direct, so an existing install keeps behaving
-     * exactly as it did before this preference existed.
+     * Anything unrecognised — missing, empty, or a value written by a removed
+     * legacy source — falls back to {@link #KEYBOARD_AND_POINTER}.
      */
     static ImmersiveInputSource fromPreference(String value) {
-        if (value == null || value.isEmpty() || "keyboard_only".equals(value)
-                || EXISTING_UINPUT_BUS.preferenceValue.equals(value)
-                || DIRECT_PLUS_GOLD_KEYBOARD.preferenceValue.equals(value))
+        if (value == null || value.isEmpty() || "keyboard_only".equals(value))
             return KEYBOARD_AND_POINTER;
         for (ImmersiveInputSource source : values()) {
             if (source.preferenceValue.equals(value))

@@ -161,7 +161,7 @@ public final class HudPropertyInspectorView extends LinearLayout {
     }
 
     private int dp(float value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
+        return com.anland.consumer.theme.M3.dp(this, value);
     }
 
     private static int sizeMaxDp(HudButton b) {
@@ -703,29 +703,10 @@ public final class HudPropertyInspectorView extends LinearLayout {
     }
 
     private LinearLayout createTextColorPresetsRow() {
-        LinearLayout row = new LinearLayout(getContext());
-        row.setOrientation(HORIZONTAL);
-        row.setPadding(0, dp(4), 0, dp(4));
-
-        final int[] colors = new int[]{0xFFFFFFFF, 0xFFA39CB8, 0xFF80DEEA, 0xFFF38BA8, 0xFFF9E2AF, 0xFFA6E3A1};
-        for (int c : colors) {
-            View dot = new View(getContext());
-            GradientDrawable d = new GradientDrawable();
-            d.setShape(GradientDrawable.OVAL);
-            d.setColor(c);
-            d.setStroke(dp(1), Color.WHITE);
-            dot.setBackground(d);
-            dot.setOnClickListener(v -> {
-                if (mActiveButton != null) {
-                    mActiveButton.textColor = c;
-                    if (mCallback != null) mCallback.onModelChanged(mActiveButton);
-                }
-            });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(28), dp(28));
-            lp.rightMargin = dp(10);
-            row.addView(dot, lp);
-        }
-        return row;
+        return createColorSwatchRow(
+                new int[]{0xFFFFFFFF, 0xFFA39CB8, 0xFF80DEEA, 0xFFF38BA8, 0xFFF9E2AF, 0xFFA6E3A1},
+                28, 10, false,
+                c -> mActiveButton.textColor = c);
     }
 
     private void buildIconPresetsGrid(LinearLayout content) {
@@ -1078,29 +1059,10 @@ public final class HudPropertyInspectorView extends LinearLayout {
     }
 
     private LinearLayout createBorderColorPresetsRow() {
-        LinearLayout row = new LinearLayout(getContext());
-        row.setOrientation(HORIZONTAL);
-        row.setPadding(0, dp(4), 0, dp(4));
-
-        final int[] colors = new int[]{0xFFFFFFFF, 0xFFA39CB8, 0xFF80DEEA, 0xFFFFD54F, 0xFFF38BA8, 0x00000000};
-        for (int c : colors) {
-            View dot = new View(getContext());
-            GradientDrawable d = new GradientDrawable();
-            d.setShape(GradientDrawable.OVAL);
-            d.setColor(c == 0 ? 0x22FFFFFF : c);
-            d.setStroke(dp(1), Color.WHITE);
-            dot.setBackground(d);
-            dot.setOnClickListener(v -> {
-                if (mActiveButton != null) {
-                    mActiveButton.borderColor = c;
-                    if (mCallback != null) mCallback.onModelChanged(mActiveButton);
-                }
-            });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(26), dp(26));
-            lp.rightMargin = dp(8);
-            row.addView(dot, lp);
-        }
-        return row;
+        return createColorSwatchRow(
+                new int[]{0xFFFFFFFF, 0xFFA39CB8, 0xFF80DEEA, 0xFFFFD54F, 0xFFF38BA8, 0x00000000},
+                26, 8, true,
+                c -> mActiveButton.borderColor = c);
     }
 
     private void styleScrollView(ScrollView sv) {
@@ -1351,30 +1313,40 @@ public final class HudPropertyInspectorView extends LinearLayout {
         return b;
     }
 
-    private LinearLayout createColorPresetsRow() {
+    private interface ColorPickAction {
+        void apply(int color);
+    }
+
+    private LinearLayout createColorSwatchRow(int[] colors, int sizeDp, int marginDp,
+                                              boolean mapZeroToHint, ColorPickAction onPick) {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(HORIZONTAL);
         row.setPadding(0, dp(4), 0, dp(4));
-
-        final int[] colors = new int[]{0xE62A2B3D, 0xE61E1E2E, 0xE6313244, 0xE645475A, 0xE6585B70};
         for (int c : colors) {
             View dot = new View(getContext());
             GradientDrawable d = new GradientDrawable();
             d.setShape(GradientDrawable.OVAL);
-            d.setColor(c);
+            d.setColor((mapZeroToHint && c == 0) ? 0x22FFFFFF : c);
             d.setStroke(dp(1), Color.WHITE);
             dot.setBackground(d);
             dot.setOnClickListener(v -> {
                 if (mActiveButton != null) {
-                    mActiveButton.bgColor = c;
+                    onPick.apply(c);
                     if (mCallback != null) mCallback.onModelChanged(mActiveButton);
                 }
             });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(28), dp(28));
-            lp.rightMargin = dp(10);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp));
+            lp.rightMargin = dp(marginDp);
             row.addView(dot, lp);
         }
         return row;
+    }
+
+    private LinearLayout createColorPresetsRow() {
+        return createColorSwatchRow(
+                new int[]{0xE62A2B3D, 0xE61E1E2E, 0xE6313244, 0xE645475A, 0xE6585B70},
+                28, 10, false,
+                c -> mActiveButton.bgColor = c);
     }
 
     private void syncSliderAndBadge(SeekBar bar, TextView badge, int value, int min, String unit) {

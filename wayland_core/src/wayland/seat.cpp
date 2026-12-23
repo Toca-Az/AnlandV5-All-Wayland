@@ -784,7 +784,7 @@ struct SeatManager::Impl {
                                    wl_resource* /*surface*/,
                                    int32_t /*hotspot_x*/,
                                    int32_t /*hotspot_y*/) noexcept {
-        /* Nested compositor (e.g. Niri) renders its own cursor into its framebuffer. */
+        /* Nested compositor renders its own cursor into its framebuffer. */
     }
 
     static void seat_get_pointer(wl_client* client,

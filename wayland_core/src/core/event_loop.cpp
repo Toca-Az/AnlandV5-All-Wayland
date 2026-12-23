@@ -430,7 +430,7 @@ void process_inputs(wc_core* core) noexcept {
             if (core->tablet_mgr.has_bound_seat()) {
                 core->tablet_mgr.handle_tablet_frame(*ev);
             }
-            /* Nested compositors (e.g. Niri/winit) may bind zwp_tablet_seat_v2
+            /* Nested compositors may bind zwp_tablet_seat_v2
              * without routing tablet events to the desktop pointer; always mirror
              * hover/tip/buttons through wl_pointer so stylus works reliably. */
             core->seat_mgr.handle_input(*ev);

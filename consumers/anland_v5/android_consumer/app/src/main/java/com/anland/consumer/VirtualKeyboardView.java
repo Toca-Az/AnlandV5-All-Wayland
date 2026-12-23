@@ -58,16 +58,6 @@ public class VirtualKeyboardView extends View {
     private static final String KEY_SPLIT_RIGHT_Y = "keyboard_split_right_y_pct";
     public static final String KEY_SPLIT_ARC_TOP_WINGS = "split_arc_top_wings";
 
-    // ---------- Portrait Standard QWERTY Layout ----------
-    private final String[][] keyboardRows = {
-            {"ESC", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"},
-            {"`", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=", "BKSP"},
-            {"Tab", "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "[", "]", "\\"},
-            {"Caps", "A", "S", "D", "F", "G", "H", "J", "K", "L", ";", "'", "Enter"},
-            {"Shift", "Z", "X", "C", "V", "B", "N", "M", ",", "UP", ".", "/", "Shift"},
-            {"Ctrl", "Alt", "Space", "Alt", "Home", "LT", "DN", "RT", "End", "Ctrl", "HIDE"}
-    };
-
     public static final String KEY_HAPTIC_FEEDBACK = "haptic_feedback_enabled";
     public static final String KEY_KEYBOARD_HANDEDNESS = "keyboard_handedness"; // "left" or "right"
     public static final String KEY_KEYBOARD_THEME = "keyboard_theme"; // 0: filled, 1: border_only, 2: transparent_full
@@ -76,166 +66,8 @@ public class VirtualKeyboardView extends View {
     public static final int THEME_BORDER_ONLY = 1;
     public static final int THEME_TRANSPARENT_FULL = 2;
 
-    // Left-Handed (Default: G & V on the left)
-    private static final String[][] LEFT_LETTERS_LH = {
-            {"Z", "X", "C", "V"},
-            {"A", "S", "D", "F", "G"},
-            {"Q", "W", "E", "R", "T"}
-    };
-    private static final String[][] RIGHT_LETTERS_LH = {
-            {"B", "N", "M"},
-            {"H", "J", "K", "L"},
-            {"Y", "U", "I", "O", "P"}
-    };
-
-    // Right-Handed (G & V on the right)
-    private static final String[][] LEFT_LETTERS_RH = {
-            {"Z", "X", "C"},
-            {"A", "S", "D", "F"},
-            {"Q", "W", "E", "R", "T"}
-    };
-    private static final String[][] RIGHT_LETTERS_RH = {
-            {"V", "B", "N", "M"},
-            {"G", "H", "J", "K", "L"},
-            {"Y", "U", "I", "O", "P"}
-    };
-
-    // Symbols Layer 1 (?123) - Left Handed
-    private static final String[][] LEFT_SYMBOLS_1_LH = {
-            {"+", "(", ")", "/"},
-            {"@", "#", "$", "_", "&"},
-            {"1", "2", "3", "4", "5"}
-    };
-    private static final String[][] RIGHT_SYMBOLS_1_LH = {
-            {";", "!", "?"},
-            {"*", "\"", "'", ":"},
-            {"6", "7", "8", "9", "0"}
-    };
-
-    // Symbols Layer 1 (?123) - Right Handed
-    private static final String[][] LEFT_SYMBOLS_1_RH = {
-            {"+", "(", ")"},
-            {"@", "#", "$", "_"},
-            {"1", "2", "3", "4", "5"}
-    };
-    private static final String[][] RIGHT_SYMBOLS_1_RH = {
-            {"/", ";", "!", "?"},
-            {"&", "*", "\"", "'", ":"},
-            {"6", "7", "8", "9", "0"}
-    };
-
-    // Symbols Layer 2 (=\<) - Left Handed
-    private static final String[][] LEFT_SYMBOLS_2_LH = {
-            {"^", "°", "=", "§"},
-            {"[", "]", "{", "}", "%"},
-            {"~", "\\", "|", "<", ">"}
-    };
-    private static final String[][] RIGHT_SYMBOLS_2_LH = {
-            {"_", "+", "*"},
-            {"©", "®", "™", "•"},
-            {"€", "£", "¥", "¢", "₹"}
-    };
-
-    // Symbols Layer 2 (=\<) - Right Handed
-    private static final String[][] LEFT_SYMBOLS_2_RH = {
-            {"^", "°", "="},
-            {"[", "]", "{", "}"},
-            {"~", "\\", "|", "<", ">"}
-    };
-    private static final String[][] RIGHT_SYMBOLS_2_RH = {
-            {"§", "_", "+", "*"},
-            {"%", "©", "®", "™", "•"},
-            {"€", "£", "¥", "¢", "₹"}
-    };
-
-    // Map QWERTY top row to long-press numbers like Gboard
-    private static final Map<String, String> NUMBER_SUBSCRIPTS = new HashMap<>();
-    static {
-        NUMBER_SUBSCRIPTS.put("Q", "1");
-        NUMBER_SUBSCRIPTS.put("W", "2");
-        NUMBER_SUBSCRIPTS.put("E", "3");
-        NUMBER_SUBSCRIPTS.put("R", "4");
-        NUMBER_SUBSCRIPTS.put("T", "5");
-        NUMBER_SUBSCRIPTS.put("Y", "6");
-        NUMBER_SUBSCRIPTS.put("U", "7");
-        NUMBER_SUBSCRIPTS.put("I", "8");
-        NUMBER_SUBSCRIPTS.put("O", "9");
-        NUMBER_SUBSCRIPTS.put("P", "0");
-    }
-
-    private static class SymbolInfo {
-        final int baseKeyCode;
-        final boolean needsShift;
-        SymbolInfo(int baseKeyCode, boolean needsShift) {
-            this.baseKeyCode = baseKeyCode;
-            this.needsShift = needsShift;
-        }
-    }
-
-    private static final Map<String, SymbolInfo> SYMBOL_MAP = new HashMap<>();
-    static {
-        // Shifted number row
-        SYMBOL_MAP.put("!", new SymbolInfo(KeyEvent.KEYCODE_1, true));
-        SYMBOL_MAP.put("@", new SymbolInfo(KeyEvent.KEYCODE_2, true));
-        SYMBOL_MAP.put("#", new SymbolInfo(KeyEvent.KEYCODE_3, true));
-        SYMBOL_MAP.put("$", new SymbolInfo(KeyEvent.KEYCODE_4, true));
-        SYMBOL_MAP.put("%", new SymbolInfo(KeyEvent.KEYCODE_5, true));
-        SYMBOL_MAP.put("^", new SymbolInfo(KeyEvent.KEYCODE_6, true));
-        SYMBOL_MAP.put("&", new SymbolInfo(KeyEvent.KEYCODE_7, true));
-        SYMBOL_MAP.put("*", new SymbolInfo(KeyEvent.KEYCODE_8, true));
-        SYMBOL_MAP.put("(", new SymbolInfo(KeyEvent.KEYCODE_9, true));
-        SYMBOL_MAP.put(")", new SymbolInfo(KeyEvent.KEYCODE_0, true));
-
-        // Shifted punctuation
-        SYMBOL_MAP.put("_", new SymbolInfo(KeyEvent.KEYCODE_MINUS, true));
-        SYMBOL_MAP.put("+", new SymbolInfo(KeyEvent.KEYCODE_EQUALS, true));
-        SYMBOL_MAP.put("{", new SymbolInfo(KeyEvent.KEYCODE_LEFT_BRACKET, true));
-        SYMBOL_MAP.put("}", new SymbolInfo(KeyEvent.KEYCODE_RIGHT_BRACKET, true));
-        SYMBOL_MAP.put("|", new SymbolInfo(KeyEvent.KEYCODE_BACKSLASH, true));
-        SYMBOL_MAP.put(":", new SymbolInfo(KeyEvent.KEYCODE_SEMICOLON, true));
-        SYMBOL_MAP.put("\"", new SymbolInfo(KeyEvent.KEYCODE_APOSTROPHE, true));
-        SYMBOL_MAP.put("<", new SymbolInfo(KeyEvent.KEYCODE_COMMA, true));
-        SYMBOL_MAP.put(">", new SymbolInfo(KeyEvent.KEYCODE_PERIOD, true));
-        SYMBOL_MAP.put("?", new SymbolInfo(KeyEvent.KEYCODE_SLASH, true));
-        SYMBOL_MAP.put("~", new SymbolInfo(KeyEvent.KEYCODE_GRAVE, true));
-
-        // Unshifted symbols
-        SYMBOL_MAP.put("-", new SymbolInfo(KeyEvent.KEYCODE_MINUS, false));
-        SYMBOL_MAP.put("=", new SymbolInfo(KeyEvent.KEYCODE_EQUALS, false));
-        SYMBOL_MAP.put("[", new SymbolInfo(KeyEvent.KEYCODE_LEFT_BRACKET, false));
-        SYMBOL_MAP.put("]", new SymbolInfo(KeyEvent.KEYCODE_RIGHT_BRACKET, false));
-        SYMBOL_MAP.put("\\", new SymbolInfo(KeyEvent.KEYCODE_BACKSLASH, false));
-        SYMBOL_MAP.put(";", new SymbolInfo(KeyEvent.KEYCODE_SEMICOLON, false));
-        SYMBOL_MAP.put("'", new SymbolInfo(KeyEvent.KEYCODE_APOSTROPHE, false));
-        SYMBOL_MAP.put(",", new SymbolInfo(KeyEvent.KEYCODE_COMMA, false));
-        SYMBOL_MAP.put(".", new SymbolInfo(KeyEvent.KEYCODE_PERIOD, false));
-        SYMBOL_MAP.put("/", new SymbolInfo(KeyEvent.KEYCODE_SLASH, false));
-        SYMBOL_MAP.put("`", new SymbolInfo(KeyEvent.KEYCODE_GRAVE, false));
-    }
-
-    // ---------- Symbols Map (Portrait) ----------
-    private static final Map<String, String> SYMBOL_CHAR_MAP = new HashMap<>();
-    static {
-        String[] digits = {"1","2","3","4","5","6","7","8","9","0"};
-        String[] digitSymbols = {"!", "@", "#", "$", "%", "^", "&", "*", "(", ")"};
-        for (int i = 0; i < digits.length; i++) {
-            SYMBOL_CHAR_MAP.put(digits[i], digitSymbols[i]);
-        }
-        SYMBOL_CHAR_MAP.put("`", "~");
-        SYMBOL_CHAR_MAP.put("-", "_");
-        SYMBOL_CHAR_MAP.put("=", "+");
-        SYMBOL_CHAR_MAP.put("[", "{");
-        SYMBOL_CHAR_MAP.put("]", "}");
-        SYMBOL_CHAR_MAP.put("\\", "|");
-        SYMBOL_CHAR_MAP.put(";", ":");
-        SYMBOL_CHAR_MAP.put("'", "\"");
-        SYMBOL_CHAR_MAP.put(",", "<");
-        SYMBOL_CHAR_MAP.put(".", ">");
-        SYMBOL_CHAR_MAP.put("/", "?");
-    }
-
     private boolean hasSymbol(String label) {
-        return SYMBOL_CHAR_MAP.containsKey(label);
+        return KeyboardKeySpecs.SYMBOL_CHAR_MAP.containsKey(label);
     }
 
     // ---------- Keyboard State ----------
@@ -622,14 +454,14 @@ public class VirtualKeyboardView extends View {
     private void initKeys() {
         // 1. Standard QWERTY portrait keys
         keys.clear();
-        for (int r = 0; r < keyboardRows.length; r++) {
-            String[] row = keyboardRows[r];
+        for (int r = 0; r < KeyboardKeySpecs.STANDARD_ROWS.length; r++) {
+            String[] row = KeyboardKeySpecs.STANDARD_ROWS[r];
             for (int c = 0; c < row.length; c++) {
                 String rawLabel = row[c];
                 String internalLabel = resolveInternalLabel(rawLabel, r, c, row.length);
                 String displayLabel = resolveDisplayLabel(rawLabel, internalLabel);
-                int keyCode = getKeyCodeForLabel(internalLabel);
-                float weight = getWeightForLabel(internalLabel);
+                int keyCode = KeyboardKeySpecs.getKeyCodeForLabel(internalLabel);
+                float weight = KeyboardKeySpecs.getWeightForLabel(internalLabel);
                 boolean hasSym = hasSymbol(rawLabel);
 
                 KeyData k = new KeyData(displayLabel, keyCode, weight, hasSym);
@@ -638,7 +470,7 @@ public class VirtualKeyboardView extends View {
                 // back to the desktop on the full layout, so it must never be
                 // treated as a plain key.
                 if ("HIDE".equals(internalLabel)) k.isCornerDismiss = true;
-                k.symbolChar = hasSym ? SYMBOL_CHAR_MAP.get(rawLabel) : null;
+                k.symbolChar = hasSym ? KeyboardKeySpecs.SYMBOL_CHAR_MAP.get(rawLabel) : null;
                 k.currentLabel = displayLabel;
                 k.currentKeyCode = keyCode;
                 keys.add(k);
@@ -719,64 +551,30 @@ public class VirtualKeyboardView extends View {
 
     private void initArcKeys() {
         mArcKeys.clear();
-        String[][] leftSource;
-        String[][] rightSource;
         boolean rh = isRightHanded();
-        if (mSymbolLayer == 1) {
-            leftSource = rh ? LEFT_SYMBOLS_1_RH : LEFT_SYMBOLS_1_LH;
-            rightSource = rh ? RIGHT_SYMBOLS_1_RH : RIGHT_SYMBOLS_1_LH;
-        } else if (mSymbolLayer == 2) {
-            leftSource = rh ? LEFT_SYMBOLS_2_RH : LEFT_SYMBOLS_2_LH;
-            rightSource = rh ? RIGHT_SYMBOLS_2_RH : RIGHT_SYMBOLS_2_LH;
-        } else {
-            leftSource = rh ? LEFT_LETTERS_RH : LEFT_LETTERS_LH;
-            rightSource = rh ? RIGHT_LETTERS_RH : RIGHT_LETTERS_LH;
-        }
+        addArcKeysSide(KeyboardKeySpecs.splitArcRows(mSymbolLayer, rh, false), false);
+        addArcKeysSide(KeyboardKeySpecs.splitArcRows(mSymbolLayer, rh, true), true);
+    }
 
-        // Left Arc
-        for (int r = 0; r < leftSource.length; r++) {
-            String[] row = leftSource[r];
+    private void addArcKeysSide(String[][] source, boolean right) {
+        for (int r = 0; r < source.length; r++) {
+            String[] row = source[r];
             for (int c = 0; c < row.length; c++) {
                 String raw = row[c];
-                String internal = raw;
-                String display = resolveDisplayLabel(raw, internal);
-                int keyCode = getKeyCodeForLabel(internal);
+                String display = resolveDisplayLabel(raw, raw);
+                int keyCode = KeyboardKeySpecs.getKeyCodeForLabel(raw);
 
                 KeyData k = new KeyData(display, keyCode, 1f, false);
-                k.internalLabel = internal;
+                k.internalLabel = raw;
                 k.currentLabel = display;
                 k.currentKeyCode = keyCode;
                 k.isArc = true;
-                k.isRight = false;
+                k.isRight = right;
                 k.ringIndex = r;
                 k.colIndex = c;
                 k.ringTotalKeys = row.length;
-                if (mSymbolLayer == 0 && NUMBER_SUBSCRIPTS.containsKey(display.toUpperCase())) {
-                    k.longPressNumber = NUMBER_SUBSCRIPTS.get(display.toUpperCase());
-                }
-                mArcKeys.add(k);
-            }
-        }
-        // Right Arc
-        for (int r = 0; r < rightSource.length; r++) {
-            String[] row = rightSource[r];
-            for (int c = 0; c < row.length; c++) {
-                String raw = row[c];
-                String internal = raw;
-                String display = resolveDisplayLabel(raw, internal);
-                int keyCode = getKeyCodeForLabel(internal);
-
-                KeyData k = new KeyData(display, keyCode, 1f, false);
-                k.internalLabel = internal;
-                k.currentLabel = display;
-                k.currentKeyCode = keyCode;
-                k.isArc = true;
-                k.isRight = true;
-                k.ringIndex = r;
-                k.colIndex = c;
-                k.ringTotalKeys = row.length;
-                if (mSymbolLayer == 0 && NUMBER_SUBSCRIPTS.containsKey(display.toUpperCase())) {
-                    k.longPressNumber = NUMBER_SUBSCRIPTS.get(display.toUpperCase());
+                if (mSymbolLayer == 0) {
+                    k.longPressNumber = KeyboardKeySpecs.NUMBER_SUBSCRIPTS.get(display.toUpperCase());
                 }
                 mArcKeys.add(k);
             }
@@ -915,146 +713,6 @@ public class VirtualKeyboardView extends View {
         return lbl;
     }
 
-    private int getKeyCodeForLabel(String label) {
-        switch (label) {
-            case "ESC": return KeyEvent.KEYCODE_ESCAPE;
-            case "F1": return KeyEvent.KEYCODE_F1;
-            case "F2": return KeyEvent.KEYCODE_F2;
-            case "F3": return KeyEvent.KEYCODE_F3;
-            case "F4": return KeyEvent.KEYCODE_F4;
-            case "F5": return KeyEvent.KEYCODE_F5;
-            case "F6": return KeyEvent.KEYCODE_F6;
-            case "F7": return KeyEvent.KEYCODE_F7;
-            case "F8": return KeyEvent.KEYCODE_F8;
-            case "F9": return KeyEvent.KEYCODE_F9;
-            case "F10": return KeyEvent.KEYCODE_F10;
-            case "F11": return KeyEvent.KEYCODE_F11;
-            case "F12": return KeyEvent.KEYCODE_F12;
-            case "`": return KeyEvent.KEYCODE_GRAVE;
-            case "1": return KeyEvent.KEYCODE_1;
-            case "2": return KeyEvent.KEYCODE_2;
-            case "3": return KeyEvent.KEYCODE_3;
-            case "4": return KeyEvent.KEYCODE_4;
-            case "5": return KeyEvent.KEYCODE_5;
-            case "6": return KeyEvent.KEYCODE_6;
-            case "7": return KeyEvent.KEYCODE_7;
-            case "8": return KeyEvent.KEYCODE_8;
-            case "9": return KeyEvent.KEYCODE_9;
-            case "0": return KeyEvent.KEYCODE_0;
-            case "-": return KeyEvent.KEYCODE_MINUS;
-            case "=": return KeyEvent.KEYCODE_EQUALS;
-            case "+": return KeyEvent.KEYCODE_PLUS;
-            case "@": return KeyEvent.KEYCODE_AT;
-            case "#": return KeyEvent.KEYCODE_POUND;
-            case "$": return KeyEvent.KEYCODE_4; // Shift+4
-            case "_": return KeyEvent.KEYCODE_MINUS;
-            case "/": return KeyEvent.KEYCODE_SLASH;
-            case "%": return KeyEvent.KEYCODE_5;
-            case "&": return KeyEvent.KEYCODE_7;
-            case "*": return KeyEvent.KEYCODE_STAR;
-            case "(": return KeyEvent.KEYCODE_NUMPAD_LEFT_PAREN;
-            case ")": return KeyEvent.KEYCODE_NUMPAD_RIGHT_PAREN;
-            case "\"": return KeyEvent.KEYCODE_APOSTROPHE;
-            case "'": return KeyEvent.KEYCODE_APOSTROPHE;
-            case ":": return KeyEvent.KEYCODE_SEMICOLON;
-            case ";": return KeyEvent.KEYCODE_SEMICOLON;
-            case "!": return KeyEvent.KEYCODE_1;
-            case "?": return KeyEvent.KEYCODE_SLASH;
-            case "BKSP": return KeyEvent.KEYCODE_DEL;
-            case "Tab": return KeyEvent.KEYCODE_TAB;
-            case "Q": return KeyEvent.KEYCODE_Q;
-            case "W": return KeyEvent.KEYCODE_W;
-            case "E": return KeyEvent.KEYCODE_E;
-            case "R": return KeyEvent.KEYCODE_R;
-            case "T": return KeyEvent.KEYCODE_T;
-            case "Y": return KeyEvent.KEYCODE_Y;
-            case "U": return KeyEvent.KEYCODE_U;
-            case "I": return KeyEvent.KEYCODE_I;
-            case "O": return KeyEvent.KEYCODE_O;
-            case "P": return KeyEvent.KEYCODE_P;
-            case "[": return KeyEvent.KEYCODE_LEFT_BRACKET;
-            case "]": return KeyEvent.KEYCODE_RIGHT_BRACKET;
-            case "\\": return KeyEvent.KEYCODE_BACKSLASH;
-            case "Caps": return KeyEvent.KEYCODE_CAPS_LOCK;
-            case "A": return KeyEvent.KEYCODE_A;
-            case "S": return KeyEvent.KEYCODE_S;
-            case "D": return KeyEvent.KEYCODE_D;
-            case "F": return KeyEvent.KEYCODE_F;
-            case "G": return KeyEvent.KEYCODE_G;
-            case "H": return KeyEvent.KEYCODE_H;
-            case "J": return KeyEvent.KEYCODE_J;
-            case "K": return KeyEvent.KEYCODE_K;
-            case "L": return KeyEvent.KEYCODE_L;
-            case "Enter": return KeyEvent.KEYCODE_ENTER;
-            case "Shift":
-            case "ShiftL": return KeyEvent.KEYCODE_SHIFT_LEFT;
-            case "ShiftR": return KeyEvent.KEYCODE_SHIFT_RIGHT;
-            case "Z": return KeyEvent.KEYCODE_Z;
-            case "X": return KeyEvent.KEYCODE_X;
-            case "C": return KeyEvent.KEYCODE_C;
-            case "V": return KeyEvent.KEYCODE_V;
-            case "B": return KeyEvent.KEYCODE_B;
-            case "N": return KeyEvent.KEYCODE_N;
-            case "M": return KeyEvent.KEYCODE_M;
-            case ",": return KeyEvent.KEYCODE_COMMA;
-            case "UP":
-            case "▲":
-            case "↑": return KeyEvent.KEYCODE_DPAD_UP;
-            case "DN":
-            case "DOWN":
-            case "▼":
-            case "↓": return KeyEvent.KEYCODE_DPAD_DOWN;
-            case "LT":
-            case "LEFT":
-            case "◀":
-            case "←": return KeyEvent.KEYCODE_DPAD_LEFT;
-            case "RT":
-            case "RIGHT":
-            case "▶":
-            case "→": return KeyEvent.KEYCODE_DPAD_RIGHT;
-            case "PGUP": return KeyEvent.KEYCODE_PAGE_UP;
-            case "PGDN": return KeyEvent.KEYCODE_PAGE_DOWN;
-            case "DEL": return KeyEvent.KEYCODE_FORWARD_DEL;
-            case ".": return KeyEvent.KEYCODE_PERIOD;
-            case "Ctrl":
-            case "CtrlL": return KeyEvent.KEYCODE_CTRL_LEFT;
-            case "CtrlR": return KeyEvent.KEYCODE_CTRL_RIGHT;
-            case "Alt":
-            case "AltL": return KeyEvent.KEYCODE_ALT_LEFT;
-            case "AltR": return KeyEvent.KEYCODE_ALT_RIGHT;
-            case "Home": return KeyEvent.KEYCODE_MOVE_HOME;
-            case "End": return KeyEvent.KEYCODE_MOVE_END;
-            case "SUPER":
-            case "Meta":
-            case "MetaL": return KeyEvent.KEYCODE_META_LEFT;
-            case "Space": return KeyEvent.KEYCODE_SPACE;
-            default: return KeyEvent.KEYCODE_UNKNOWN;
-        }
-    }
-
-    private float getWeightForLabel(String label) {
-        switch (label) {
-            case "ESC":
-            case "F1": case "F2": case "F3": case "F4": case "F5":
-            case "F6": case "F7": case "F8": case "F9": case "F10":
-            case "F11": case "F12":
-            case "Home": case "End":
-                return 1.0f;
-            case "BKSP": return 2.0f;
-            case "Tab": return 1.5f;
-            case "Caps": return 1.5f;
-            case "Enter": return 1.5f;
-            case "ShiftL": return 1.75f;
-            case "ShiftR": return 1.75f;
-            case "CtrlL": return 1.5f;
-            case "CtrlR": return 1.5f;
-            case "AltL": return 1.5f;
-            case "AltR": return 1.5f;
-            case "Space": return 3.0f;
-            default: return 1.0f;
-        }
-    }
-
     public void setOnKeyEventListener(OnKeyEventListener l) {
         this.listener = l;
     }
@@ -1077,7 +735,7 @@ public class VirtualKeyboardView extends View {
             if (desiredWidth < 400) desiredWidth = 400;
             int maxWidth = MeasureSpec.getSize(widthMeasureSpec);
             if (maxWidth > 0 && desiredWidth > maxWidth) desiredWidth = maxWidth;
-            int rowCount = keyboardRows.length;
+            int rowCount = KeyboardKeySpecs.STANDARD_ROWS.length;
             int keyH = dpToPx(32);
             int totalHeight = dragHandleHeight + padding + rowCount * (keyH + padding) + padding;
             if (totalHeight <= 0) totalHeight = 350;
@@ -1107,7 +765,7 @@ public class VirtualKeyboardView extends View {
     }
 
     private void layoutKeys(int viewW, int viewH) {
-        int totalRows = keyboardRows.length;
+        int totalRows = KeyboardKeySpecs.STANDARD_ROWS.length;
         if (totalRows == 0) return;
 
         int availH = viewH - dragHandleHeight - padding * (totalRows + 1);
@@ -1117,7 +775,7 @@ public class VirtualKeyboardView extends View {
 
         int keyIndex = 0;
         for (int row = 0; row < totalRows; row++) {
-            String[] rowLabels = keyboardRows[row];
+            String[] rowLabels = KeyboardKeySpecs.STANDARD_ROWS[row];
             int numKeys = rowLabels.length;
 
             float totalWeight = 0;
@@ -1596,9 +1254,9 @@ public class VirtualKeyboardView extends View {
     }
 
     private int getKeyCodeForSymbol(String symbol) {
-        for (Map.Entry<String, String> entry : SYMBOL_CHAR_MAP.entrySet()) {
+        for (Map.Entry<String, String> entry : KeyboardKeySpecs.SYMBOL_CHAR_MAP.entrySet()) {
             if (entry.getValue().equals(symbol)) {
-                return getKeyCodeForLabel(entry.getKey());
+                return KeyboardKeySpecs.getKeyCodeForLabel(entry.getKey());
             }
         }
         return KeyEvent.KEYCODE_UNKNOWN;
@@ -1657,8 +1315,8 @@ public class VirtualKeyboardView extends View {
 
         // Send target key
         String lbl = targetKey.currentLabel != null ? targetKey.currentLabel : targetKey.defaultLabel;
-        if (SYMBOL_MAP.containsKey(lbl)) {
-            SymbolInfo info = SYMBOL_MAP.get(lbl);
+        KeyboardKeySpecs.SymbolInfo info = KeyboardKeySpecs.SYMBOL_MAP.get(lbl);
+        if (info != null) {
             if (info.needsShift) sendKey(KeyEvent.KEYCODE_SHIFT_LEFT, true);
             sendKey(info.baseKeyCode, true);
             sendKey(info.baseKeyCode, false);
@@ -1696,8 +1354,8 @@ public class VirtualKeyboardView extends View {
 
     private void dispatchNormalOrSymbolKey(KeyData key, boolean isDown) {
         String lbl = key.currentLabel != null ? key.currentLabel : key.defaultLabel;
-        if (SYMBOL_MAP.containsKey(lbl)) {
-            SymbolInfo info = SYMBOL_MAP.get(lbl);
+        KeyboardKeySpecs.SymbolInfo info = KeyboardKeySpecs.SYMBOL_MAP.get(lbl);
+        if (info != null) {
             if (isDown) {
                 if (info.needsShift) {
                     sendKey(KeyEvent.KEYCODE_SHIFT_LEFT, true);
@@ -2003,7 +1661,7 @@ public class VirtualKeyboardView extends View {
                                 if (isHapticEnabled()) {
                                     performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                                 }
-                                int numKeyCode = getKeyCodeForLabel(numKey.longPressNumber);
+                                int numKeyCode = KeyboardKeySpecs.getKeyCodeForLabel(numKey.longPressNumber);
                                 sendKey(numKeyCode, true);
                                 postDelayed(() -> sendKey(numKeyCode, false), 40);
                                 numKey.pressed = false;
@@ -2238,22 +1896,15 @@ public class VirtualKeyboardView extends View {
 
     private void dispatchWingAction(HudAction action, boolean isDown) {
         if (action == null || listener == null) return;
-        if (HudAction.TYPE_KEY.equals(action.type)) {
-            if (isDown) listener.onKeyDown(action.code);
-            else listener.onKeyUp(action.code);
-        } else if (HudAction.TYPE_MODIFIER.equals(action.type)) {
+        if (HudAction.TYPE_KEY.equals(action.type) || HudAction.TYPE_MODIFIER.equals(action.type)) {
             if (isDown) listener.onKeyDown(action.code);
             else listener.onKeyUp(action.code);
         } else if (HudAction.TYPE_COMBO.equals(action.type)) {
-            if (isDown && action.comboKeys != null) {
-                for (int k : action.comboKeys) {
-                    listener.onKeyDown(k);
-                }
-                postDelayed(() -> {
-                    for (int i = action.comboKeys.size() - 1; i >= 0; i--) {
-                        listener.onKeyUp(action.comboKeys.get(i));
-                    }
-                }, 50);
+            if (isDown) {
+                HudAction.sendComboKeys(this, action.comboKeys, (down, code) -> {
+                    if (down) listener.onKeyDown(code);
+                    else listener.onKeyUp(code);
+                });
             }
         } else if (HudAction.TYPE_TEXT.equals(action.type) && isDown
                 && action.text != null && !action.text.isEmpty()) {

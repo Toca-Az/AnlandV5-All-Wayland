@@ -405,11 +405,9 @@ final class InputGrab implements InputGrabTransport {
             Log.w(TAG, "refusing to start with an unusable node list");
             return false;
         }
-        final String androidKeysArgument = !source.listensToGoldKeyboard()
-                ? KeyboardKeyPolicy.serializeAndroidKeysArg(
-                        KeyboardKeyPolicy.androidPassthroughCodes(
-                                context.getSharedPreferences("anland_settings", Context.MODE_PRIVATE)))
-                : "";
+        final String androidKeysArgument = KeyboardKeyPolicy.serializeAndroidKeysArg(
+                KeyboardKeyPolicy.androidPassthroughCodes(
+                        context.getSharedPreferences("anland_settings", Context.MODE_PRIVATE)));
 
         killToken = Long.toHexString(SystemClock.elapsedRealtimeNanos())
                 + Integer.toHexString(System.identityHashCode(this));

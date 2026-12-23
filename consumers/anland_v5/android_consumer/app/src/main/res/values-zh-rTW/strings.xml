@@ -472,7 +472,7 @@
     <string name="keepalive_btn_app_details">開啟應用程式詳情（允許背景 / 自啟動）</string>
     <string name="keepalive_btn_guide">檢視鎖定背景卡片引導</string>
     <string name="keepalive_battery_already_granted">已加入電池最佳化白名單</string>
-    <string name="keepalive_hint">為防止切換背景或滑掉卡片導致 Wayland 工作階段與 Niri 桌面重啟：\n1. 授予電池最佳化白名單，並在應用程式詳情「耗電管理」中開啟「允許完全背景行為」與「允許自啟動」。\n2. 在多工最近任務介面下拉 Anland 卡片，點擊右上角「鎖定」。</string>
+    <string name="keepalive_hint">為防止切換背景或滑掉卡片導致 Wayland 工作階段與桌面重啟：\n1. 授予電池最佳化白名單，並在應用程式詳情「耗電管理」中開啟「允許完全背景行為」與「允許自啟動」。\n2. 在多工最近任務介面下拉 Anland 卡片，點擊右上角「鎖定」。</string>
     <string name="keepalive_dialog_title">背景保活與鎖定卡片引導</string>
     <string name="keepalive_dialog_badge_ok">✓ 已透過 Root 自動授予背景白名單</string>
     <string name="keepalive_dialog_badge_pending">! 未偵測到電池白名單（可手動授權）</string>

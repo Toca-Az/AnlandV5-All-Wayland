@@ -184,7 +184,7 @@ public final class SystemIME {
     }
 
     // Map the few Android key codes a soft keyboard delivers as key events to the
-    // evdev keycodes KWin expects. Returns 0 for keys we don't forward.
+    // evdev keycodes the compositor expects. Returns 0 for keys we don't forward.
     private static int toEvdevKey(int keyCode) {
         switch (keyCode) {
             case KeyEvent.KEYCODE_ENTER:
