@@ -299,7 +299,7 @@ struct XdgShellManager::Impl {
         }
         impl->detach_pending_buffer_listener();
         impl->pending_buffer = buffer;
-        impl->has_pending_buffer = true;
+        impl->has_pending_buffer = (buffer != nullptr);
         if (buffer != nullptr) {
             impl->pending_buffer_destroy_listener.notify = on_pending_buffer_destroy;
             wl_resource_add_destroy_listener(buffer, &impl->pending_buffer_destroy_listener);
@@ -335,7 +335,8 @@ struct XdgShellManager::Impl {
         }
 
         if (impl->xdg_surface_res != nullptr && !impl->initial_configure_sent &&
-            !impl->has_pending_buffer) {
+            (!impl->has_pending_buffer || impl->pending_buffer == nullptr)) {
+            impl->has_pending_buffer = false;
             impl->send_configure();
             return;
         }
