@@ -410,7 +410,7 @@ public class MainActivity extends Activity
 
     private void pushRefreshRate() {
         Display d = getDisplay();
-        if (d != null)
+        if (d != null && mNative != null)
             mNative.setRefreshRate(d.getRefreshRate());
     }
 
