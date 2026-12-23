@@ -89,6 +89,7 @@ public class MainActivity extends Activity
     // starts MainActivity with none, i.e. the default socket and window name "anland".
     static final String EXTRA_SOCKET_PATH = "socket_path";
     static final String EXTRA_WINDOW_NAME = "window_name";
+    static final String EXTRA_CONTAINER_ID = "container_id";
     // This window's own native transport instance (hosted by DisplaySessionService).
     private Native mNative;
     private String mBoundSocketPath;
@@ -476,6 +477,32 @@ public class MainActivity extends Activity
                 this, ContainerSessionStore.getActiveContainerId(this));
     }
 
+    private boolean applyContainerIntent(Intent intent) {
+        if (intent == null || (this instanceof SecondaryActivity)) {
+            return false;
+        }
+        String sock = intent.getStringExtra(EXTRA_SOCKET_PATH);
+        if (sock != null && !sock.trim().isEmpty()) {
+            return false;
+        }
+        String cid = intent.getStringExtra(EXTRA_CONTAINER_ID);
+        if (cid == null || cid.trim().isEmpty()) {
+            return false;
+        }
+        mSocketOverride = null;
+        ContainerSessionStore.setActiveContainerId(this, cid);
+        return true;
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (applyContainerIntent(intent)) {
+            switchSessionIfNeeded();
+        }
+    }
+
     private void switchSessionIfNeeded() {
         if (mSessionService == null || (this instanceof SecondaryActivity)) {
             return;
@@ -836,6 +863,7 @@ public class MainActivity extends Activity
             String name = launch.getStringExtra(EXTRA_WINDOW_NAME);
             if (name != null && !name.trim().isEmpty())
                 mWindowName = name.trim();
+            applyContainerIntent(launch);
         }
 
         // Skip opening a duplicate: if another live window already targets this
