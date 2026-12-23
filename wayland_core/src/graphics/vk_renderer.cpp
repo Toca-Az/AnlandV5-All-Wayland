@@ -952,11 +952,7 @@ struct EglRenderer::Impl {
         return true;
     }
 
-    bool ensure_staging_buffer(VkDeviceSize needed) noexcept {
-        if (staging_buf != VK_NULL_HANDLE && staging_mapped != nullptr && staging_size >= needed) {
-            return true;
-        }
-        vkDeviceWaitIdle(device);
+    void destroy_staging_buffer() noexcept {
         if (staging_mapped != nullptr && staging_mem != VK_NULL_HANDLE) {
             vkUnmapMemory(device, staging_mem);
             staging_mapped = nullptr;
@@ -970,6 +966,14 @@ struct EglRenderer::Impl {
             staging_mem = VK_NULL_HANDLE;
         }
         staging_size = 0;
+    }
+
+    bool ensure_staging_buffer(VkDeviceSize needed) noexcept {
+        if (staging_buf != VK_NULL_HANDLE && staging_mem != VK_NULL_HANDLE && staging_size >= needed) {
+            return true;
+        }
+        vkDeviceWaitIdle(device);
+        destroy_staging_buffer();
 
         VkBufferCreateInfo buf_info{};
         buf_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -1000,14 +1004,11 @@ struct EglRenderer::Impl {
             staging_buf = VK_NULL_HANDLE;
             return false;
         }
-        if (vkBindBufferMemory(device, staging_buf, staging_mem, 0) != VK_SUCCESS ||
-            vkMapMemory(device, staging_mem, 0, needed, 0, &staging_mapped) != VK_SUCCESS ||
-            staging_mapped == nullptr) {
+        if (vkBindBufferMemory(device, staging_buf, staging_mem, 0) != VK_SUCCESS) {
             vkFreeMemory(device, staging_mem, nullptr);
             staging_mem = VK_NULL_HANDLE;
             vkDestroyBuffer(device, staging_buf, nullptr);
             staging_buf = VK_NULL_HANDLE;
-            staging_mapped = nullptr;
             return false;
         }
         staging_size = needed;
@@ -1237,8 +1238,9 @@ struct EglRenderer::Impl {
             }
         }
 
-        // Tier 2A: Zero-CPU-copy DMA-BUF VkBuffer import (supports AHB pool & arbitrary row stride/offset)
-        if ((has_dmabuf_ext || has_ext_mem_fd) && (buf.planes[0].stride % 4u) == 0u) {
+        // Tier 2A: Zero-CPU-copy DMA-BUF VkBuffer import (requires VK_EXT_external_memory_dma_buf;
+        // passing a dma-buf fd as OPAQUE_FD_BIT is UB and corrupts Adreno/KGSL state).
+        if (has_dmabuf_ext && (buf.planes[0].stride % 4u) == 0u) {
             UniqueFd dup_fd = buf.planes[0].fd.dup_cloexec();
             if (dup_fd.valid()) {
                 const VkExternalMemoryHandleTypeFlagBits handle_type =
@@ -1316,8 +1318,8 @@ struct EglRenderer::Impl {
             }
         }
 
-        // Tier 2B: Direct Vulkan external memory image import (DMA_BUF_EXT or compatible OPAQUE_FD)
-        if (!is_from_ahb_pool && (has_dmabuf_ext || has_ext_mem_fd) &&
+        // Tier 2B: Direct Vulkan external memory image import (requires VK_EXT_external_memory_dma_buf)
+        if (!is_from_ahb_pool && has_dmabuf_ext &&
             buf.planes[0].offset == 0u && buf.planes[0].stride == buf.width * 4u) {
             UniqueFd dup_fd = buf.planes[0].fd.dup_cloexec();
             if (dup_fd.valid()) {
@@ -2638,9 +2640,14 @@ bool EglRenderer::Impl::render_frame_dmabuf(const DmabufDesc& buf,
         if (!ensure_staging_buffer(needed)) {
             return false;
         }
+        void* mapped = nullptr;
+        if (vkMapMemory(device, staging_mem, 0, needed, 0, &mapped) != VK_SUCCESS ||
+            mapped == nullptr) {
+            return false;
+        }
         dmabuf_sync_read(buf.planes[0].fd.get(), true);
         const auto* src_base = static_cast<const uint8_t*>(src->mmap_ptr) + buf.planes[0].offset;
-        auto* dst_base = static_cast<uint8_t*>(staging_mapped);
+        auto* dst_base = static_cast<uint8_t*>(mapped);
         const size_t row_bytes = static_cast<size_t>(buf.width) * 4u;
         if (buf.planes[0].stride == buf.width * 4u) {
             std::memcpy(dst_base, src_base, row_bytes * buf.height);
@@ -2652,6 +2659,7 @@ bool EglRenderer::Impl::render_frame_dmabuf(const DmabufDesc& buf,
             }
         }
         dmabuf_sync_read(buf.planes[0].fd.get(), false);
+        vkUnmapMemory(device, staging_mem);
     }
 
     uint32_t img_idx = 0;
@@ -2966,9 +2974,14 @@ bool EglRenderer::render_shm_frame(const uint8_t* data,
         return false;
     }
 
+    void* mapped = nullptr;
+    if (vkMapMemory(impl_->device, impl_->staging_mem, 0, needed, 0, &mapped) != VK_SUCCESS ||
+        mapped == nullptr) {
+        return false;
+    }
     const bool is_bgra = (format == 0u || format == 1u);
     const bool force_opaque = (format == 1u);
-    auto* dst_bytes = static_cast<uint8_t*>(impl_->staging_mapped);
+    auto* dst_bytes = static_cast<uint8_t*>(mapped);
     for (uint32_t y = 0; y < copy_h; ++y) {
         const uint8_t* src_row = data + static_cast<size_t>(y) * stride;
         uint8_t* dst_row = dst_bytes + static_cast<size_t>(y) * copy_w * 4u;
@@ -2985,6 +2998,7 @@ bool EglRenderer::render_shm_frame(const uint8_t* data,
             }
         }
     }
+    vkUnmapMemory(impl_->device, impl_->staging_mem);
 
     uint32_t img_idx = 0;
     VkResult res = vkAcquireNextImageKHR(impl_->device, impl_->swapchain, UINT64_MAX,
