@@ -163,6 +163,7 @@ struct SeatManager::Impl {
 
     std::vector<uint32_t> buttons_down{};
     std::vector<int32_t> active_touches{};
+    int32_t touch_fallback_slot{-1};
     bool tablet_fallback_tip_down{false};
     uint32_t tablet_fallback_buttons{0U};
 
@@ -371,6 +372,7 @@ struct SeatManager::Impl {
         }
         tablet_fallback_tip_down = false;
         tablet_fallback_buttons = 0U;
+        touch_fallback_slot = -1;
 
         if (!active_touches.empty()) {
             active_touches.clear();
@@ -644,6 +646,7 @@ struct SeatManager::Impl {
     }
 
     void handle_touch(const wc_input_event_t& ev) noexcept {
+        constexpr int32_t kLinuxBtnLeft = 0x110;
         switch (ev.type) {
             case WC_INPUT_TOUCH_DOWN: {
                 if (focused_surface == nullptr) {
@@ -652,6 +655,25 @@ struct SeatManager::Impl {
                 if (std::find(active_touches.begin(), active_touches.end(), ev.u.touch.slot) ==
                     active_touches.end()) {
                     active_touches.push_back(ev.u.touch.slot);
+                }
+                if (touches.empty()) {
+                    if (touch_fallback_slot < 0) {
+                        touch_fallback_slot = ev.u.touch.slot;
+                        wc_input_event_t motion{};
+                        motion.type = WC_INPUT_POINTER_MOTION_ABS;
+                        motion.time_msec = ev.time_msec;
+                        motion.u.motion.x = ev.u.touch.x;
+                        motion.u.motion.y = ev.u.touch.y;
+                        handle_pointer_motion(motion, true);
+
+                        wc_input_event_t btn{};
+                        btn.type = WC_INPUT_POINTER_BUTTON;
+                        btn.time_msec = ev.time_msec;
+                        btn.u.button.code = kLinuxBtnLeft;
+                        btn.u.button.value = 1;
+                        handle_pointer_button(btn);
+                    }
+                    break;
                 }
                 const uint32_t serial = next_serial();
                 const double inv = core != nullptr ? core->inv_scale() : 1.0;
@@ -663,6 +685,17 @@ struct SeatManager::Impl {
                 break;
             }
             case WC_INPUT_TOUCH_MOTION: {
+                if (touches.empty()) {
+                    if (ev.u.touch.slot == touch_fallback_slot) {
+                        wc_input_event_t motion{};
+                        motion.type = WC_INPUT_POINTER_MOTION_ABS;
+                        motion.time_msec = ev.time_msec;
+                        motion.u.motion.x = ev.u.touch.x;
+                        motion.u.motion.y = ev.u.touch.y;
+                        handle_pointer_motion(motion, true);
+                    }
+                    break;
+                }
                 const double inv = core != nullptr ? core->inv_scale() : 1.0;
                 const wl_fixed_t fx = wl_fixed_from_double(static_cast<double>(ev.u.touch.x) * inv);
                 const wl_fixed_t fy = wl_fixed_from_double(static_cast<double>(ev.u.touch.y) * inv);
@@ -674,6 +707,18 @@ struct SeatManager::Impl {
             case WC_INPUT_TOUCH_UP: {
                 auto it = std::remove(active_touches.begin(), active_touches.end(), ev.u.touch.slot);
                 active_touches.erase(it, active_touches.end());
+                if (ev.u.touch.slot == touch_fallback_slot) {
+                    touch_fallback_slot = -1;
+                    wc_input_event_t btn{};
+                    btn.type = WC_INPUT_POINTER_BUTTON;
+                    btn.time_msec = ev.time_msec;
+                    btn.u.button.code = kLinuxBtnLeft;
+                    btn.u.button.value = 0;
+                    handle_pointer_button(btn);
+                }
+                if (touches.empty()) {
+                    break;
+                }
                 const uint32_t serial = next_serial();
                 for (wl_resource* t : touches) {
                     wl_touch_send_up(t, serial, ev.time_msec, ev.u.touch.slot);
@@ -688,6 +733,15 @@ struct SeatManager::Impl {
             }
             case WC_INPUT_TOUCH_CANCEL: {
                 active_touches.clear();
+                if (touch_fallback_slot >= 0) {
+                    touch_fallback_slot = -1;
+                    wc_input_event_t btn{};
+                    btn.type = WC_INPUT_POINTER_BUTTON;
+                    btn.time_msec = ev.time_msec;
+                    btn.u.button.code = kLinuxBtnLeft;
+                    btn.u.button.value = 0;
+                    handle_pointer_button(btn);
+                }
                 for (wl_resource* t : touches) {
                     wl_touch_send_cancel(t);
                 }
