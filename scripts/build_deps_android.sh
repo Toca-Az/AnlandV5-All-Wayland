@@ -72,8 +72,8 @@ c = '$TOOLCHAIN/aarch64-linux-android${API_LEVEL}-clang'
 cpp = '$TOOLCHAIN/aarch64-linux-android${API_LEVEL}-clang++'
 ar = '$TOOLCHAIN/llvm-ar'
 strip = '$TOOLCHAIN/llvm-strip'
-pkg-config = '/usr/bin/pkg-config'
-wayland-scanner = '/usr/bin/wayland-scanner'
+pkg-config = '$(command -v pkg-config)'
+wayland-scanner = '$(command -v wayland-scanner)'
 
 [built-in options]
 c_args = ['-fPIC']
@@ -87,39 +87,28 @@ endian = 'little'
 EOF
 
 echo "==> Building libffi for android-arm64..."
-LIBFFI_SRC="$ROOT_DIR/third_party/libffi"
-if [ -f "$LIBFFI_SRC/meson.build" ]; then
-    rm -rf "$BUILD_ROOT/libffi"
-    meson setup "$BUILD_ROOT/libffi" "$LIBFFI_SRC" \
-        --cross-file "$CROSS_FILE" \
-        --prefix="$PREFIX" \
-        -Ddefault_library=static \
-        -Dtests=false
-    ninja -C "$BUILD_ROOT/libffi" install
-else
-    if [ ! -f "$LIBFFI_SRC/configure" ]; then
-        (cd "$LIBFFI_SRC" && sed -i 's/\r$//' autogen.sh configure.ac Makefile.am && sh ./autogen.sh)
-    fi
-    sed -i 's/\r$//' "$LIBFFI_SRC/config.sub" "$LIBFFI_SRC/config.guess" "$LIBFFI_SRC/configure.host" "$LIBFFI_SRC/libtool-ldflags" "$LIBFFI_SRC/libtool-version" 2>/dev/null || true
-    rm -rf "$BUILD_ROOT/libffi"
-    mkdir -p "$BUILD_ROOT/libffi"
-    pushd "$BUILD_ROOT/libffi" >/dev/null
-    CC="$TOOLCHAIN/aarch64-linux-android${API_LEVEL}-clang" \
-    CXX="$TOOLCHAIN/aarch64-linux-android${API_LEVEL}-clang++" \
-    AR="$TOOLCHAIN/llvm-ar" \
-    RANLIB="$TOOLCHAIN/llvm-ranlib" \
-    STRIP="$TOOLCHAIN/llvm-strip" \
-    CFLAGS="-fPIC -O2" \
-    "$LIBFFI_SRC/configure" \
-        --host=aarch64-linux-android \
-        --prefix="$PREFIX" \
-        --enable-static \
-        --disable-shared \
-        --disable-docs
-    make -j"$(nproc)"
-    make install
-    popd >/dev/null
+if [ ! -f "$LIBFFI_SRC/configure" ]; then
+    (cd "$LIBFFI_SRC" && sed -i 's/\r$//' autogen.sh configure.ac Makefile.am && sh ./autogen.sh)
 fi
+sed -i 's/\r$//' "$LIBFFI_SRC/config.sub" "$LIBFFI_SRC/config.guess" "$LIBFFI_SRC/configure.host" "$LIBFFI_SRC/libtool-ldflags" "$LIBFFI_SRC/libtool-version" 2>/dev/null || true
+rm -rf "$BUILD_ROOT/libffi"
+mkdir -p "$BUILD_ROOT/libffi"
+pushd "$BUILD_ROOT/libffi" >/dev/null
+CC="$TOOLCHAIN/aarch64-linux-android${API_LEVEL}-clang" \
+CXX="$TOOLCHAIN/aarch64-linux-android${API_LEVEL}-clang++" \
+AR="$TOOLCHAIN/llvm-ar" \
+RANLIB="$TOOLCHAIN/llvm-ranlib" \
+STRIP="$TOOLCHAIN/llvm-strip" \
+CFLAGS="-fPIC -O2" \
+"$LIBFFI_SRC/configure" \
+    --host=aarch64-linux-android \
+    --prefix="$PREFIX" \
+    --enable-static \
+    --disable-shared \
+    --disable-docs
+make -j"$(nproc)"
+make install
+popd >/dev/null
 
 echo "==> Preparing host wayland-scanner pkg-config shim (1.24.0)..."
 mkdir -p "$BUILD_ROOT/host-prefix/lib/pkgconfig"
@@ -128,7 +117,7 @@ prefix=/usr
 exec_prefix=\${prefix}
 datarootdir=\${prefix}/share
 pkgdatadir=\${datarootdir}/wayland
-wayland_scanner=/usr/bin/wayland-scanner
+wayland_scanner=$(command -v wayland-scanner)
 
 Name: Wayland Scanner
 Description: Wayland scanner

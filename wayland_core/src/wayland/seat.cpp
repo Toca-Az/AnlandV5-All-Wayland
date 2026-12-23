@@ -590,6 +590,24 @@ struct SeatManager::Impl {
         }
     }
 
+    void emit_pointer_motion(uint32_t time_msec, float x, float y) noexcept {
+        wc_input_event_t motion{};
+        motion.type = WC_INPUT_POINTER_MOTION_ABS;
+        motion.time_msec = time_msec;
+        motion.u.motion.x = x;
+        motion.u.motion.y = y;
+        handle_pointer_motion(motion, true);
+    }
+
+    void emit_pointer_button(uint32_t time_msec, int32_t code, int32_t value) noexcept {
+        wc_input_event_t btn{};
+        btn.type = WC_INPUT_POINTER_BUTTON;
+        btn.time_msec = time_msec;
+        btn.u.button.code = code;
+        btn.u.button.value = value;
+        handle_pointer_button(btn);
+    }
+
     void handle_tablet_pointer_fallback(const wc_input_event_t& ev) noexcept {
         constexpr uint32_t kFlagProximity = 1U;
         constexpr uint32_t kFlagTipDown = 2U;
@@ -607,40 +625,20 @@ struct SeatManager::Impl {
         const uint32_t want_btns = in_prox ? ev.u.tablet.buttons : 0U;
 
         if (in_prox) {
-            wc_input_event_t motion{};
-            motion.type = WC_INPUT_POINTER_MOTION_ABS;
-            motion.time_msec = ev.time_msec;
-            motion.u.motion.x = ev.u.tablet.x;
-            motion.u.motion.y = ev.u.tablet.y;
-            handle_pointer_motion(motion, true);
+            emit_pointer_motion(ev.time_msec, ev.u.tablet.x, ev.u.tablet.y);
         }
 
         if (want_tip != tablet_fallback_tip_down) {
             tablet_fallback_tip_down = want_tip;
-            wc_input_event_t btn{};
-            btn.type = WC_INPUT_POINTER_BUTTON;
-            btn.time_msec = ev.time_msec;
-            btn.u.button.code = kLinuxBtnLeft;
-            btn.u.button.value = want_tip ? 1 : 0;
-            handle_pointer_button(btn);
+            emit_pointer_button(ev.time_msec, kLinuxBtnLeft, want_tip ? 1 : 0);
         }
 
         const uint32_t changed = tablet_fallback_buttons ^ want_btns;
         if ((changed & kBtnPrimary) != 0U) {
-            wc_input_event_t btn{};
-            btn.type = WC_INPUT_POINTER_BUTTON;
-            btn.time_msec = ev.time_msec;
-            btn.u.button.code = kLinuxBtnRight;
-            btn.u.button.value = (want_btns & kBtnPrimary) != 0U ? 1 : 0;
-            handle_pointer_button(btn);
+            emit_pointer_button(ev.time_msec, kLinuxBtnRight, (want_btns & kBtnPrimary) != 0U ? 1 : 0);
         }
         if ((changed & kBtnSecondary) != 0U) {
-            wc_input_event_t btn{};
-            btn.type = WC_INPUT_POINTER_BUTTON;
-            btn.time_msec = ev.time_msec;
-            btn.u.button.code = kLinuxBtnMiddle;
-            btn.u.button.value = (want_btns & kBtnSecondary) != 0U ? 1 : 0;
-            handle_pointer_button(btn);
+            emit_pointer_button(ev.time_msec, kLinuxBtnMiddle, (want_btns & kBtnSecondary) != 0U ? 1 : 0);
         }
         tablet_fallback_buttons = want_btns;
     }
@@ -659,19 +657,8 @@ struct SeatManager::Impl {
                 if (touches.empty()) {
                     if (touch_fallback_slot < 0) {
                         touch_fallback_slot = ev.u.touch.slot;
-                        wc_input_event_t motion{};
-                        motion.type = WC_INPUT_POINTER_MOTION_ABS;
-                        motion.time_msec = ev.time_msec;
-                        motion.u.motion.x = ev.u.touch.x;
-                        motion.u.motion.y = ev.u.touch.y;
-                        handle_pointer_motion(motion, true);
-
-                        wc_input_event_t btn{};
-                        btn.type = WC_INPUT_POINTER_BUTTON;
-                        btn.time_msec = ev.time_msec;
-                        btn.u.button.code = kLinuxBtnLeft;
-                        btn.u.button.value = 1;
-                        handle_pointer_button(btn);
+                        emit_pointer_motion(ev.time_msec, ev.u.touch.x, ev.u.touch.y);
+                        emit_pointer_button(ev.time_msec, kLinuxBtnLeft, 1);
                     }
                     break;
                 }
@@ -687,12 +674,7 @@ struct SeatManager::Impl {
             case WC_INPUT_TOUCH_MOTION: {
                 if (touches.empty()) {
                     if (ev.u.touch.slot == touch_fallback_slot) {
-                        wc_input_event_t motion{};
-                        motion.type = WC_INPUT_POINTER_MOTION_ABS;
-                        motion.time_msec = ev.time_msec;
-                        motion.u.motion.x = ev.u.touch.x;
-                        motion.u.motion.y = ev.u.touch.y;
-                        handle_pointer_motion(motion, true);
+                        emit_pointer_motion(ev.time_msec, ev.u.touch.x, ev.u.touch.y);
                     }
                     break;
                 }
@@ -709,12 +691,7 @@ struct SeatManager::Impl {
                 active_touches.erase(it, active_touches.end());
                 if (ev.u.touch.slot == touch_fallback_slot) {
                     touch_fallback_slot = -1;
-                    wc_input_event_t btn{};
-                    btn.type = WC_INPUT_POINTER_BUTTON;
-                    btn.time_msec = ev.time_msec;
-                    btn.u.button.code = kLinuxBtnLeft;
-                    btn.u.button.value = 0;
-                    handle_pointer_button(btn);
+                    emit_pointer_button(ev.time_msec, kLinuxBtnLeft, 0);
                 }
                 if (touches.empty()) {
                     break;
@@ -735,12 +712,7 @@ struct SeatManager::Impl {
                 active_touches.clear();
                 if (touch_fallback_slot >= 0) {
                     touch_fallback_slot = -1;
-                    wc_input_event_t btn{};
-                    btn.type = WC_INPUT_POINTER_BUTTON;
-                    btn.time_msec = ev.time_msec;
-                    btn.u.button.code = kLinuxBtnLeft;
-                    btn.u.button.value = 0;
-                    handle_pointer_button(btn);
+                    emit_pointer_button(ev.time_msec, kLinuxBtnLeft, 0);
                 }
                 for (wl_resource* t : touches) {
                     wl_touch_send_cancel(t);

@@ -119,6 +119,13 @@ struct WindowSync {
     std::condition_variable cv;
     bool done{false};
     wc_status_t status{WC_OK};
+
+    void complete(wc_status_t st) noexcept {
+        std::lock_guard<std::mutex> lock(mtx);
+        status = st;
+        done = true;
+        cv.notify_one();
+    }
 };
 
 enum class CoreCommandType : uint8_t {
@@ -194,13 +201,6 @@ public:
     [[nodiscard]] bool try_direct_scanout(PendingCommit& commit) noexcept;
     [[nodiscard]] bool submit_vk_frame(PendingCommit& commit) noexcept;
     void drain_scanout_releases(class ExplicitSyncManager* sync_mgr) noexcept;
-    [[nodiscard]] bool render_frame(const DmabufDesc& buf,
-                                    int32_t damage_x,
-                                    int32_t damage_y,
-                                    int32_t damage_w,
-                                    int32_t damage_h,
-                                    bool full_damage,
-                                    UniqueFd& out_release_fence) noexcept;
     [[nodiscard]] bool render_shm_frame(const uint8_t* data,
                                         uint32_t width,
                                         uint32_t height,
@@ -245,13 +245,9 @@ public:
     [[nodiscard]] bool init(wl_display* display,
                             wl_event_loop* loop,
                             wc_core* core) noexcept;
-    void set_pending_acquire_fence(wl_resource* surface_res, UniqueFd fence) noexcept;
     [[nodiscard]] UniqueFd take_pending_acquire_fence(wl_resource* surface_res) noexcept;
-    void set_pending_release_resource(wl_resource* surface_res,
-                                      wl_resource* release_res) noexcept;
     [[nodiscard]] wl_resource* take_pending_release_resource(wl_resource* surface_res) noexcept;
     void submit_frame(PendingCommit&& commit) noexcept;
-    void watch_release_fence(wl_resource* buffer_res, UniqueFd release_fd) noexcept;
     void complete_buffer_release(wl_resource* buffer_res,
                                  wl_resource* release_res,
                                  UniqueFd release_fd) noexcept;
@@ -281,7 +277,6 @@ public:
     void notify_frame_presented(uint32_t time_msec) noexcept;
     void on_vsync_wakeup() noexcept;
     void on_window_attached() noexcept;
-    [[nodiscard]] wl_resource* active_surface() const noexcept;
     void on_client_disconnected() noexcept;
 
 private:

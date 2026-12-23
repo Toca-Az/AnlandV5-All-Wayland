@@ -1717,30 +1717,33 @@ static void fill_axis_range_record(struct igrab_rec *rec, int idx,
     rec->aux[0] = range->max;
 }
 
-static int send_axis_ranges(int sock, int idx)
+static int send_axis_ranges_impl(int sock, int idx, int blocking)
 {
     const struct dev_entry *de = &g_devs[idx];
     for (int i = 0; i < de->tablet_range_count; i++) {
         struct igrab_rec rec;
         fill_axis_range_record(&rec, idx, &de->tablet_ranges[i]);
-        if (send_rec(sock, &rec) < 0)
-            return -1;
-        if (g_pending_len != 0 || g_need_resync)
-            return 0;
+        if (blocking) {
+            if (send_all(sock, &rec, sizeof(rec)) < 0)
+                return -1;
+        } else {
+            if (send_rec(sock, &rec) < 0)
+                return -1;
+            if (g_pending_len != 0 || g_need_resync)
+                return 0;
+        }
     }
-    return 1;
+    return blocking ? 0 : 1;
+}
+
+static int send_axis_ranges(int sock, int idx)
+{
+    return send_axis_ranges_impl(sock, idx, 0);
 }
 
 static int send_axis_ranges_blocking(int sock, int idx)
 {
-    const struct dev_entry *de = &g_devs[idx];
-    for (int i = 0; i < de->tablet_range_count; i++) {
-        struct igrab_rec rec;
-        fill_axis_range_record(&rec, idx, &de->tablet_ranges[i]);
-        if (send_all(sock, &rec, sizeof(rec)) < 0)
-            return -1;
-    }
-    return 0;
+    return send_axis_ranges_impl(sock, idx, 1);
 }
 
 /* Reuse a detached device id before growing the table. The Java side only sees
@@ -2077,38 +2080,10 @@ static int should_poll_device_events(const struct dev_entry *entry)
     return entry->cls != IGRAB_CLASS_GAMEPAD || entry->toggle_capable;
 }
 
-int main(int argc, char **argv)
+static int parse_session_args(int argc, char **argv, const char **out_bridge, int *out_toggle)
 {
-    if (argc == 3 && strcmp(argv[1], "--android-mask-lease") == 0) {
-        char *end;
-        long fd = strtol(argv[2], &end, 10);
-        if (!argv[2][0] || *end || fd <= STDERR_FILENO || fd > INT_MAX)
-            return 2;
-        signal(SIGPIPE, SIG_IGN);
-        signal(SIGTERM, on_signal);
-        signal(SIGINT, on_signal);
-        signal(SIGHUP, on_signal);
-        return run_android_mask_lease((int)fd);
-    }
-
-    /* Enumeration mode: no socket, no toggle, and nothing grabbed. Used by
-     * Settings, which has to list every node without disturbing a session. */
-    if (argc >= 2 && strcmp(argv[1], "--list") == 0)
-        return list_devices();
-
-    if (argc < 3) {
-        LOGE("usage: %s <bridge_socket> <toggle_scancode> [nodes=...] [exclude=...]",
-             argv[0]);
-        return 1;
-    }
-
-    const char *bridge = argv[1];
-    int toggle = atoi(argv[2]);
-    /* Everything past the toggle is a keyword argument. Unknown ones are
-     * ignored so a newer app can talk to an older helper built before they
-     * existed. A malformed list is refused outright: silently dropping a bad
-     * exclusion would hand a node to this session that the caller believes it
-     * kept away. */
+    *out_bridge = argv[1];
+    *out_toggle = atoi(argv[2]);
     for (int i = 3; i < argc; i++) {
         if (strncmp(argv[i], "nodes=", 6) == 0) {
             if (parse_node_argument(argv[i] + 6, &g_selected, 0) != 0) {
@@ -2140,6 +2115,37 @@ int main(int argc, char **argv)
             }
         }
     }
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 3 && strcmp(argv[1], "--android-mask-lease") == 0) {
+        char *end;
+        long fd = strtol(argv[2], &end, 10);
+        if (!argv[2][0] || *end || fd <= STDERR_FILENO || fd > INT_MAX)
+            return 2;
+        signal(SIGPIPE, SIG_IGN);
+        signal(SIGTERM, on_signal);
+        signal(SIGINT, on_signal);
+        signal(SIGHUP, on_signal);
+        return run_android_mask_lease((int)fd);
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "--list") == 0)
+        return list_devices();
+
+    if (argc < 3) {
+        LOGE("usage: %s <bridge_socket> <toggle_scancode> [nodes=...] [exclude=...]",
+             argv[0]);
+        return 1;
+    }
+
+    const char *bridge = NULL;
+    int toggle = 0;
+    int parse_rc = parse_session_args(argc, argv, &bridge, &toggle);
+    if (parse_rc != 0)
+        return parse_rc;
 
     /* Gold-only and keyboard-only leave touch, Android gestures and hardware
      * buttons available. They can auto-enter without a binding; EOF, heartbeat

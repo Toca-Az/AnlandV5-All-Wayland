@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "native_audio.h"
+#include "socket_utils.h"
 #include "tracy_zones.h"
 
 #include <aaudio/AAudio.h>
@@ -123,38 +124,6 @@ static void audio_arm_idle_timer(struct audio_bridge *b, int delay_ms)
         its.it_value.tv_nsec = (long)(delay_ms % 1000) * 1000000L;
     }
     (void)timerfd_settime(b->idle_tfd, 0, &its, NULL);
-}
-
-static int audio_open_listener(const char *path)
-{
-    if (!path || path[0] == '\0')
-        return -1;
-    int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (fd < 0)
-        return -1;
-    struct sockaddr_un addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sun_family = AF_UNIX;
-    if (strlen(path) >= sizeof(addr.sun_path)) {
-        close(fd);
-        return -1;
-    }
-    strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
-    unlink(path);
-    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        LOGE("bind audio socket %s failed: %s", path, strerror(errno));
-        close(fd);
-        return -1;
-    }
-    chmod(path, 0666);
-    if (listen(fd, 4) < 0) {
-        LOGE("listen audio socket %s failed: %s", path, strerror(errno));
-        unlink(path);
-        close(fd);
-        return -1;
-    }
-    LOGI("independent audio socket listening on %s", path);
-    return fd;
 }
 
 /* ---- playback ring helpers ---- */
@@ -779,6 +748,43 @@ static void on_audio_client_event(int fd, uint32_t mask, void *userdata)
     }
 }
 
+static void audio_close_streams(struct audio_bridge *b)
+{
+    if (!b)
+        return;
+    close_play_stream(b, true);
+    if (b->rec) {
+        AAudioStream_requestStop(b->rec);
+        AAudioStream_close(b->rec);
+        b->rec = NULL;
+    }
+    b->mic_started = false;
+}
+
+static void audio_ensure_streams(struct audio_bridge *b)
+{
+    if (!b)
+        return;
+    if (!b->play) {
+        b->play_rate = 48000;
+        b->play_channels = WANT_PLAY_CHANNELS;
+        b->resend_formats = true;
+        b->play_error = false;
+        open_play_stream(b, true);
+    }
+    if (!b->rec) {
+        b->cap_rate = 48000;
+        b->cap_channels = WANT_CAP_CHANNELS;
+        b->rec = open_stream(b, AAUDIO_DIRECTION_INPUT, WANT_CAP_CHANNELS);
+        if (b->rec) {
+            b->cap_rate = AAudioStream_getSampleRate(b->rec);
+            b->cap_channels = AAudioStream_getChannelCount(b->rec);
+        }
+    }
+    LOGI("device formats: playback %d Hz x%d, capture %d Hz x%d",
+         b->play_rate, b->play_channels, b->cap_rate, b->cap_channels);
+}
+
 static void on_audio_listen_event(int fd, uint32_t mask, void *userdata)
 {
     (void)mask;
@@ -798,6 +804,7 @@ static void on_audio_listen_event(int fd, uint32_t mask, void *userdata)
         return;
     }
     LOGI("independent audio client connected (fd=%d)", cfd);
+    audio_ensure_streams(b);
     audio_announce_formats(b);
     sync_mic_state(b);
 }
@@ -848,27 +855,7 @@ void audio_start(audio_bridge *b, wc_core_t *core)
     b->wake_efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     b->idle_tfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
     if (b->socket_path[0] != '\0')
-        b->listen_fd = audio_open_listener(b->socket_path);
-
-    /* Keep the output stream running and silence-fed. Short Linux UI sounds then
-     * arrive into a hot Android mixer instead of waking a cold one-shot stream. */
-    b->play_rate = 48000;
-    b->play_channels = WANT_PLAY_CHANNELS;
-    b->resend_formats = true;
-    b->play_error = false;
-    open_play_stream(b, true);
-
-    /* Open the input stream even before the mic is enabled; it is started/stopped
-     * by sync_mic_state() on the wayland_core epoll thread. */
-    b->cap_rate = 48000;
-    b->cap_channels = WANT_CAP_CHANNELS;
-    b->rec = open_stream(b, AAUDIO_DIRECTION_INPUT, WANT_CAP_CHANNELS);
-    if (b->rec) {
-        b->cap_rate = AAudioStream_getSampleRate(b->rec);
-        b->cap_channels = AAudioStream_getChannelCount(b->rec);
-    }
-    LOGI("device formats: playback %d Hz x%d, capture %d Hz x%d",
-         b->play_rate, b->play_channels, b->cap_rate, b->cap_channels);
+        b->listen_fd = open_unix_listener(b->socket_path, SOCK_SEQPACKET, TAG);
 
     b->running = true;
     if (b->wake_efd >= 0)
@@ -878,8 +865,8 @@ void audio_start(audio_bridge *b, wc_core_t *core)
     if (b->listen_fd >= 0)
         b->listen_watch = wc_watch_fd(core, b->listen_fd, WC_EVENT_READABLE, on_audio_listen_event, b);
 
-    LOGI("audio bridge started on wayland_core epoll (play=%p rec=%p listen=%d)",
-         (void *)b->play, (void *)b->rec, b->listen_fd);
+    LOGI("audio bridge listening on wayland_core epoll (lazy streams, listen=%d)",
+         b->listen_fd);
 }
 
 void audio_stop(audio_bridge *b)
@@ -920,13 +907,7 @@ void audio_stop(audio_bridge *b)
         b->wake_efd = -1;
     }
 
-    close_play_stream(b, true);
-    if (b->rec) {
-        AAudioStream_requestStop(b->rec);
-        AAudioStream_close(b->rec);
-        b->rec = NULL;
-    }
-    b->mic_started = false;
+    audio_close_streams(b);
     free(b->play_ring);
     b->play_ring = NULL;
     b->play_ring_size = 0;

@@ -22,6 +22,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "socket_utils.h"
 #include "tracy_zones.h"
 
 #define TAG "AnlandCam"
@@ -397,34 +398,25 @@ static void on_session_active(void *context, ACameraCaptureSession *s) { (void)c
 static void cam_stop_locked(int id);
 static void cam_pause_locked(int id);
 
-static void cam_start_locked(int id, int width, int height)
+static bool cam_try_resume_standby_locked(int id, int w, int h)
 {
-    /* If another camera is open/in-standby, close it to free Qualcomm ISP concurrent stream limits */
-    for (int other = 0; other < g_cam.num_cameras; other++) {
-        if (other != id && g_cam.device[other]) {
-            LOGI("start: closing other camera %d before opening %d", other, id);
-            cam_stop_locked(other);
-        }
+    if (!g_cam.hot_standby[id] || !g_cam.session[id] || !g_cam.request[id] ||
+        g_cam.cur_w[id] != w || g_cam.cur_h[id] != h) {
+        return false;
     }
-
-    int w = (width  > 0) ? width  : g_cam.max_w[id];
-    int h = (height > 0) ? height : g_cam.max_h[id];
-    if (w <= 0) w = 1;
-    if (h <= 0) h = 1;
-
-    /* Check if we can resume directly from Hot Standby (<1ms wake-up) */
-    if (g_cam.hot_standby[id] && g_cam.session[id] && g_cam.request[id] &&
-        g_cam.cur_w[id] == w && g_cam.cur_h[id] == h) {
-        camera_status_t cs = ACameraCaptureSession_setRepeatingRequest(
-                g_cam.session[id], NULL, 1, &g_cam.request[id], NULL);
-        if (cs == ACAMERA_OK) {
-            g_cam.hot_standby[id] = false;
-            LOGI("start: camera %d resumed from hot standby %dx%d (instant wake)", id, w, h);
-            return;
-        }
-        LOGE("start: camera %d hot standby resume failed: %d, falling back to full open", id, cs);
+    camera_status_t cs = ACameraCaptureSession_setRepeatingRequest(
+            g_cam.session[id], NULL, 1, &g_cam.request[id], NULL);
+    if (cs == ACAMERA_OK) {
+        g_cam.hot_standby[id] = false;
+        LOGI("start: camera %d resumed from hot standby %dx%d (instant wake)", id, w, h);
+        return true;
     }
+    LOGE("start: camera %d hot standby resume failed: %d, falling back to full open", id, cs);
+    return false;
+}
 
+static void cam_open_pipeline_locked(int id, int w, int h)
+{
     cam_stop_locked(id);   /* tear down any prior pipeline first */
 
     media_status_t ms = AImageReader_newWithUsage(
@@ -502,6 +494,27 @@ static void cam_start_locked(int id, int width, int height)
     g_cam.cur_h[id] = h;
     g_cam.hot_standby[id] = false;
     LOGI("start: camera %d started %dx%d", id, w, h);
+}
+
+static void cam_start_locked(int id, int width, int height)
+{
+    /* If another camera is open/in-standby, close it to free Qualcomm ISP concurrent stream limits */
+    for (int other = 0; other < g_cam.num_cameras; other++) {
+        if (other != id && g_cam.device[other]) {
+            LOGI("start: closing other camera %d before opening %d", other, id);
+            cam_stop_locked(other);
+        }
+    }
+
+    int w = (width  > 0) ? width  : g_cam.max_w[id];
+    int h = (height > 0) ? height : g_cam.max_h[id];
+    if (w <= 0) w = 1;
+    if (h <= 0) h = 1;
+
+    if (cam_try_resume_standby_locked(id, w, h)) {
+        return;
+    }
+    cam_open_pipeline_locked(id, w, h);
 }
 
 static void cam_pause_locked(int id)
@@ -697,38 +710,6 @@ static void stream_handle_msg(struct camera_client *c, int cam, const struct cam
  * the shared slot's pending count so the reader can overwrite it once all readers finish.
  */
 static struct camera_client *camera_client_create_ex(void *owner, bool standalone);
-
-static int cam_open_listener(const char *path)
-{
-    if (!path || path[0] == '\0')
-        return -1;
-    int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (fd < 0)
-        return -1;
-    struct sockaddr_un addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sun_family = AF_UNIX;
-    if (strlen(path) >= sizeof(addr.sun_path)) {
-        close(fd);
-        return -1;
-    }
-    strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
-    unlink(path);
-    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        LOGE("bind camera socket %s failed: %s", path, strerror(errno));
-        close(fd);
-        return -1;
-    }
-    chmod(path, 0666);
-    if (listen(fd, 4) < 0) {
-        LOGE("listen camera socket %s failed: %s", path, strerror(errno));
-        unlink(path);
-        close(fd);
-        return -1;
-    }
-    LOGI("independent camera socket listening on %s", path);
-    return fd;
-}
 
 static void cam_accept_standalone_clients(int lfd)
 {
@@ -967,14 +948,6 @@ static struct camera_client *camera_client_create_ex(void *owner, bool standalon
     return c;
 }
 
-/* Focus no longer affects frame delivery -- every recorder gets the real frame from
- * the shared buffer -- but the JNI/Java path (nativeSetFocused) still calls this, so
- * keep it as a harmless no-op. */
-void camera_set_focus(void *owner)
-{
-    (void)owner;
-}
-
 void camera_release_client(void *owner)
 {
     pthread_mutex_lock(&g_cam.clients_lock);
@@ -1008,32 +981,20 @@ Java_com_anland_consumer_CameraServices_nativeDestroyCameraService(
 
 /* --- lifecycle --- */
 
-bool camera_service_is_ready(void) { return g_cam.ready; }
-
-static struct camera_client **cam_snapshot_clients(size_t *out_count)
+static void cam_arm_listen_watch(wc_core_t *watch_core, int watch_fd)
 {
-    *out_count = 0;
-    pthread_mutex_lock(&g_cam.clients_lock);
-    size_t count = 0;
-    for (size_t i = 0; i < g_cam.clients_cap; i++) {
-        if (g_cam.clients[i])
-            count++;
+    if (!watch_core || watch_fd < 0)
+        return;
+    wc_fd_watch_t *w = wc_watch_fd(
+        watch_core, watch_fd, WC_EVENT_READABLE, on_cam_listen_event, NULL);
+    pthread_mutex_lock(&s_cam_sock_lock);
+    if (g_cam.core == watch_core && g_cam.listen_fd == watch_fd && !g_cam.listen_watch) {
+        g_cam.listen_watch = w;
+        w = NULL;
     }
-    if (count == 0) {
-        pthread_mutex_unlock(&g_cam.clients_lock);
-        return NULL;
-    }
-    struct camera_client **snap = calloc(count, sizeof(*snap));
-    if (snap) {
-        size_t idx = 0;
-        for (size_t i = 0; i < g_cam.clients_cap; i++) {
-            if (g_cam.clients[i])
-                snap[idx++] = g_cam.clients[i];
-        }
-        *out_count = idx;
-    }
-    pthread_mutex_unlock(&g_cam.clients_lock);
-    return snap;
+    pthread_mutex_unlock(&s_cam_sock_lock);
+    if (w)
+        wc_unwatch_fd(watch_core, w);
 }
 
 void camera_service_set_socket_path(const char *path)
@@ -1051,25 +1012,14 @@ void camera_service_set_socket_path(const char *path)
     const char *new_path = path ? path : "";
     if (strcmp(s_cam_socket_path, new_path) == 0) {
         if (g_cam.ready && g_cam.listen_fd < 0 && s_cam_socket_path[0] != '\0') {
-            g_cam.listen_fd = cam_open_listener(s_cam_socket_path);
+            g_cam.listen_fd = open_unix_listener(s_cam_socket_path, SOCK_SEQPACKET, TAG);
         }
         if (g_cam.ready && g_cam.core && g_cam.listen_fd >= 0 && !g_cam.listen_watch) {
             watch_core = g_cam.core;
             new_fd = g_cam.listen_fd;
         }
         pthread_mutex_unlock(&s_cam_sock_lock);
-        if (watch_core && new_fd >= 0) {
-            wc_fd_watch_t *w = wc_watch_fd(
-                watch_core, new_fd, WC_EVENT_READABLE, on_cam_listen_event, NULL);
-            pthread_mutex_lock(&s_cam_sock_lock);
-            if (g_cam.core == watch_core && g_cam.listen_fd == new_fd && !g_cam.listen_watch) {
-                g_cam.listen_watch = w;
-                w = NULL;
-            }
-            pthread_mutex_unlock(&s_cam_sock_lock);
-            if (w)
-                wc_unwatch_fd(watch_core, w);
-        }
+        cam_arm_listen_watch(watch_core, new_fd);
         return;
     }
 
@@ -1085,7 +1035,7 @@ void camera_service_set_socket_path(const char *path)
     }
     snprintf(s_cam_socket_path, sizeof(s_cam_socket_path), "%s", new_path);
     if (g_cam.ready && s_cam_socket_path[0] != '\0') {
-        g_cam.listen_fd = cam_open_listener(s_cam_socket_path);
+        g_cam.listen_fd = open_unix_listener(s_cam_socket_path, SOCK_SEQPACKET, TAG);
         if (g_cam.core && g_cam.listen_fd >= 0 && !g_cam.listen_watch) {
             watch_core = g_cam.core;
             new_fd = g_cam.listen_fd;
@@ -1100,18 +1050,7 @@ void camera_service_set_socket_path(const char *path)
         if (old_path[0] != '\0')
             unlink(old_path);
     }
-    if (watch_core && new_fd >= 0) {
-        wc_fd_watch_t *w = wc_watch_fd(
-            watch_core, new_fd, WC_EVENT_READABLE, on_cam_listen_event, NULL);
-        pthread_mutex_lock(&s_cam_sock_lock);
-        if (g_cam.core == watch_core && g_cam.listen_fd == new_fd && !g_cam.listen_watch) {
-            g_cam.listen_watch = w;
-            w = NULL;
-        }
-        pthread_mutex_unlock(&s_cam_sock_lock);
-        if (w)
-            wc_unwatch_fd(watch_core, w);
-    }
+    cam_arm_listen_watch(watch_core, new_fd);
 }
 
 void camera_service_attach_core(wc_core_t *core)
@@ -1137,25 +1076,14 @@ void camera_service_attach_core(wc_core_t *core)
     }
     pthread_mutex_unlock(&s_cam_sock_lock);
 
-    if (watch_core && watch_fd >= 0) {
-        wc_fd_watch_t *w = wc_watch_fd(
-            watch_core, watch_fd, WC_EVENT_READABLE, on_cam_listen_event, NULL);
-        pthread_mutex_lock(&s_cam_sock_lock);
-        if (g_cam.core == watch_core && g_cam.listen_fd == watch_fd && !g_cam.listen_watch) {
-            g_cam.listen_watch = w;
-            w = NULL;
-        }
-        pthread_mutex_unlock(&s_cam_sock_lock);
-        if (w)
-            wc_unwatch_fd(watch_core, w);
-    }
+    cam_arm_listen_watch(watch_core, watch_fd);
 
-    size_t count = 0;
-    struct camera_client **snap = cam_snapshot_clients(&count);
+    int count = 0;
+    struct camera_client **snap = snapshot_clients(&count);
     if (snap) {
-        for (size_t i = 0; i < count; i++)
+        for (int i = 0; i < count; i++)
             cam_attach_client_watches(snap[i], core);
-        free(snap);
+        release_snapshot(snap, count);
     }
 }
 
@@ -1181,12 +1109,12 @@ void camera_service_detach_core(wc_core_t *core)
     if (old_watch)
         wc_unwatch_fd(core, old_watch);
 
-    size_t count = 0;
-    struct camera_client **snap = cam_snapshot_clients(&count);
+    int count = 0;
+    struct camera_client **snap = snapshot_clients(&count);
     if (snap) {
-        for (size_t i = 0; i < count; i++)
+        for (int i = 0; i < count; i++)
             cam_detach_client_watches(snap[i], core);
-        free(snap);
+        release_snapshot(snap, count);
     }
     g_cam.core = NULL;
 }
@@ -1275,7 +1203,7 @@ int camera_service_init(void)
 
     pthread_mutex_lock(&s_cam_sock_lock);
     if (s_cam_socket_path[0] != '\0')
-        g_cam.listen_fd = cam_open_listener(s_cam_socket_path);
+        g_cam.listen_fd = open_unix_listener(s_cam_socket_path, SOCK_SEQPACKET, TAG);
     pthread_mutex_unlock(&s_cam_sock_lock);
 
     g_cam.running = true;

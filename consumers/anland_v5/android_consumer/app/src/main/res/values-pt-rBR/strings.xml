@@ -136,13 +136,6 @@
     <string name="root_hint">Executa um helper root (su) que conecta no socket e passa a conexão de volta para o app. Faz efeito na próxima sessão (Reabra o app).</string>
     <string name="topapp_switch">Ativar escalonamento em primeiro plano (root)</string>
     <string name="topapp_hint">Dá ao desktop Linux prioridade de CPU de primeiro plano do Android. Selecione o escopo de escalonamento abaixo; as mudanças têm efeito na próxima conexão.</string>
-    <string name="topapp_mode_label">Escopo do escalonamento em primeiro plano</string>
-    <string-array name="topapp_mode_options">
-        <item>1 - Aplicativo em foco</item>
-        <item>2 - Sessão completa do desktop</item>
-    </string-array>
-    <string name="topapp_mode_focused_hint">Modo 1: Mantém o KWin e o escopo do aplicativo ativo em top-app. Processos existentes nesse escopo e processos filhos são incluídos; o aplicativo anterior é restaurado quando o foco muda.</string>
-    <string name="topapp_mode_whole_hint">Modo 2: Move toda a árvore de processos do desktop do Anland para top-app até a desconexão. Aplicativos e serviços em segundo plano também são priorizados, usando mais energia mas dando à sessão prioridade máxima.</string>
     <string name="topapp_stops_label">Nomes de processos para parar a varredura (opcional)</string>
     <string name="topapp_stops_hint">ex: systemd:init (separado por \":\"); vazio usa os padrões embutidos</string>
     <string name="mic_switch">Encaminha o microfone para o desktop</string>

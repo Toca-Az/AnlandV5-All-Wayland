@@ -609,23 +609,9 @@ public class SettingsActivity extends Activity {
     private void buildVirtualKeyboardSection(LinearLayout root) {
         addSectionHeader(root, R.string.section_virtual_keyboard, 0);
 
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        Switch splitKeyboardSwitch = new Switch(this);
-        splitKeyboardSwitch.setText(R.string.landscape_split_keyboard);
-        splitKeyboardSwitch.setTextSize(14);
-        splitKeyboardSwitch.setPadding(0, dp(8), 0, 0);
-        splitKeyboardSwitch.setChecked(prefs.getBoolean(KEY_LANDSCAPE_SPLIT_ARC, true));
-        splitKeyboardSwitch.setOnCheckedChangeListener((v, checked) ->
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                .putBoolean(KEY_LANDSCAPE_SPLIT_ARC, checked).apply());
-        root.addView(splitKeyboardSwitch);
-
-        TextView splitKeyboardHint = new TextView(this);
-        splitKeyboardHint.setText(R.string.landscape_split_keyboard_hint);
-        splitKeyboardHint.setTextSize(12);
-        splitKeyboardHint.setTextColor(Color.GRAY);
-        splitKeyboardHint.setPadding(0, dp(4), 0, dp(8));
-        root.addView(splitKeyboardHint);
+        addPrefSwitch(root, R.string.landscape_split_keyboard,
+                R.string.landscape_split_keyboard_hint,
+                KEY_LANDSCAPE_SPLIT_ARC, true, 8, 8);
 
         Button customizeWingsButton = new Button(this);
         customizeWingsButton.setText(R.string.customize_keyboard_wings);
@@ -633,6 +619,7 @@ public class SettingsActivity extends Activity {
         root.addView(customizeWingsButton, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         TextView handednessLabel = new TextView(this);
         handednessLabel.setText(R.string.keyboard_handedness);
         handednessLabel.setTextSize(14);
@@ -677,32 +664,11 @@ public class SettingsActivity extends Activity {
         });
         root.addView(themeSpinner);
 
-        Switch hapticSwitch = new Switch(this);
-        hapticSwitch.setText(R.string.keyboard_haptic_feedback);
-        hapticSwitch.setTextSize(14);
-        hapticSwitch.setPadding(0, dp(8), 0, 0);
-        hapticSwitch.setChecked(prefs.getBoolean(KEY_HAPTIC_FEEDBACK, true));
-        hapticSwitch.setOnCheckedChangeListener((v, checked) ->
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                .putBoolean(KEY_HAPTIC_FEEDBACK, checked).apply());
-        root.addView(hapticSwitch);
+        addPrefSwitch(root, R.string.keyboard_haptic_feedback, null,
+                KEY_HAPTIC_FEEDBACK, true, 8, 0);
 
-        Switch hudSwitch = new Switch(this);
-        hudSwitch.setText(R.string.hud_controls_switch);
-        hudSwitch.setTextSize(14);
-        hudSwitch.setPadding(0, dp(16), 0, 0);
-        hudSwitch.setChecked(prefs.getBoolean(KEY_USE_HUD_OVERLAY, true));
-        hudSwitch.setOnCheckedChangeListener((v, checked) ->
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                .putBoolean(KEY_USE_HUD_OVERLAY, checked).apply());
-        root.addView(hudSwitch);
-
-        TextView hudHint = new TextView(this);
-        hudHint.setText(R.string.hud_controls_hint);
-        hudHint.setTextSize(12);
-        hudHint.setTextColor(Color.GRAY);
-        hudHint.setPadding(0, dp(4), 0, dp(8));
-        root.addView(hudHint);
+        addPrefSwitch(root, R.string.hud_controls_switch, R.string.hud_controls_hint,
+                KEY_USE_HUD_OVERLAY, true, 16, 8);
 
         Button editHudButton = new Button(this);
         editHudButton.setText(R.string.hud_edit_layout);
@@ -1036,185 +1002,39 @@ public class SettingsActivity extends Activity {
         // 1. 基础控制
         addSectionHeader(root, R.string.touchpad_section_basic, 0);
 
-        Switch touchpadModeSwitch = new Switch(this);
-        touchpadModeSwitch.setText(R.string.touchpad_mode_switch);
-        touchpadModeSwitch.setTextSize(14);
-        touchpadModeSwitch.setPadding(0, dp(4), 0, 0);
-        touchpadModeSwitch.setChecked(prefs.getBoolean(KEY_TOUCHPAD_MODE, false));
-        touchpadModeSwitch.setOnCheckedChangeListener((v, checked) ->
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                        .putBoolean(KEY_TOUCHPAD_MODE, checked).apply());
-        root.addView(touchpadModeSwitch);
-
-        TextView touchpadHint = new TextView(this);
-        touchpadHint.setText(R.string.touchpad_hint);
-        touchpadHint.setTextSize(12);
-        touchpadHint.setTextColor(Color.GRAY);
-        touchpadHint.setPadding(0, dp(4), 0, dp(12));
-        root.addView(touchpadHint);
+        addPrefSwitch(root, R.string.touchpad_mode_switch, R.string.touchpad_hint,
+                KEY_TOUCHPAD_MODE, false, 4, 12);
 
         // External mouse pointer capture. Opt-in because it switches Android's
         // mouse event mode from absolute coordinates to relative motion.
-        Switch pointerCaptureSwitch = new Switch(this);
-        pointerCaptureSwitch.setText(R.string.pointer_capture_switch);
-        pointerCaptureSwitch.setTextSize(14);
-        pointerCaptureSwitch.setPadding(0, dp(8), 0, 0);
-        pointerCaptureSwitch.setChecked(prefs.getBoolean(KEY_POINTER_CAPTURE, false));
-        pointerCaptureSwitch.setOnCheckedChangeListener((v, checked) ->
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                        .putBoolean(KEY_POINTER_CAPTURE, checked).apply());
-        root.addView(pointerCaptureSwitch);
-
-        TextView pointerCaptureHint = new TextView(this);
-        pointerCaptureHint.setText(R.string.pointer_capture_hint);
-        pointerCaptureHint.setTextSize(12);
-        pointerCaptureHint.setTextColor(Color.GRAY);
-        pointerCaptureHint.setPadding(0, dp(4), 0, dp(12));
-        root.addView(pointerCaptureHint);
+        addPrefSwitch(root, R.string.pointer_capture_switch, R.string.pointer_capture_hint,
+                KEY_POINTER_CAPTURE, false, 8, 12);
 
         // 鼠标/触控板灵敏度 —— 范围 0.5 ~ 10.0
-        LinearLayout accelLayout = new LinearLayout(this);
-        accelLayout.setOrientation(LinearLayout.VERTICAL);
-        accelLayout.setPadding(0, dp(8), 0, dp(12));
-
-        TextView accelLabel = new TextView(this);
-        accelLabel.setText(R.string.mouse_sensitivity_label);
-        accelLabel.setTextSize(14);
-        accelLayout.addView(accelLabel);
-
-        final TextView accelValue = new TextView(this);
-        accelValue.setTextSize(14);
-        accelValue.setTextColor(Color.BLUE);
-        accelLayout.addView(accelValue);
-
-        SeekBar accelSeek = new SeekBar(this);
-        accelSeek.setMax(190); // 0.5 ~ 10.0 step 0.05
-        float curAccel = prefs.getFloat(KEY_MOUSE_ACCEL, 1.0f);
-        curAccel = Math.max(0.5f, Math.min(10.0f, curAccel));
-        accelSeek.setProgress((int)((curAccel - 0.5f) / 0.05f));
-        accelValue.setText(getString(R.string.mouse_accel_value, curAccel));
-        accelSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                float val = 0.5f + progress * 0.05f;
-                accelValue.setText(getString(R.string.mouse_accel_value, val));
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                        .putFloat(KEY_MOUSE_ACCEL, val).apply();
-            }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
-        });
-        accelLayout.addView(accelSeek);
-        root.addView(accelLayout);
+        addFloatSlider(root, R.string.mouse_sensitivity_label, R.string.mouse_accel_value,
+                null, KEY_MOUSE_ACCEL, 0.5f, 10.0f, 0.05f, 1.0f);
 
         // 外接鼠标直连灵敏度 (evdev) —— 范围 0.5 ~ 10.0，默认 1.5
-        LinearLayout mouseSpeedLayout = new LinearLayout(this);
-        mouseSpeedLayout.setOrientation(LinearLayout.VERTICAL);
-        mouseSpeedLayout.setPadding(0, dp(4), 0, dp(12));
+        addFloatSlider(root, R.string.mouse_pointer_speed_title, R.string.mouse_accel_value,
+                null, KEY_EVDEV_MOUSE_SPEED, 0.5f, 10.0f, 0.05f, MainActivity.DEFAULT_EVDEV_MOUSE_SPEED);
 
-        TextView mouseSpeedLabel = new TextView(this);
-        mouseSpeedLabel.setText(R.string.mouse_pointer_speed_title);
-        mouseSpeedLabel.setTextSize(14);
-        mouseSpeedLayout.addView(mouseSpeedLabel);
-
-        final TextView mouseSpeedValue = new TextView(this);
-        mouseSpeedValue.setTextSize(14);
-        mouseSpeedValue.setTextColor(Color.BLUE);
-        mouseSpeedLayout.addView(mouseSpeedValue);
-
-        SeekBar mouseSpeedSeek = new SeekBar(this);
-        mouseSpeedSeek.setMax(190); // 0.5 ~ 10.0 step 0.05
-        float curMouseSpeed = prefs.getFloat(KEY_EVDEV_MOUSE_SPEED, MainActivity.DEFAULT_EVDEV_MOUSE_SPEED);
-        curMouseSpeed = Math.max(0.5f, Math.min(10.0f, curMouseSpeed));
-        mouseSpeedSeek.setProgress((int)((curMouseSpeed - 0.5f) / 0.05f));
-        mouseSpeedValue.setText(getString(R.string.mouse_accel_value, curMouseSpeed));
-        mouseSpeedSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                float val = 0.5f + progress * 0.05f;
-                mouseSpeedValue.setText(getString(R.string.mouse_accel_value, val));
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                        .putFloat(KEY_EVDEV_MOUSE_SPEED, val).apply();
-            }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
-        });
-        mouseSpeedLayout.addView(mouseSpeedSeek);
-        root.addView(mouseSpeedLayout);
-
-        Switch pointerAccelSwitch = new Switch(this);
-        pointerAccelSwitch.setText(R.string.pointer_accel_switch);
-        pointerAccelSwitch.setTextSize(14);
-        pointerAccelSwitch.setPadding(0, dp(4), 0, 0);
-        pointerAccelSwitch.setChecked(prefs.getBoolean(KEY_POINTER_ACCEL, false));
-        pointerAccelSwitch.setOnCheckedChangeListener((v, checked) ->
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                        .putBoolean(KEY_POINTER_ACCEL, checked).apply());
-        root.addView(pointerAccelSwitch);
-
-        TextView pointerAccelHint = new TextView(this);
-        pointerAccelHint.setText(R.string.pointer_accel_hint);
-        pointerAccelHint.setTextSize(12);
-        pointerAccelHint.setTextColor(Color.GRAY);
-        pointerAccelHint.setPadding(0, dp(4), 0, dp(12));
-        root.addView(pointerAccelHint);
+        addPrefSwitch(root, R.string.pointer_accel_switch, R.string.pointer_accel_hint,
+                KEY_POINTER_ACCEL, false, 4, 12);
 
         // 2. 触摸板与滚动
         addSectionHeader(root, R.string.touchpad_section_scroll, dp(16));
 
-        Switch tapSwitch = new Switch(this);
-        tapSwitch.setText(R.string.pad_tap);
-        tapSwitch.setTextSize(14);
-        tapSwitch.setPadding(0, dp(4), 0, 0);
-        tapSwitch.setChecked(prefs.getBoolean(KEY_PAD_TAP, true));
-        tapSwitch.setOnCheckedChangeListener((v, checked) ->
-                prefs.edit().putBoolean(KEY_PAD_TAP, checked).apply());
-        root.addView(tapSwitch);
+        addPrefSwitch(root, R.string.pad_tap, R.string.pad_tip,
+                KEY_PAD_TAP, true, 4, 12);
 
-        TextView padHint = new TextView(this);
-        padHint.setText(R.string.pad_tip);
-        padHint.setTextSize(12);
-        padHint.setTextColor(Color.GRAY);
-        padHint.setPadding(0, dp(4), 0, dp(12));
-        root.addView(padHint);
-
-        Switch reverseScrollSwitch = new Switch(this);
-        reverseScrollSwitch.setText(R.string.scroll_reverse_switch);
-        reverseScrollSwitch.setTextSize(14);
-        reverseScrollSwitch.setPadding(0, dp(8), 0, 0);
-        reverseScrollSwitch.setChecked(prefs.getBoolean(KEY_SCROLL_REVERSE, false));
-        reverseScrollSwitch.setOnCheckedChangeListener((v, checked) ->
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                        .putBoolean(KEY_SCROLL_REVERSE, checked).apply());
-        root.addView(reverseScrollSwitch);
-
-        TextView reverseScrollHint = new TextView(this);
-        reverseScrollHint.setText(R.string.scroll_reverse_hint);
-        reverseScrollHint.setTextSize(12);
-        reverseScrollHint.setTextColor(Color.GRAY);
-        reverseScrollHint.setPadding(0, dp(4), 0, dp(12));
-        root.addView(reverseScrollHint);
+        addPrefSwitch(root, R.string.scroll_reverse_switch, R.string.scroll_reverse_hint,
+                KEY_SCROLL_REVERSE, false, 8, 12);
 
         addFloatSlider(root, R.string.scroll_speed_label, R.string.scroll_speed_value,
                 null, KEY_SCROLL_SPEED, 0.05f, 3.0f, 0.05f, 0.5f);
 
-        Switch disableMultiFingerSwitch = new Switch(this);
-        disableMultiFingerSwitch.setText(R.string.disable_multi_finger_switch);
-        disableMultiFingerSwitch.setTextSize(14);
-        disableMultiFingerSwitch.setPadding(0, dp(8), 0, 0);
-        disableMultiFingerSwitch.setChecked(prefs.getBoolean(
-                KEY_DISABLE_MULTI_FINGER_GESTURES, false));
-        disableMultiFingerSwitch.setOnCheckedChangeListener((v, checked) ->
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                        .putBoolean(KEY_DISABLE_MULTI_FINGER_GESTURES, checked).apply());
-        root.addView(disableMultiFingerSwitch);
-
-        TextView disableMultiFingerHint = new TextView(this);
-        disableMultiFingerHint.setText(R.string.disable_multi_finger_hint);
-        disableMultiFingerHint.setTextSize(12);
-        disableMultiFingerHint.setTextColor(Color.GRAY);
-        disableMultiFingerHint.setPadding(0, dp(4), 0, dp(12));
-        root.addView(disableMultiFingerHint);
+        addPrefSwitch(root, R.string.disable_multi_finger_switch, R.string.disable_multi_finger_hint,
+                KEY_DISABLE_MULTI_FINGER_GESTURES, false, 8, 12);
 
         // 3. 高级手势参数（默认折叠）
         final LinearLayout advancedBox = new LinearLayout(this);
@@ -1321,62 +1141,38 @@ public class SettingsActivity extends Activity {
         }
     }
 
+    private void addPrefSwitch(LinearLayout root, int labelRes, Integer hintRes,
+                               final String key, boolean defValue, int topDp, int bottomDp) {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        Switch sw = new Switch(this);
+        sw.setText(labelRes);
+        sw.setTextSize(14);
+        sw.setPadding(0, dp(topDp), 0, 0);
+        sw.setChecked(prefs.getBoolean(key, defValue));
+        sw.setOnCheckedChangeListener((v, checked) ->
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                        .putBoolean(key, checked).apply());
+        root.addView(sw);
+
+        if (hintRes != null) {
+            TextView hint = new TextView(this);
+            hint.setText(hintRes);
+            hint.setTextSize(12);
+            hint.setTextColor(Color.GRAY);
+            hint.setPadding(0, dp(4), 0, dp(bottomDp));
+            root.addView(hint);
+        }
+    }
+
     private void addAudioCameraSection(LinearLayout root) {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
 
-        // Forward microphone
-        Switch micSwitch = new Switch(this);
-        micSwitch.setText(R.string.mic_switch);
-        micSwitch.setTextSize(14);
-        micSwitch.setPadding(0, dp(8), 0, 0);
-        micSwitch.setChecked(prefs.getBoolean(KEY_MIC_ENABLED, false));
-        micSwitch.setOnCheckedChangeListener((v, checked) ->
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                .putBoolean(KEY_MIC_ENABLED, checked).apply());
-        root.addView(micSwitch);
-
-        TextView micHint = new TextView(this);
-        micHint.setText(R.string.mic_hint);
-        micHint.setTextSize(12);
-        micHint.setTextColor(Color.GRAY);
-        micHint.setPadding(0, dp(4), 0, 0);
-        root.addView(micHint);
-
-        // Forward camera
-        Switch cameraSwitch = new Switch(this);
-        cameraSwitch.setText(R.string.camera_switch);
-        cameraSwitch.setTextSize(14);
-        cameraSwitch.setPadding(0, dp(16), 0, 0);
-        cameraSwitch.setChecked(prefs.getBoolean(KEY_CAMERA_ENABLED, false));
-        cameraSwitch.setOnCheckedChangeListener((v, checked) ->
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                .putBoolean(KEY_CAMERA_ENABLED, checked).apply());
-        root.addView(cameraSwitch);
-
-        TextView cameraHint = new TextView(this);
-        cameraHint.setText(R.string.camera_hint);
-        cameraHint.setTextSize(12);
-        cameraHint.setTextColor(Color.GRAY);
-        cameraHint.setPadding(0, dp(4), 0, 0);
-        root.addView(cameraHint);
-
-        // Audio keep-alive
-        Switch keepaliveSwitch = new Switch(this);
-        keepaliveSwitch.setText(R.string.audio_keepalive_switch);
-        keepaliveSwitch.setTextSize(14);
-        keepaliveSwitch.setPadding(0, dp(16), 0, 0);
-        keepaliveSwitch.setChecked(prefs.getBoolean(KEY_AUDIO_KEEPALIVE, false));
-        keepaliveSwitch.setOnCheckedChangeListener((v, checked) ->
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                .putBoolean(KEY_AUDIO_KEEPALIVE, checked).apply());
-        root.addView(keepaliveSwitch);
-
-        TextView keepaliveHint = new TextView(this);
-        keepaliveHint.setText(R.string.audio_keepalive_hint);
-        keepaliveHint.setTextSize(12);
-        keepaliveHint.setTextColor(Color.GRAY);
-        keepaliveHint.setPadding(0, dp(4), 0, 0);
-        root.addView(keepaliveHint);
+        addPrefSwitch(root, R.string.mic_switch, R.string.mic_hint,
+                KEY_MIC_ENABLED, false, 8, 0);
+        addPrefSwitch(root, R.string.camera_switch, R.string.camera_hint,
+                KEY_CAMERA_ENABLED, false, 16, 0);
+        addPrefSwitch(root, R.string.audio_keepalive_switch, R.string.audio_keepalive_hint,
+                KEY_AUDIO_KEEPALIVE, false, 16, 0);
 
         // Audio latency presets
         TextView latTitle = new TextView(this);
@@ -1405,21 +1201,11 @@ public class SettingsActivity extends Activity {
 
         addSectionHeader(root, R.string.section_session_multiwindow, 0);
 
-        // Multi-container selector & keep-alive management (only show live connected containers)
-        List<String> allDiscovered = ContainerSessionStore.discoverContainers(this);
-        List<String> containers = new ArrayList<>();
-        for (String cid : allDiscovered) {
-            if (ContainerSessionStore.DEFAULT_CONTAINER_ID.equals(cid)) {
-                continue;
-            }
-            if (mSessionService != null) {
-                String sockPath = ContainerSessionStore.resolveSocketPath(this, cid);
-                if (mSessionService.getSessionClientStatus(sockPath) > 1) {
-                    containers.add(cid);
-                }
-            }
-        }
-        String activeId = ContainerSessionStore.getActiveContainerId(this);
+        // Multi-container selector & keep-alive management (ordered by most-recently started)
+        final List<String> containers = (mSessionService != null)
+                ? mSessionService.getConnectedContainerIdsByPriority(this)
+                : new ArrayList<>();
+        String activeId = containers.isEmpty() ? "" : containers.get(0);
 
         TextView switcherLabel = new TextView(this);
         switcherLabel.setText(R.string.container_switcher_label);
@@ -1437,12 +1223,8 @@ public class SettingsActivity extends Activity {
             root.addView(emptyTv);
         } else {
             List<String> spinnerLabels = new ArrayList<>(containers.size());
-            int activeIdx = 0;
             for (int i = 0; i < containers.size(); i++) {
                 String cid = containers.get(i);
-                if (cid.equals(activeId)) {
-                    activeIdx = i;
-                }
                 spinnerLabels.add(cid + " — " + formatContainerStatus(cid));
             }
 
@@ -1451,7 +1233,7 @@ public class SettingsActivity extends Activity {
                     this, android.R.layout.simple_spinner_item, spinnerLabels);
             spinnerAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
             activeSpinner.setAdapter(spinnerAdapter);
-            activeSpinner.setSelection(activeIdx, false);
+            activeSpinner.setSelection(0, false);
             activeSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
                 private boolean initialized = false;
 
@@ -1461,18 +1243,18 @@ public class SettingsActivity extends Activity {
                         initialized = true;
                         return;
                     }
-                    if (pos < 0 || pos >= containers.size()) {
+                    if (pos <= 0 || pos >= containers.size()) {
                         return;
                     }
                     String chosen = containers.get(pos);
-                    if (!chosen.equals(ContainerSessionStore.getActiveContainerId(SettingsActivity.this))) {
-                        ContainerSessionStore.setActiveContainerId(SettingsActivity.this, chosen);
-                        if (mSessionService != null) {
-                            mSessionService.syncConfiguredSessions();
-                        }
-                        root.removeAllViews();
-                        addSessionPerformanceSection(root);
+                    ContainerSessionStore.setActiveContainerId(SettingsActivity.this, chosen);
+                    if (mSessionService != null) {
+                        mSessionService.promoteSession(
+                                ContainerSessionStore.resolveSocketPath(SettingsActivity.this, chosen));
+                        mSessionService.syncConfiguredSessions();
                     }
+                    root.removeAllViews();
+                    addSessionPerformanceSection(root);
                 }
 
                 @Override
@@ -2196,6 +1978,6 @@ public class SettingsActivity extends Activity {
     }
 
     private int dp(int dp) {
-        return (int) (dp * getResources().getDisplayMetrics().density);
+        return com.anland.consumer.theme.M3.dp(this, dp);
     }
 }

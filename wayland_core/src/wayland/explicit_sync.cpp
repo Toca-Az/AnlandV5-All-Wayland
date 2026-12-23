@@ -296,30 +296,12 @@ bool ExplicitSyncManager::init(wl_display* display,
     return true;
 }
 
-void ExplicitSyncManager::set_pending_acquire_fence(
-    wl_resource* surface_res, UniqueFd fence) noexcept {
-    if (impl_ == nullptr) {
-        return;
-    }
-    impl_->pending_surface = surface_res;
-    impl_->pending_acquire_fence = std::move(fence);
-}
-
 UniqueFd ExplicitSyncManager::take_pending_acquire_fence(
     wl_resource* /*surface_res*/) noexcept {
     if (impl_ == nullptr) {
         return UniqueFd{};
     }
     return std::move(impl_->pending_acquire_fence);
-}
-
-void ExplicitSyncManager::set_pending_release_resource(
-    wl_resource* surface_res, wl_resource* release_res) noexcept {
-    if (impl_ == nullptr) {
-        return;
-    }
-    impl_->pending_surface = surface_res;
-    impl_->pending_release_res = release_res;
 }
 
 wl_resource* ExplicitSyncManager::take_pending_release_resource(
@@ -368,13 +350,6 @@ void ExplicitSyncManager::submit_frame(PendingCommit&& commit) noexcept {
         impl_);
     if (impl_->acquire_source == nullptr) {
         impl_->render_pending_commit();
-    }
-}
-
-void ExplicitSyncManager::watch_release_fence(
-    wl_resource* buffer_res, UniqueFd release_fd) noexcept {
-    if (impl_ != nullptr) {
-        impl_->add_release_watch(buffer_res, std::move(release_fd));
     }
 }
 

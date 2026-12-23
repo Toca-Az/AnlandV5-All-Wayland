@@ -19,20 +19,6 @@ constexpr const char* kMimeUtf8 = "text/plain;charset=utf-8";
 constexpr const char* kMimePlain = "text/plain";
 constexpr const char* kMimeUtf8String = "UTF8_STRING";
 
-void set_fd_nonblock_cloexec(int fd) noexcept {
-    if (fd < 0) {
-        return;
-    }
-    int f = ::fcntl(fd, F_GETFD, 0);
-    if (f >= 0) {
-        (void)::fcntl(fd, F_SETFD, f | FD_CLOEXEC);
-    }
-    int fl = ::fcntl(fd, F_GETFL, 0);
-    if (fl >= 0) {
-        (void)::fcntl(fd, F_SETFL, fl | O_NONBLOCK);
-    }
-}
-
 bool is_supported_text_mime(const char* mime) noexcept {
     if (mime == nullptr) {
         return false;
@@ -71,7 +57,6 @@ struct DataDeviceManager::Impl {
     wl_global* manager_global{nullptr};
 
     std::vector<wl_resource*> devices{};
-    std::vector<ClientDataSource*> client_sources{};
     std::vector<AsyncWriteJob*> write_jobs{};
     AsyncReadJob* active_read{nullptr};
 
@@ -279,7 +264,7 @@ struct DataDeviceManager::Impl {
             self->loop == nullptr) {
             return;
         }
-        set_fd_nonblock_cloexec(fd.get());
+        (void)UniqueFd::configure_fd(fd.get(), true);
 
         auto* job = new (std::nothrow) AsyncWriteJob();
         if (job == nullptr) {

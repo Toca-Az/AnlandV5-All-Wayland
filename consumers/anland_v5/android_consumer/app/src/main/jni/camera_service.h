@@ -81,16 +81,6 @@ struct cam_stream_msg {
 #define CAM_FMT_NV12 1  /* semi-planar:  Y plane, then interleaved U,V            */
 #define CAM_FMT_NV21 2  /* semi-planar:  Y plane, then interleaved V,U            */
 
-/* Retained no-op: focus no longer affects frame delivery (all recorders get the real
- * frame from the shared buffer). Still called from JNI on window focus change. */
-void camera_set_focus(void *owner);
-
-/*
- * Destroy the client owned by `owner` and close its fds. The client (and its fds) is
- * bound to the WINDOW lifetime, not the connection: allocate/free only add or remove
- * it from the cameras' recording lists. This is the only call that frees the
- * channels -- invoke it when the instance is torn down (nativeDestroy). Clears focus
- * if `owner` held it. No-op if it has no client. */
 void camera_release_client(void *owner);
 
 /* ---- lifecycle, driven from JNI (MainActivity) ---- */
@@ -105,13 +95,6 @@ int  camera_service_init(void);
 
 /* Stop the control thread, stop all recording, and close every fd. */
 void camera_service_destroy(void);
-
-/*
- * True once init() succeeded and the fds are live. do_connect() registers the
- * camera service only when this is true, so the settings toggle (which gates the
- * init call) is the single source of truth for whether the producer ever sees it.
- */
-bool camera_service_is_ready(void);
 
 /* Configure an independent AF_UNIX SOCK_SEQPACKET listener path (e.g.
  * <cacheDir>/anland-camera.sock) for direct All-Wayland container camera

@@ -40,13 +40,6 @@
 #define TABLET_FLAG_TIP_DOWN  2u
 #define TABLET_FLAG_CANCELED  4u
 
-#define ANLAND_HDR_SDR_WHITE_NITS           203.0f
-#define ANLAND_HDR_SDR_WHITE_MIN_NITS       80u
-#define ANLAND_HDR_SDR_WHITE_MAX_NITS       500u
-#define ANLAND_HDR_CONTENT_GAIN_DEFAULT_PERCENT 100u
-#define ANLAND_HDR_CONTENT_GAIN_MIN_PERCENT 50u
-#define ANLAND_HDR_CONTENT_GAIN_MAX_PERCENT 200u
-
 #define DEFAULT_WAYLAND_SOCKET "/data/local/tmp/wayland-0"
 
 /* Saved JVM reference for wayland_core JNI callbacks. Process-global (the JVM is);
@@ -73,8 +66,6 @@ struct consumer_state {
     char cfg_socket_path[256];
     bool cfg_hdr_enabled;
     bool cfg_hdr10_supported;
-    int cfg_hdr_sdr_white_nits;
-    int cfg_hdr_content_gain_percent;
     char cfg_bridge_path[512];
     int cfg_custom_width;
     int cfg_custom_height;
@@ -254,14 +245,8 @@ static void wc_cb_notify_state_changed(struct consumer_state *s)
     wc_jni_detach(attached);
 }
 
-static void wc_cb_client_connected(void *userdata, uint64_t session_id)
+static void wc_cb_set_clip_listening(struct consumer_state *s, jboolean listening)
 {
-    struct consumer_state *s = (struct consumer_state *)userdata;
-    int32_t client_pid = (s && s->wc_core) ? wc_get_client_pid(s->wc_core) : -1;
-    LOGI("wayland_core: client connected (session=%llu, pid=%d)",
-         (unsigned long long)session_id, client_pid);
-    if (s && client_pid > 0)
-        wc_topapp_request_pid(s, (pid_t)client_pid);
     if (!s)
         return;
     JNIEnv *env = NULL;
@@ -274,7 +259,7 @@ static void wc_cb_client_connected(void *userdata, uint64_t session_id)
         if (cls) {
             jmethodID listenMid = (*env)->GetMethodID(env, cls, "nativeClipListening", "(Z)V");
             if (listenMid)
-                (*env)->CallVoidMethod(env, clipboard, listenMid, JNI_TRUE);
+                (*env)->CallVoidMethod(env, clipboard, listenMid, listening);
             (*env)->DeleteLocalRef(env, cls);
         }
         (*env)->DeleteLocalRef(env, clipboard);
@@ -282,6 +267,19 @@ static void wc_cb_client_connected(void *userdata, uint64_t session_id)
     if ((*env)->ExceptionCheck(env))
         (*env)->ExceptionClear(env);
     wc_jni_detach(attached);
+}
+
+static void wc_cb_client_connected(void *userdata, uint64_t session_id)
+{
+    struct consumer_state *s = (struct consumer_state *)userdata;
+    int32_t client_pid = (s && s->wc_core) ? wc_get_client_pid(s->wc_core) : -1;
+    LOGI("wayland_core: client connected (session=%llu, pid=%d)",
+         (unsigned long long)session_id, client_pid);
+    if (s && client_pid > 0)
+        wc_topapp_request_pid(s, (pid_t)client_pid);
+    if (!s)
+        return;
+    wc_cb_set_clip_listening(s, JNI_TRUE);
     wc_cb_notify_state_changed(s);
 }
 
@@ -324,24 +322,7 @@ static void wc_cb_client_disconnected(void *userdata, uint64_t session_id,
     wc_topapp_request_pid(s, 0);
     wc_cb_call_consumer_var(s, CONSUMER_VAR_CAPTURE_MOUSE, 0);
     wc_cb_call_on_fallback(s);
-    JNIEnv *env = NULL;
-    bool attached = false;
-    if (!wc_jni_attach(&env, &attached))
-        return;
-    jobject clipboard = wc_dup_clipboard_ref(s, env);
-    if (clipboard) {
-        jclass cls = (*env)->GetObjectClass(env, clipboard);
-        if (cls) {
-            jmethodID listenMid = (*env)->GetMethodID(env, cls, "nativeClipListening", "(Z)V");
-            if (listenMid)
-                (*env)->CallVoidMethod(env, clipboard, listenMid, JNI_FALSE);
-            (*env)->DeleteLocalRef(env, cls);
-        }
-        (*env)->DeleteLocalRef(env, clipboard);
-    }
-    if ((*env)->ExceptionCheck(env))
-        (*env)->ExceptionClear(env);
-    wc_jni_detach(attached);
+    wc_cb_set_clip_listening(s, JNI_FALSE);
     wc_cb_notify_state_changed(s);
 }
 
@@ -401,27 +382,7 @@ static void wc_cb_clipboard_text(void *userdata, const char *utf8, size_t len)
 
 static void wc_cb_clip_connected(void *userdata)
 {
-    struct consumer_state *s = (struct consumer_state *)userdata;
-    if (!s)
-        return;
-    JNIEnv *env = NULL;
-    bool attached = false;
-    if (!wc_jni_attach(&env, &attached))
-        return;
-    jobject clipboard = wc_dup_clipboard_ref(s, env);
-    if (clipboard) {
-        jclass cls = (*env)->GetObjectClass(env, clipboard);
-        if (cls) {
-            jmethodID listenMid = (*env)->GetMethodID(env, cls, "nativeClipListening", "(Z)V");
-            if (listenMid)
-                (*env)->CallVoidMethod(env, clipboard, listenMid, JNI_TRUE);
-            (*env)->DeleteLocalRef(env, cls);
-        }
-        (*env)->DeleteLocalRef(env, clipboard);
-    }
-    if ((*env)->ExceptionCheck(env))
-        (*env)->ExceptionClear(env);
-    wc_jni_detach(attached);
+    wc_cb_set_clip_listening((struct consumer_state *)userdata, JNI_TRUE);
 }
 
 static void wc_cb_fatal_error(void *userdata, wc_status_t err, const char *msg)
@@ -753,8 +714,6 @@ Java_com_anland_consumer_Native_nativeCreate(JNIEnv *env, jclass clazz)
     pthread_mutex_init(&s->topapp_lock, NULL);
     pthread_mutex_init(&s->cb_lock, NULL);
     pthread_cond_init(&s->topapp_cv, NULL);
-    s->cfg_hdr_sdr_white_nits = (int)ANLAND_HDR_SDR_WHITE_NITS;
-    s->cfg_hdr_content_gain_percent = (int)ANLAND_HDR_CONTENT_GAIN_DEFAULT_PERCENT;
     snprintf(s->cfg_socket_path, sizeof(s->cfg_socket_path), "%s", DEFAULT_WAYLAND_SOCKET);
     s->audio = audio_create();
     s->clipboard = clipboard_bridge_create(wc_cb_clipboard_text,
@@ -800,7 +759,6 @@ Java_com_anland_consumer_Native_nativeDestroy(JNIEnv *env, jclass clazz, jlong h
     s->audio = NULL;
     clipboard_bridge_destroy(s->clipboard);
     s->clipboard = NULL;
-    camera_release_client(s);
 
     pthread_mutex_lock(&s->cb_lock);
     jobject clip_ref = s->clipboard_obj;
@@ -811,21 +769,18 @@ Java_com_anland_consumer_Native_nativeDestroy(JNIEnv *env, jclass clazz, jlong h
     s->state_obj = NULL;
     pthread_mutex_unlock(&s->cb_lock);
 
-    if ((clip_ref || act_ref || state_ref) && g_jvm) {
+    if (clip_ref || act_ref || state_ref) {
         JNIEnv *e = NULL;
         bool attached = false;
-        if ((*g_jvm)->GetEnv(g_jvm, (void **)&e, JNI_VERSION_1_6) == JNI_EDETACHED)
-            attached = ((*g_jvm)->AttachCurrentThread(g_jvm, &e, NULL) == 0);
-        if (e) {
+        if (wc_jni_attach(&e, &attached)) {
             if (clip_ref)
                 (*e)->DeleteGlobalRef(e, clip_ref);
             if (act_ref)
                 (*e)->DeleteGlobalRef(e, act_ref);
             if (state_ref)
                 (*e)->DeleteGlobalRef(e, state_ref);
+            wc_jni_detach(attached);
         }
-        if (attached)
-            (*g_jvm)->DetachCurrentThread(g_jvm);
     }
     pthread_cond_destroy(&s->topapp_cv);
     pthread_mutex_destroy(&s->cb_lock);
@@ -848,7 +803,6 @@ Java_com_anland_consumer_Native_nativeSetFocused(
     bool is_foc = (focused == JNI_TRUE);
     s->is_focused = is_foc;
     if (is_foc) {
-        camera_set_focus(s);
         char audio_sock[256], cam_sock[256], clip_sock[256];
         bool has_suffix = false;
         wc_compute_aux_sockets(s, audio_sock, sizeof(audio_sock),
@@ -909,40 +863,6 @@ Java_com_anland_consumer_Native_nativeConfigure(
     LOGI("configured: socket=%s bridge=%s topapp=%d stops=%s",
          s->cfg_socket_path, s->cfg_bridge_path,
          s->cfg_topapp_enable, s->cfg_topapp_stops);
-    pthread_mutex_unlock(&s->cfg_lock);
-}
-
-JNIEXPORT void JNICALL
-Java_com_anland_consumer_Native_nativeSetHdrSdrWhiteNits(
-    JNIEnv *env, jclass clazz, jlong handle, jint nits)
-{
-    (void)env; (void)clazz;
-    struct consumer_state *s = STATE(handle);
-    if (!s)
-        return;
-    if (nits < (int)ANLAND_HDR_SDR_WHITE_MIN_NITS)
-        nits = (int)ANLAND_HDR_SDR_WHITE_MIN_NITS;
-    if (nits > (int)ANLAND_HDR_SDR_WHITE_MAX_NITS)
-        nits = (int)ANLAND_HDR_SDR_WHITE_MAX_NITS;
-    pthread_mutex_lock(&s->cfg_lock);
-    s->cfg_hdr_sdr_white_nits = nits;
-    pthread_mutex_unlock(&s->cfg_lock);
-}
-
-JNIEXPORT void JNICALL
-Java_com_anland_consumer_Native_nativeSetHdrContentGainPercent(
-    JNIEnv *env, jclass clazz, jlong handle, jint percent)
-{
-    (void)env; (void)clazz;
-    struct consumer_state *s = STATE(handle);
-    if (!s)
-        return;
-    if (percent < (int)ANLAND_HDR_CONTENT_GAIN_MIN_PERCENT)
-        percent = (int)ANLAND_HDR_CONTENT_GAIN_MIN_PERCENT;
-    if (percent > (int)ANLAND_HDR_CONTENT_GAIN_MAX_PERCENT)
-        percent = (int)ANLAND_HDR_CONTENT_GAIN_MAX_PERCENT;
-    pthread_mutex_lock(&s->cfg_lock);
-    s->cfg_hdr_content_gain_percent = percent;
     pthread_mutex_unlock(&s->cfg_lock);
 }
 
@@ -1019,6 +939,65 @@ Java_com_anland_consumer_Native_nativeSetScreenSize(
     pthread_mutex_unlock(&s->lock);
 }
 
+static void wc_resolve_output_size(int custom_w, int custom_h,
+                                   int screen_w, int screen_h,
+                                   ANativeWindow *win,
+                                   uint32_t *out_w, uint32_t *out_h,
+                                   uint32_t *out_dst_w, uint32_t *out_dst_h)
+{
+    uint32_t w = (custom_w > 0 && custom_h > 0) ? (uint32_t)custom_w
+               : (screen_w > 0 && screen_h > 0) ? (uint32_t)screen_w
+               : (win ? (uint32_t)ANativeWindow_getWidth(win) : 1920U);
+    uint32_t h = (custom_w > 0 && custom_h > 0) ? (uint32_t)custom_h
+               : (screen_w > 0 && screen_h > 0) ? (uint32_t)screen_h
+               : (win ? (uint32_t)ANativeWindow_getHeight(win) : 1080U);
+    if (w == 0) w = 1920U;
+    if (h == 0) h = 1080U;
+    *out_w = w;
+    *out_h = h;
+    if (out_dst_w)
+        *out_dst_w = (screen_w > 0 && screen_h > 0) ? (uint32_t)screen_w : w;
+    if (out_dst_h)
+        *out_dst_h = (screen_w > 0 && screen_h > 0) ? (uint32_t)screen_h : h;
+}
+
+static bool wc_configure_window_buffers(ANativeWindow *win,
+                                        uint32_t w, uint32_t h,
+                                        bool hdr_enabled)
+{
+    if (!win)
+        return true;
+    uint32_t win_fmt = hdr_enabled ? AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM
+                                   : AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
+    int geom_rc = ANativeWindow_setBuffersGeometry(
+        win, (int32_t)w, (int32_t)h, (int32_t)win_fmt);
+    int ds_rc = ANativeWindow_setBuffersDataSpace(
+        win, hdr_enabled ? ADATASPACE_BT2020_PQ : ADATASPACE_SRGB);
+    if (hdr_enabled && (geom_rc != 0 || ds_rc != 0)) {
+        LOGE("wayland_core HDR surface configuration failed: geom=%d ds=%d", geom_rc, ds_rc);
+        return false;
+    }
+    return true;
+}
+
+static void wc_update_callback_targets(struct consumer_state *s, JNIEnv *env,
+                                       jobject clipboardTarget, jobject activityTarget,
+                                       bool preserveClipboardIfNull)
+{
+    if (!g_jvm)
+        (*env)->GetJavaVM(env, &g_jvm);
+    pthread_mutex_lock(&s->cb_lock);
+    if (clipboardTarget || !preserveClipboardIfNull) {
+        if (s->clipboard_obj)
+            (*env)->DeleteGlobalRef(env, s->clipboard_obj);
+        s->clipboard_obj = clipboardTarget ? (*env)->NewGlobalRef(env, clipboardTarget) : NULL;
+    }
+    if (s->activity_obj)
+        (*env)->DeleteGlobalRef(env, s->activity_obj);
+    s->activity_obj = activityTarget ? (*env)->NewGlobalRef(env, activityTarget) : NULL;
+    pthread_mutex_unlock(&s->cb_lock);
+}
+
 JNIEXPORT void JNICALL
 Java_com_anland_consumer_Native_nativeStart(
     JNIEnv *env, jclass clazz, jlong handle, jobject surface, jobject surfaceControl,
@@ -1059,19 +1038,7 @@ Java_com_anland_consumer_Native_nativeStart(
     if (s->wc_core != NULL &&
         strcmp(s->active_wc_socket, target_sock) == 0 &&
         s->active_hdr_enabled == hdr_enabled) {
-        if (!g_jvm) {
-            (*env)->GetJavaVM(env, &g_jvm);
-        }
-        pthread_mutex_lock(&s->cb_lock);
-        if (clipboardTarget) {
-            if (s->clipboard_obj)
-                (*env)->DeleteGlobalRef(env, s->clipboard_obj);
-            s->clipboard_obj = (*env)->NewGlobalRef(env, clipboardTarget);
-        }
-        if (s->activity_obj)
-            (*env)->DeleteGlobalRef(env, s->activity_obj);
-        s->activity_obj = activityTarget ? (*env)->NewGlobalRef(env, activityTarget) : NULL;
-        pthread_mutex_unlock(&s->cb_lock);
+        wc_update_callback_targets(s, env, clipboardTarget, activityTarget, true);
 
         if (!surface) {
             pthread_mutex_unlock(&s->lock);
@@ -1093,23 +1060,11 @@ Java_com_anland_consumer_Native_nativeStart(
         s->window = new_win;
         s->surface_control = new_sc;
 
-        uint32_t w = (custom_w > 0 && custom_h > 0) ? (uint32_t)custom_w
-                   : (screen_w > 0 && screen_h > 0) ? (uint32_t)screen_w
-                   : (uint32_t)ANativeWindow_getWidth(s->window);
-        uint32_t h = (custom_w > 0 && custom_h > 0) ? (uint32_t)custom_h
-                   : (screen_w > 0 && screen_h > 0) ? (uint32_t)screen_h
-                   : (uint32_t)ANativeWindow_getHeight(s->window);
-        if (w == 0) w = 1920;
-        if (h == 0) h = 1080;
-        uint32_t dst_w = (screen_w > 0 && screen_h > 0) ? (uint32_t)screen_w : w;
-        uint32_t dst_h = (screen_w > 0 && screen_h > 0) ? (uint32_t)screen_h : h;
+        uint32_t w = 0, h = 0, dst_w = 0, dst_h = 0;
+        wc_resolve_output_size(custom_w, custom_h, screen_w, screen_h,
+                               s->window, &w, &h, &dst_w, &dst_h);
         uint32_t hz = s->refresh_mhz ? s->refresh_mhz : 60000;
-
-        uint32_t win_fmt = hdr_enabled ? AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM
-                                       : AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
-        (void)ANativeWindow_setBuffersGeometry(s->window, (int32_t)w, (int32_t)h, (int32_t)win_fmt);
-        (void)ANativeWindow_setBuffersDataSpace(
-            s->window, hdr_enabled ? ADATASPACE_BT2020_PQ : ADATASPACE_SRGB);
+        (void)wc_configure_window_buffers(s->window, w, h, hdr_enabled);
 
         wc_set_surface_control(
             s->wc_core, s->surface_control, s->window, w, h, dst_w, dst_h, hz, hdr_enabled);
@@ -1157,30 +1112,12 @@ Java_com_anland_consumer_Native_nativeStart(
     /* Save JVM (process-global) and callback targets BEFORE starting wayland_core
      * so early callbacks (client connect, first frame, pointer constraint) never
      * race with NULL refs. */
-    if (!g_jvm) {
-        (*env)->GetJavaVM(env, &g_jvm);
-    }
-    pthread_mutex_lock(&s->cb_lock);
-    if (s->clipboard_obj) {
-        (*env)->DeleteGlobalRef(env, s->clipboard_obj);
-    }
-    s->clipboard_obj = clipboardTarget ? (*env)->NewGlobalRef(env, clipboardTarget) : NULL;
-
-    if (s->activity_obj) {
-        (*env)->DeleteGlobalRef(env, s->activity_obj);
-    }
-    s->activity_obj = activityTarget ? (*env)->NewGlobalRef(env, activityTarget) : NULL;
-    pthread_mutex_unlock(&s->cb_lock);
+    wc_update_callback_targets(s, env, clipboardTarget, activityTarget, false);
 
     {
-        uint32_t w = (custom_w > 0 && custom_h > 0) ? (uint32_t)custom_w
-                   : (screen_w > 0 && screen_h > 0) ? (uint32_t)screen_w
-                   : (s->window ? (uint32_t)ANativeWindow_getWidth(s->window) : 1920U);
-        uint32_t h = (custom_w > 0 && custom_h > 0) ? (uint32_t)custom_h
-                   : (screen_w > 0 && screen_h > 0) ? (uint32_t)screen_h
-                   : (s->window ? (uint32_t)ANativeWindow_getHeight(s->window) : 1080U);
-        if (w == 0) w = 1920;
-        if (h == 0) h = 1080;
+        uint32_t w = 0, h = 0, dst_w = 0, dst_h = 0;
+        wc_resolve_output_size(custom_w, custom_h, screen_w, screen_h,
+                               s->window, &w, &h, &dst_w, &dst_h);
         uint32_t hz = s->refresh_mhz ? s->refresh_mhz : 60000;
         wc_ensure_parent_dir(target_sock);
         wc_config_t cfg;
@@ -1200,27 +1137,15 @@ Java_com_anland_consumer_Native_nativeStart(
         cfg.callbacks.on_fatal_error = wc_cb_fatal_error;
         cfg.userdata = s;
 
-        if (s->window) {
-            uint32_t win_fmt = hdr_enabled ? AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM
-                                           : AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
-            int geom_rc = ANativeWindow_setBuffersGeometry(
-                s->window, (int32_t)cfg.width_px, (int32_t)cfg.height_px, (int32_t)win_fmt);
-            int ds_rc = ANativeWindow_setBuffersDataSpace(
-                s->window, hdr_enabled ? ADATASPACE_BT2020_PQ : ADATASPACE_SRGB);
-            if (hdr_enabled && (geom_rc != 0 || ds_rc != 0)) {
-                LOGE("wayland_core HDR surface configuration failed: geom=%d ds=%d", geom_rc, ds_rc);
-                call_display_error(env, activityTarget, 2);
-                wc_release_surface_control(s);
-                ANativeWindow_release(s->window);
-                s->window = NULL;
-                pthread_mutex_unlock(&s->lock);
-                return;
-            }
+        if (!wc_configure_window_buffers(s->window, cfg.width_px, cfg.height_px, hdr_enabled)) {
+            call_display_error(env, activityTarget, 2);
+            wc_release_surface_control(s);
+            ANativeWindow_release(s->window);
+            s->window = NULL;
+            pthread_mutex_unlock(&s->lock);
+            return;
         }
         s->active_hdr_enabled = hdr_enabled;
-
-        uint32_t dst_w = (screen_w > 0 && screen_h > 0) ? (uint32_t)screen_w : cfg.width_px;
-        uint32_t dst_h = (screen_w > 0 && screen_h > 0) ? (uint32_t)screen_h : cfg.height_px;
 
         LOGI("wayland_core: starting on %s (%ux%u -> %ux%u @ %u mHz, HDR=%d, sc=%p, headless=%d)",
              target_sock, cfg.width_px, cfg.height_px, dst_w, dst_h, hz,
@@ -1287,19 +1212,7 @@ Java_com_anland_consumer_Native_nativeStop(
     wc_topapp_worker_stop(s);
     topapp_restore_tree(s);
 
-    jobject clip_ref = wc_dup_clipboard_ref(s, env);
-    if (clip_ref) {
-        jclass cls = (*env)->GetObjectClass(env, clip_ref);
-        if (cls) {
-            jmethodID mid = (*env)->GetMethodID(env, cls, "nativeClipListening", "(Z)V");
-            if (mid)
-                (*env)->CallVoidMethod(env, clip_ref, mid, JNI_FALSE);
-            (*env)->DeleteLocalRef(env, cls);
-        }
-        (*env)->DeleteLocalRef(env, clip_ref);
-        if ((*env)->ExceptionCheck(env))
-            (*env)->ExceptionClear(env);
-    }
+    wc_cb_set_clip_listening(s, JNI_FALSE);
 
     if (s->wc_core) {
         camera_service_detach_core(s->wc_core);
@@ -1434,12 +1347,8 @@ Java_com_anland_consumer_Native_nativeSetRefreshRate(
     pthread_mutex_unlock(&s->cfg_lock);
     pthread_mutex_lock(&s->lock);
     if (s->wc_core && s->window) {
-        uint32_t w = (cw > 0 && ch > 0) ? (uint32_t)cw
-                   : (sw > 0 && sh > 0) ? (uint32_t)sw
-                   : (uint32_t)ANativeWindow_getWidth(s->window);
-        uint32_t h = (cw > 0 && ch > 0) ? (uint32_t)ch
-                   : (sw > 0 && sh > 0) ? (uint32_t)sh
-                   : (uint32_t)ANativeWindow_getHeight(s->window);
+        uint32_t w = 0, h = 0;
+        wc_resolve_output_size(cw, ch, sw, sh, s->window, &w, &h, NULL, NULL);
         if (w > 0 && h > 0)
             (void)wc_resize_output(s->wc_core, w, h, s->refresh_mhz);
     }
@@ -1614,24 +1523,37 @@ Java_com_anland_consumer_Native_nativeSendTabletSample(
     wc_post_input_locked(s, &wc_ev);
 }
 
+static char *wc_copy_jbyte_array(JNIEnv *env, jbyteArray data,
+                                  char *stack_buf, size_t stack_size,
+                                  jsize *out_len)
+{
+    if (!data || !out_len)
+        return NULL;
+    jsize len = (*env)->GetArrayLength(env, data);
+    if (len <= 0)
+        return NULL;
+    char *buf = ((size_t)len <= stack_size) ? stack_buf : malloc((size_t)len);
+    if (!buf)
+        return NULL;
+    (*env)->GetByteArrayRegion(env, data, 0, len, (jbyte *)buf);
+    *out_len = len;
+    return buf;
+}
+
 JNIEXPORT void JNICALL
 Java_com_anland_consumer_Native_nativeSendClipboard(
     JNIEnv *env, jclass clazz, jlong handle, jbyteArray data)
 {
     (void)clazz;
     struct consumer_state *s = STATE(handle);
-    if (!s || !data)
-        return;
-
-    jsize len = (*env)->GetArrayLength(env, data);
-    if (len <= 0)
+    if (!s)
         return;
 
     char stack_buf[4096];
-    char *buf = ((size_t)len <= sizeof(stack_buf)) ? stack_buf : malloc((size_t)len);
+    jsize len = 0;
+    char *buf = wc_copy_jbyte_array(env, data, stack_buf, sizeof(stack_buf), &len);
     if (!buf)
         return;
-    (*env)->GetByteArrayRegion(env, data, 0, len, (jbyte *)buf);
 
     if (s->clipboard)
         (void)clipboard_bridge_send_utf8(s->clipboard, buf, (size_t)len);
@@ -1645,18 +1567,14 @@ Java_com_anland_consumer_Native_nativeSendTextInput(
 {
     (void)clazz;
     struct consumer_state *s = STATE(handle);
-    if (!s || !data)
-        return;
-
-    jsize len = (*env)->GetArrayLength(env, data);
-    if (len <= 0)
+    if (!s)
         return;
 
     char stack_buf[4096];
-    char *buf = ((size_t)len <= sizeof(stack_buf)) ? stack_buf : malloc((size_t)len);
+    jsize len = 0;
+    char *buf = wc_copy_jbyte_array(env, data, stack_buf, sizeof(stack_buf), &len);
     if (!buf)
         return;
-    (*env)->GetByteArrayRegion(env, data, 0, len, (jbyte *)buf);
 
     pthread_mutex_lock(&s->input_lock);
     if (s->wc_core)

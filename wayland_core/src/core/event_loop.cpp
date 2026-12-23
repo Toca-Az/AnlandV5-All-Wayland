@@ -107,20 +107,6 @@ void detach_fd_watch(wc_core* core, wc_fd_watch* watch) noexcept {
     delete watch;
 }
 
-void set_cloexec_nonblock(int fd) noexcept {
-    if (fd < 0) {
-        return;
-    }
-    int flags = ::fcntl(fd, F_GETFD, 0);
-    if (flags >= 0) {
-        (void)::fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
-    }
-    int status_flags = ::fcntl(fd, F_GETFL, 0);
-    if (status_flags >= 0) {
-        (void)::fcntl(fd, F_SETFL, status_flags | O_NONBLOCK);
-    }
-}
-
 void on_output_resource_destroy(wl_resource* resource) noexcept {
     auto* core = static_cast<wc_core*>(wl_resource_get_user_data(resource));
     if (core != nullptr) {
@@ -326,7 +312,7 @@ void handle_adopt_client_fd(wc_core* core, int client_fd) noexcept {
     if (client_fd < 0) {
         return;
     }
-    set_cloexec_nonblock(client_fd);
+    (void)wc::UniqueFd::configure_fd(client_fd, true);
     wl_client* client = wl_client_create(core->display, client_fd);
     if (client == nullptr) {
         ::close(client_fd);
@@ -346,10 +332,7 @@ void process_commands(wc_core* core) noexcept {
                     core->xdg_mgr.on_window_attached();
                 }
                 if (cmd.sync != nullptr) {
-                    std::lock_guard<std::mutex> lock(cmd.sync->mtx);
-                    cmd.sync->status = st;
-                    cmd.sync->done = true;
-                    cmd.sync->cv.notify_one();
+                    cmd.sync->complete(st);
                 }
                 break;
             }
@@ -364,10 +347,7 @@ void process_commands(wc_core* core) noexcept {
                     core->xdg_mgr.on_window_attached();
                 }
                 if (cmd.sync != nullptr) {
-                    std::lock_guard<std::mutex> lock(cmd.sync->mtx);
-                    cmd.sync->status = st;
-                    cmd.sync->done = true;
-                    cmd.sync->cv.notify_one();
+                    cmd.sync->complete(st);
                 }
                 break;
             }
@@ -422,30 +402,21 @@ void process_commands(wc_core* core) noexcept {
             case wc::CoreCommandType::kWatchFd: {
                 wc_status_t st = attach_fd_watch(core, cmd.fd_watch);
                 if (cmd.sync != nullptr) {
-                    std::lock_guard<std::mutex> lock(cmd.sync->mtx);
-                    cmd.sync->status = st;
-                    cmd.sync->done = true;
-                    cmd.sync->cv.notify_one();
+                    cmd.sync->complete(st);
                 }
                 break;
             }
             case wc::CoreCommandType::kUpdateWatchFd: {
                 wc_status_t st = update_fd_watch(cmd.fd_watch, cmd.width);
                 if (cmd.sync != nullptr) {
-                    std::lock_guard<std::mutex> lock(cmd.sync->mtx);
-                    cmd.sync->status = st;
-                    cmd.sync->done = true;
-                    cmd.sync->cv.notify_one();
+                    cmd.sync->complete(st);
                 }
                 break;
             }
             case wc::CoreCommandType::kUnwatchFd: {
                 detach_fd_watch(core, cmd.fd_watch);
                 if (cmd.sync != nullptr) {
-                    std::lock_guard<std::mutex> lock(cmd.sync->mtx);
-                    cmd.sync->status = WC_OK;
-                    cmd.sync->done = true;
-                    cmd.sync->cv.notify_one();
+                    cmd.sync->complete(WC_OK);
                 }
                 break;
             }
@@ -578,7 +549,7 @@ int on_alloc_listen_event(int listen_fd, uint32_t /*mask*/, void* data) noexcept
             }
             break;
         }
-        set_cloexec_nonblock(cfd);
+        (void)wc::UniqueFd::configure_fd(cfd, true);
         wc::UniqueFd owned_cfd(cfd);
 
         uint64_t peek_val = 0;
@@ -620,7 +591,7 @@ void setup_alloc_socket(wc_core* core) noexcept {
     if (sfd < 0) {
         return;
     }
-    set_cloexec_nonblock(sfd);
+    (void)wc::UniqueFd::configure_fd(sfd, true);
     wc::UniqueFd listen_fd(sfd);
 
     struct sockaddr_un addr{};
@@ -663,10 +634,7 @@ void event_loop_thread_main(wc_core* core) noexcept {
     wc::CoreCommand leftover{};
     while (core->cmd_ring.pop(leftover)) {
         if (leftover.sync != nullptr) {
-            std::lock_guard<std::mutex> slock(leftover.sync->mtx);
-            leftover.sync->status = WC_ERR_STATE;
-            leftover.sync->done = true;
-            leftover.sync->cv.notify_one();
+            leftover.sync->complete(WC_ERR_STATE);
         }
     }
 }
@@ -683,6 +651,18 @@ wc_status_t push_command(wc_core* core, const wc::CoreCommand& cmd) noexcept {
     }
     core->wakeup.notify();
     return WC_OK;
+}
+
+wc_status_t push_sync_command(wc_core* core, wc::CoreCommand& cmd) noexcept {
+    wc::WindowSync sync{};
+    cmd.sync = &sync;
+    wc_status_t st = push_command(core, cmd);
+    if (st != WC_OK) {
+        return st;
+    }
+    std::unique_lock<std::mutex> lock(sync.mtx);
+    sync.cv.wait(lock, [&sync]() { return sync.done; });
+    return sync.status;
 }
 
 }  // namespace
@@ -798,7 +778,7 @@ WC_EXPORT wc_core_t* wc_create(const wc_config_t* cfg) {
     }
 
     if (cfg->initial_listen_fd >= 0) {
-        set_cloexec_nonblock(cfg->initial_listen_fd);
+        (void)wc::UniqueFd::configure_fd(cfg->initial_listen_fd, true);
         if (wl_display_add_socket_fd(core->display, cfg->initial_listen_fd) < 0) {
             wc_destroy(core);
             return nullptr;
@@ -929,22 +909,13 @@ WC_EXPORT wc_status_t wc_set_native_window(wc_core_t* core,
     if (!core->running.load(std::memory_order_acquire)) {
         return core->renderer.set_window(window, width, height);
     }
-    wc::WindowSync sync{};
     wc::CoreCommand cmd{};
     cmd.type = wc::CoreCommandType::kSetNativeWindow;
     cmd.window = window;
     cmd.width = width;
     cmd.height = height;
     cmd.refresh_mhz = refresh_mhz;
-    cmd.sync = &sync;
-
-    wc_status_t st = push_command(core, cmd);
-    if (st != WC_OK) {
-        return st;
-    }
-    std::unique_lock<std::mutex> lock(sync.mtx);
-    sync.cv.wait(lock, [&sync]() { return sync.done; });
-    return sync.status;
+    return push_sync_command(core, cmd);
 }
 
 WC_EXPORT wc_status_t wc_set_surface_control(wc_core_t* core,
@@ -964,7 +935,6 @@ WC_EXPORT wc_status_t wc_set_surface_control(wc_core_t* core,
             surface_control, window, width, height,
             dst_width, dst_height, refresh_mhz, hdr_enabled);
     }
-    wc::WindowSync sync{};
     wc::CoreCommand cmd{};
     cmd.type = wc::CoreCommandType::kSetSurfaceControl;
     cmd.surface_control = surface_control;
@@ -975,15 +945,7 @@ WC_EXPORT wc_status_t wc_set_surface_control(wc_core_t* core,
     cmd.dst_height = dst_height;
     cmd.refresh_mhz = refresh_mhz;
     cmd.hdr_enabled = hdr_enabled;
-    cmd.sync = &sync;
-
-    wc_status_t st = push_command(core, cmd);
-    if (st != WC_OK) {
-        return st;
-    }
-    std::unique_lock<std::mutex> lock(sync.mtx);
-    sync.cv.wait(lock, [&sync]() { return sync.done; });
-    return sync.status;
+    return push_sync_command(core, cmd);
 }
 
 WC_EXPORT wc_status_t wc_resize_output(wc_core_t* core,
@@ -1148,18 +1110,10 @@ WC_EXPORT wc_fd_watch_t* wc_watch_fd(wc_core_t* core,
         return watch;
     }
 
-    wc::WindowSync sync{};
     wc::CoreCommand cmd{};
     cmd.type = wc::CoreCommandType::kWatchFd;
     cmd.fd_watch = watch;
-    cmd.sync = &sync;
-    if (push_command(core, cmd) != WC_OK) {
-        delete watch;
-        return nullptr;
-    }
-    std::unique_lock<std::mutex> lock(sync.mtx);
-    sync.cv.wait(lock, [&sync]() { return sync.done; });
-    if (sync.status != WC_OK) {
+    if (push_sync_command(core, cmd) != WC_OK) {
         delete watch;
         return nullptr;
     }
@@ -1176,19 +1130,11 @@ WC_EXPORT wc_status_t wc_update_watch_fd(wc_core_t* core,
         std::this_thread::get_id() == core->loop_thread_id) {
         return update_fd_watch(watch, mask);
     }
-    wc::WindowSync sync{};
     wc::CoreCommand cmd{};
     cmd.type = wc::CoreCommandType::kUpdateWatchFd;
     cmd.fd_watch = watch;
     cmd.width = mask;
-    cmd.sync = &sync;
-    wc_status_t st = push_command(core, cmd);
-    if (st != WC_OK) {
-        return st;
-    }
-    std::unique_lock<std::mutex> lock(sync.mtx);
-    sync.cv.wait(lock, [&sync]() { return sync.done; });
-    return sync.status;
+    return push_sync_command(core, cmd);
 }
 
 WC_EXPORT void wc_unwatch_fd(wc_core_t* core, wc_fd_watch_t* watch) {
@@ -1200,16 +1146,10 @@ WC_EXPORT void wc_unwatch_fd(wc_core_t* core, wc_fd_watch_t* watch) {
         detach_fd_watch(core, watch);
         return;
     }
-    wc::WindowSync sync{};
     wc::CoreCommand cmd{};
     cmd.type = wc::CoreCommandType::kUnwatchFd;
     cmd.fd_watch = watch;
-    cmd.sync = &sync;
-    if (push_command(core, cmd) != WC_OK) {
-        return;
-    }
-    std::unique_lock<std::mutex> lock(sync.mtx);
-    sync.cv.wait(lock, [&sync]() { return sync.done; });
+    (void)push_sync_command(core, cmd);
 }
 
 }  // extern "C"

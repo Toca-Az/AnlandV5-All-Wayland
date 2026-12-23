@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "clipboard_bridge.h"
+#include "socket_utils.h"
 
 #include <android/log.h>
 #include <errno.h>
@@ -298,38 +299,6 @@ static void on_clip_listen_event(int fd, uint32_t mask, void *userdata)
         b->on_connected(b->userdata);
 }
 
-static int open_listen_socket(const char *path)
-{
-    if (!path || path[0] == '\0' || strlen(path) >= sizeof(((struct sockaddr_un *)0)->sun_path))
-        return -1;
-
-    unlink(path);
-    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (fd < 0) {
-        LOGE("socket(%s) failed: %s", path, strerror(errno));
-        return -1;
-    }
-
-    struct sockaddr_un addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sun_family = AF_UNIX;
-    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path);
-
-    if (bind(fd, (const struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        LOGE("bind(%s) failed: %s", path, strerror(errno));
-        close(fd);
-        return -1;
-    }
-    chmod(path, 0666);
-    if (listen(fd, 4) < 0) {
-        LOGE("listen(%s) failed: %s", path, strerror(errno));
-        close(fd);
-        unlink(path);
-        return -1;
-    }
-    return fd;
-}
-
 clipboard_bridge *clipboard_bridge_create(clipboard_text_cb on_text,
                                           clipboard_conn_cb on_connected,
                                           clipboard_conn_cb on_disconnected,
@@ -377,7 +346,7 @@ void clipboard_bridge_start(clipboard_bridge *b, wc_core_t *core)
         LOGE("eventfd failed: %s", strerror(errno));
         return;
     }
-    b->listen_fd = open_listen_socket(b->socket_path);
+    b->listen_fd = open_unix_listener(b->socket_path, SOCK_STREAM, TAG);
     if (b->listen_fd < 0) {
         close(b->wake_efd);
         b->wake_efd = -1;

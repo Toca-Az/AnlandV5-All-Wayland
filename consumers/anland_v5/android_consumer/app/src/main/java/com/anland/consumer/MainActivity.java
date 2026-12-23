@@ -95,6 +95,11 @@ public class MainActivity extends Activity
     private String mBoundSocketPath;
     private DisplaySessionService mSessionService;
     private boolean mSessionBound = false;
+    private final Runnable mSessionStateListener = () -> {
+        if (mSessionService != null && !(MainActivity.this instanceof SecondaryActivity)) {
+            switchSessionIfNeeded();
+        }
+    };
     private final android.content.ServiceConnection mSessionConnection =
             new android.content.ServiceConnection() {
                 @Override
@@ -104,6 +109,7 @@ public class MainActivity extends Activity
                         return;
                     }
                     mSessionService = ((DisplaySessionService.LocalBinder) service).getService();
+                    mSessionService.addSessionStateListener(mSessionStateListener);
                     DisplaySessionService.SessionEntry entry =
                             mSessionService.acquireSession(resolveSocketPath());
                     mBoundSocketPath = entry.socketPath;
@@ -111,6 +117,7 @@ public class MainActivity extends Activity
                     clipboard = entry.clipboard;
                     applyConnectionConfig();
                     mSessionService.syncConfiguredSessions();
+                    switchSessionIfNeeded();
                     if (hasWindowFocus() && clipboard != null) {
                         clipboard.pushClipboard();
                     }
@@ -124,6 +131,9 @@ public class MainActivity extends Activity
 
                 @Override
                 public void onServiceDisconnected(android.content.ComponentName name) {
+                    if (mSessionService != null) {
+                        mSessionService.removeSessionStateListener(mSessionStateListener);
+                    }
                     mSessionService = null;
                 }
             };
@@ -179,8 +189,6 @@ public class MainActivity extends Activity
     // Set when onCreate found the target socket missing and bounced to Settings
     // (no pipeline was ever initialized). Makes onPause/onResume no-op-and-exit.
     private boolean mForceSettings = false;
-    private static final String KEY_ACCESSIBILITY_ENABLED = "accessibility_key_intercept";
-    // Linux input-event-codes.h: KEY_BACK (the browser-back key).
     // When on, the soft keyboard floats over the display instead of shrinking
     // it, so the surface keeps its full size. See relayout().
     private static final String KEY_KEEPALIVE_GUIDE_SHOWN = "keepalive_guide_shown";
@@ -473,6 +481,12 @@ public class MainActivity extends Activity
         if (this instanceof SecondaryActivity) {
             return new java.io.File(getCacheDir(), "wayland-anland-1").getAbsolutePath();
         }
+        if (mSessionService != null) {
+            String latest = mSessionService.getLatestConnectedSocketPath();
+            if (latest != null) {
+                return latest;
+            }
+        }
         return ContainerSessionStore.resolveSocketPath(
                 this, ContainerSessionStore.getActiveContainerId(this));
     }
@@ -491,6 +505,9 @@ public class MainActivity extends Activity
         }
         mSocketOverride = null;
         ContainerSessionStore.setActiveContainerId(this, cid);
+        if (mSessionService != null) {
+            mSessionService.promoteSession(ContainerSessionStore.resolveSocketPath(this, cid));
+        }
         return true;
     }
 
@@ -2117,9 +2134,6 @@ public class MainActivity extends Activity
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1003);
         }
 
-        // Re-check accessibility service state on resume
-        KeyInterceptor.recheck();
-
         // If the user edited the layout JSON in Settings, rebuild the bar so the
         // change takes effect on return to the desktop.
 
@@ -2131,7 +2145,6 @@ public class MainActivity extends Activity
             if (virtualKeyboardView.getVisibility() == View.VISIBLE)
                 virtualKeyboardView.post(this::positionVirtualKeyboard);
         }
-        switchSessionIfNeeded();
         switchSessionIfNeeded();
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         autoStretch = prefs.getBoolean(KEY_AUTO_STRETCH, true);
@@ -2304,6 +2317,9 @@ public class MainActivity extends Activity
             mNative = null;
         }
         clipboard = null;
+        if (mSessionService != null) {
+            mSessionService.removeSessionStateListener(mSessionStateListener);
+        }
         if (mSessionBound) {
             unbindService(mSessionConnection);
             mSessionBound = false;
@@ -3347,29 +3363,6 @@ public class MainActivity extends Activity
         }
     }
 
-    // Called from KeyInterceptor (accessibility service) to handle keys that
-    // the normal onKeyDown/onKeyUp might miss (e.g. Fn combos).
-    public boolean handleAccessibilityKey(KeyEvent event) {
-        // The same decision boundary as the Activity paths: with interception on
-        // this is the only ingress, and the two must not diverge.
-        if (handleSourceAwareKey(event))
-            return true;
-        if (handleLocalShortcutKey(event))
-            return true;
-        if (event.getRepeatCount() > 0)
-            return true;
-
-        // Some tablet keyboard layouts expose their physical Esc key as
-        // Android Back (Linux KEY_BACK / Browser Back).  Convert it only on
-        // the accessibility-interception path so the normal Android Back
-        // behaviour is unchanged when interception is off.
-        return forwardKeyToLinux(event, true);
-    }
-
-    private boolean forwardKeyToLinux(KeyEvent event) {
-        return forwardKeyToLinux(event, false);
-    }
-
     /**
      * evdev codes this window forwarded through the ordinary path and has not
      * released.
@@ -3412,9 +3405,8 @@ public class MainActivity extends Activity
                 KeyboardKeyPolicy.getPolicy(prefs, evdev));
     }
 
-    private boolean forwardKeyToLinux(KeyEvent event, boolean convertBackToEscape) {
-        int evdev = KeyResolver.resolveEvdevCode(event.getKeyCode(), event.getScanCode(),
-                convertBackToEscape);
+    private boolean forwardKeyToLinux(KeyEvent event) {
+        int evdev = KeyResolver.resolveEvdevCode(event.getKeyCode(), event.getScanCode(), false);
         if (evdev < 0)
             return false;
         switchSessionIfNeeded();
@@ -3431,11 +3423,6 @@ public class MainActivity extends Activity
             forwardedKeys.remove(evdev);
         mNative.sendKey(event.getAction() == KeyEvent.ACTION_DOWN ? 0 : 1, evdev);
         return true;
-    }
-
-    public boolean isAccessibilityInterceptEnabled() {
-        return getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                .getBoolean(KEY_ACCESSIBILITY_ENABLED, false);
     }
 
     @Override

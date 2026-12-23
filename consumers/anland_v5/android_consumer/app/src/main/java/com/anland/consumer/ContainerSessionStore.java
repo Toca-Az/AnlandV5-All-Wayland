@@ -11,17 +11,19 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Manages isolated container/compositor session profiles and their socket paths
- * under {@code <cacheDir>/containers/<id>/wayland-0} (alongside legacy {@code <cacheDir>/wayland-0}).
+ * Discovers isolated container/compositor session directories under
+ * {@code <cacheDir>/containers/<id>/wayland-0} without persisting stale offline
+ * container preferences across restarts.
  */
 public final class ContainerSessionStore {
     public static final String PREFS_NAME = "anland_settings";
     public static final String DEFAULT_CONTAINER_ID = "default";
 
-    private static final String KEY_ACTIVE_CONTAINER = "active_container_id";
-    private static final String KEY_KNOWN_CONTAINERS = "known_containers";
-    private static final String KEY_ENABLED_CONTAINERS = "enabled_containers";
     private static final String KEY_SOCKET_PATH = "socket_path";
+
+    private static volatile String sActiveContainerId = null;
+    private static final Set<String> sDisabledContainers =
+            Collections.synchronizedSet(new LinkedHashSet<>());
 
     private ContainerSessionStore() {}
 
@@ -40,10 +42,7 @@ public final class ContainerSessionStore {
             }
         }
         String out = sb.toString();
-        if ("localhost".equals(out)) {
-            return "";
-        }
-        return out;
+        return "localhost".equals(out) ? "" : out;
     }
 
     public static File getContainersRoot(Context ctx) {
@@ -82,45 +81,59 @@ public final class ContainerSessionStore {
         return new File(new File(getContainersRoot(ctx), clean), "wayland-0").getAbsolutePath();
     }
 
-    public static String getActiveContainerId(Context ctx) {
-        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        String id = prefs.getString(KEY_ACTIVE_CONTAINER, DEFAULT_CONTAINER_ID);
-        if (id == null || id.trim().isEmpty()) {
+    public static String extractContainerId(Context ctx, String socketPath) {
+        if (socketPath == null || socketPath.trim().isEmpty()) {
             return DEFAULT_CONTAINER_ID;
         }
-        return id.trim();
+        String prefix = getContainersRoot(ctx).getAbsolutePath() + File.separator;
+        if (socketPath.startsWith(prefix)) {
+            String rest = socketPath.substring(prefix.length());
+            int slash = rest.indexOf(File.separatorChar);
+            if (slash > 0) {
+                String clean = sanitizeContainerId(rest.substring(0, slash));
+                if (!clean.isEmpty()) {
+                    return clean;
+                }
+            }
+        }
+        return DEFAULT_CONTAINER_ID;
+    }
+
+    public static String getActiveContainerId(Context ctx) {
+        String id = sActiveContainerId;
+        if (id != null && !id.trim().isEmpty()) {
+            return id.trim();
+        }
+        List<String> discovered = discoverContainers(ctx);
+        for (String cid : discovered) {
+            if (!DEFAULT_CONTAINER_ID.equals(cid)) {
+                return cid;
+            }
+        }
+        return DEFAULT_CONTAINER_ID;
+    }
+
+    public static String getExplicitActiveContainerId() {
+        return sActiveContainerId;
     }
 
     public static void setActiveContainerId(Context ctx, String containerId) {
-        String id = (containerId == null || containerId.trim().isEmpty())
-                ? DEFAULT_CONTAINER_ID : containerId.trim();
+        if (containerId == null || containerId.trim().isEmpty()) {
+            sActiveContainerId = null;
+            return;
+        }
+        String id = containerId.trim();
         if (!DEFAULT_CONTAINER_ID.equals(id)) {
             String clean = sanitizeContainerId(id);
             id = clean.isEmpty() ? DEFAULT_CONTAINER_ID : clean;
         }
-        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        Set<String> known = new LinkedHashSet<>(prefs.getStringSet(KEY_KNOWN_CONTAINERS, Collections.emptySet()));
-        Set<String> enabled = new LinkedHashSet<>(prefs.getStringSet(KEY_ENABLED_CONTAINERS, Collections.emptySet()));
-        if (!DEFAULT_CONTAINER_ID.equals(id)) {
-            known.add(id);
-            enabled.add(id);
-        } else {
-            enabled.add(DEFAULT_CONTAINER_ID);
-        }
-        prefs.edit()
-                .putString(KEY_ACTIVE_CONTAINER, id)
-                .putStringSet(KEY_KNOWN_CONTAINERS, known)
-                .putStringSet(KEY_ENABLED_CONTAINERS, enabled)
-                .apply();
+        sActiveContainerId = id;
+        sDisabledContainers.remove(id);
     }
 
     public static List<String> discoverContainers(Context ctx) {
         ensureContainersRoot(ctx);
-        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        Set<String> known = new LinkedHashSet<>(prefs.getStringSet(KEY_KNOWN_CONTAINERS, Collections.emptySet()));
-        Set<String> enabled = new LinkedHashSet<>(prefs.getStringSet(KEY_ENABLED_CONTAINERS, Collections.emptySet()));
-        boolean changed = false;
-
+        List<String> sortedNamed = new ArrayList<>();
         File root = getContainersRoot(ctx);
         File[] children = root.listFiles();
         if (children != null) {
@@ -129,115 +142,62 @@ public final class ContainerSessionStore {
                     continue;
                 }
                 String clean = sanitizeContainerId(child.getName());
-                if (clean.isEmpty() || DEFAULT_CONTAINER_ID.equals(clean)) {
-                    continue;
-                }
-                if (known.add(clean)) {
-                    enabled.add(clean);
-                    changed = true;
+                if (!clean.isEmpty() && !DEFAULT_CONTAINER_ID.equals(clean)) {
+                    sortedNamed.add(clean);
                 }
             }
         }
-        if (changed) {
-            prefs.edit()
-                    .putStringSet(KEY_KNOWN_CONTAINERS, known)
-                    .putStringSet(KEY_ENABLED_CONTAINERS, enabled)
-                    .apply();
-        }
-
-        List<String> sortedNamed = new ArrayList<>(known);
         Collections.sort(sortedNamed, String.CASE_INSENSITIVE_ORDER);
         List<String> result = new ArrayList<>(sortedNamed.size() + 1);
-        result.add(DEFAULT_CONTAINER_ID);
-        for (String name : sortedNamed) {
-            if (!DEFAULT_CONTAINER_ID.equals(name)) {
-                result.add(name);
-            }
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String manual = prefs.getString(KEY_SOCKET_PATH, "");
+        if (sortedNamed.isEmpty() || (manual != null && !manual.trim().isEmpty())) {
+            result.add(DEFAULT_CONTAINER_ID);
         }
+        result.addAll(sortedNamed);
         return result;
     }
 
     public static boolean isContainerEnabled(Context ctx, String containerId) {
         String id = (containerId == null || containerId.trim().isEmpty())
                 ? DEFAULT_CONTAINER_ID : containerId.trim();
-        if (id.equals(getActiveContainerId(ctx))) {
+        if (id.equals(sActiveContainerId)) {
             return true;
         }
-        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        Set<String> enabled = prefs.getStringSet(KEY_ENABLED_CONTAINERS, Collections.emptySet());
-        return enabled.contains(id);
+        return !sDisabledContainers.contains(id);
     }
 
     public static void setContainerEnabled(Context ctx, String containerId, boolean on) {
         String id = (containerId == null || containerId.trim().isEmpty())
                 ? DEFAULT_CONTAINER_ID : containerId.trim();
-        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        Set<String> enabled = new LinkedHashSet<>(prefs.getStringSet(KEY_ENABLED_CONTAINERS, Collections.emptySet()));
         if (on) {
-            enabled.add(id);
-        } else if (!id.equals(getActiveContainerId(ctx))) {
-            enabled.remove(id);
+            sDisabledContainers.remove(id);
+        } else if (!id.equals(sActiveContainerId)) {
+            sDisabledContainers.add(id);
         }
-        prefs.edit().putStringSet(KEY_ENABLED_CONTAINERS, enabled).apply();
-    }
-
-    public static String addContainer(Context ctx, String rawId) {
-        String clean = sanitizeContainerId(rawId);
-        if (clean.isEmpty() || DEFAULT_CONTAINER_ID.equals(clean)) {
-            return "";
-        }
-        ensureContainersRoot(ctx);
-        File dir = new File(getContainersRoot(ctx), clean);
-        if (!dir.exists()) {
-            //noinspection ResultOfMethodCallIgnored
-            dir.mkdirs();
-        }
-        //noinspection ResultOfMethodCallIgnored
-        dir.setReadable(true, false);
-        //noinspection ResultOfMethodCallIgnored
-        dir.setWritable(true, false);
-        //noinspection ResultOfMethodCallIgnored
-        dir.setExecutable(true, false);
-
-        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        Set<String> known = new LinkedHashSet<>(prefs.getStringSet(KEY_KNOWN_CONTAINERS, Collections.emptySet()));
-        Set<String> enabled = new LinkedHashSet<>(prefs.getStringSet(KEY_ENABLED_CONTAINERS, Collections.emptySet()));
-        known.add(clean);
-        enabled.add(clean);
-        prefs.edit()
-                .putStringSet(KEY_KNOWN_CONTAINERS, known)
-                .putStringSet(KEY_ENABLED_CONTAINERS, enabled)
-                .apply();
-        return clean;
     }
 
     public static void removeContainer(Context ctx, String containerId) {
         if (containerId == null || DEFAULT_CONTAINER_ID.equals(containerId)) {
             return;
         }
-        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        Set<String> known = new LinkedHashSet<>(prefs.getStringSet(KEY_KNOWN_CONTAINERS, Collections.emptySet()));
-        Set<String> enabled = new LinkedHashSet<>(prefs.getStringSet(KEY_ENABLED_CONTAINERS, Collections.emptySet()));
-        known.remove(containerId);
-        enabled.remove(containerId);
-        SharedPreferences.Editor ed = prefs.edit()
-                .putStringSet(KEY_KNOWN_CONTAINERS, known)
-                .putStringSet(KEY_ENABLED_CONTAINERS, enabled);
-        if (containerId.equals(getActiveContainerId(ctx))) {
-            ed.putString(KEY_ACTIVE_CONTAINER, DEFAULT_CONTAINER_ID);
+        sDisabledContainers.add(containerId);
+        if (containerId.equals(sActiveContainerId)) {
+            sActiveContainerId = null;
         }
-        ed.apply();
     }
 
     public static List<String> getEnabledSocketPaths(Context ctx) {
         List<String> all = discoverContainers(ctx);
-        String activeId = getActiveContainerId(ctx);
         List<String> paths = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
 
-        String activePath = resolveSocketPath(ctx, activeId);
-        if (seen.add(activePath)) {
-            paths.add(activePath);
+        String explicit = sActiveContainerId;
+        if (explicit != null) {
+            String activePath = resolveSocketPath(ctx, explicit);
+            if (seen.add(activePath)) {
+                paths.add(activePath);
+            }
         }
         for (String id : all) {
             if (isContainerEnabled(ctx, id)) {

@@ -56,6 +56,15 @@ struct XdgShellManager::Impl {
     wl_event_source* headless_frame_timer{nullptr};
     bool headless_timer_armed{false};
 
+    void notify_surface_mapped(wl_resource* surface) noexcept {
+        if (core == nullptr || surface == nullptr) {
+            return;
+        }
+        core->seat_mgr.on_surface_mapped(surface);
+        core->tablet_mgr.on_surface_mapped(surface);
+        core->text_input_mgr.on_surface_mapped(surface);
+    }
+
 #ifdef __ANDROID__
     std::mutex vsync_mtx{};
     std::condition_variable vsync_cv{};
@@ -372,9 +381,7 @@ struct XdgShellManager::Impl {
                 wl_shm_buffer_end_access(shm_buf);
                 if (!impl->first_frame_sent) {
                     impl->first_frame_sent = true;
-                    impl->core->seat_mgr.on_surface_mapped(resource);
-                    impl->core->tablet_mgr.on_surface_mapped(resource);
-                    impl->core->text_input_mgr.on_surface_mapped(resource);
+                    impl->notify_surface_mapped(resource);
                     if (impl->core->config.callbacks.on_first_frame != nullptr) {
                         impl->core->config.callbacks.on_first_frame(
                             impl->core->config.userdata, w, h);
@@ -408,9 +415,7 @@ struct XdgShellManager::Impl {
             impl->first_frame_sent = true;
             commit.is_first_mapped_frame = true;
             if (impl->core != nullptr) {
-                impl->core->seat_mgr.on_surface_mapped(resource);
-                impl->core->tablet_mgr.on_surface_mapped(resource);
-                impl->core->text_input_mgr.on_surface_mapped(resource);
+                impl->notify_surface_mapped(resource);
                 if (impl->core->config.callbacks.on_first_frame != nullptr) {
                     impl->core->config.callbacks.on_first_frame(
                         impl->core->config.userdata, desc->width, desc->height);
@@ -697,11 +702,7 @@ void XdgShellManager::Impl::xdg_surface_get_toplevel(wl_client* client,
     wl_resource_set_implementation(top, &kToplevelInterface, impl,
                                    Impl::on_toplevel_destroy);
     impl->toplevel_res = top;
-    if (impl->core != nullptr && impl->surface_res != nullptr) {
-        impl->core->seat_mgr.on_surface_mapped(impl->surface_res);
-        impl->core->tablet_mgr.on_surface_mapped(impl->surface_res);
-        impl->core->text_input_mgr.on_surface_mapped(impl->surface_res);
-    }
+    impl->notify_surface_mapped(impl->surface_res);
 }
 
 void XdgShellManager::Impl::wm_base_get_xdg_surface(wl_client* client,
@@ -853,10 +854,6 @@ void XdgShellManager::on_window_attached() noexcept {
     }
     impl_->disarm_headless_timer();
     impl_->flush_active_callbacks(Impl::monotonic_msec());
-}
-
-wl_resource* XdgShellManager::active_surface() const noexcept {
-    return impl_ != nullptr ? impl_->surface_res : nullptr;
 }
 
 void XdgShellManager::on_client_disconnected() noexcept {

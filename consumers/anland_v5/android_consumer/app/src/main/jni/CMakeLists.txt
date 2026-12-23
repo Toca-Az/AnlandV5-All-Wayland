@@ -32,6 +32,7 @@ add_library(anland_consumer SHARED
     native_audio.c
     camera_service.c
     clipboard_bridge.c
+    socket_utils.c
 )
 
 target_include_directories(anland_consumer PRIVATE
@@ -62,15 +63,10 @@ target_link_libraries(anland_consumer
 
 set(WAYLAND_CORE_SO "" CACHE FILEPATH "Optional path to prebuilt libwayland_core.so")
 if(NOT WAYLAND_CORE_SO)
-    foreach(_wc_candidate
-        "${ANLAND_ROOT}/build_wayland_android/wayland_core/libwayland_core.so"
-        "${ANLAND_ROOT}/build_android/wayland_core/libwayland_core.so"
-    )
-        if(EXISTS "${_wc_candidate}")
-            set(WAYLAND_CORE_SO "${_wc_candidate}")
-            break()
-        endif()
-    endforeach()
+    set(_wc_candidate "${ANLAND_ROOT}/build_wayland_android/wayland_core/libwayland_core.so")
+    if(EXISTS "${_wc_candidate}")
+        set(WAYLAND_CORE_SO "${_wc_candidate}")
+    endif()
 endif()
 
 if(WAYLAND_CORE_SO AND EXISTS "${WAYLAND_CORE_SO}")
@@ -100,12 +96,9 @@ endif()
 # Root helper bundled as libfdhelper.so for legacy socket stat probes.
 add_executable(fdhelper
     fd_helper.c
-    socket_utils.c
 )
 
-target_include_directories(fdhelper PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}
-)
+target_compile_options(fdhelper PRIVATE -Wall -Wextra -Werror)
 
 set_target_properties(fdhelper PROPERTIES
     PREFIX "lib"
@@ -127,6 +120,7 @@ add_executable(inputgrab
 target_include_directories(inputgrab PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
+target_compile_options(inputgrab PRIVATE -Wall -Wextra -Werror)
 
 set_target_properties(inputgrab PROPERTIES
     PREFIX "lib"

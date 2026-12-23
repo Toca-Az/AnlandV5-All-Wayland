@@ -125,33 +125,16 @@ find_package(Threads REQUIRED)
 if(ANDROID)
     find_library(WC_ANDROID_LIB android REQUIRED)
     find_library(WC_LOG_LIB log REQUIRED)
-    find_library(WC_EGL_LIB EGL REQUIRED)
-    find_library(WC_GLESV3_LIB GLESv3 REQUIRED)
     find_library(WC_VULKAN_LIB vulkan REQUIRED)
     set(WC_PLATFORM_LIBS
         ${WC_ANDROID_LIB}
         ${WC_LOG_LIB}
-        ${WC_EGL_LIB}
-        ${WC_GLESV3_LIB}
         ${WC_VULKAN_LIB}
         Threads::Threads
     )
 else()
-    find_package(PkgConfig QUIET)
-    if(PkgConfig_FOUND)
-        pkg_check_modules(PC_EGL QUIET egl)
-        pkg_check_modules(PC_GLESV2 QUIET glesv2)
-    endif()
     find_package(Vulkan QUIET)
-    find_library(WC_EGL_LIB NAMES EGL HINTS ${PC_EGL_LIBRARY_DIRS})
-    find_library(WC_GLESV3_LIB NAMES GLESv2 GLESv3 HINTS ${PC_GLESV2_LIBRARY_DIRS})
     set(WC_PLATFORM_LIBS Threads::Threads)
-    if(WC_EGL_LIB)
-        list(APPEND WC_PLATFORM_LIBS ${WC_EGL_LIB})
-    endif()
-    if(WC_GLESV3_LIB)
-        list(APPEND WC_PLATFORM_LIBS ${WC_GLESV3_LIB})
-    endif()
     if(Vulkan_FOUND)
         list(APPEND WC_PLATFORM_LIBS Vulkan::Vulkan)
         add_compile_definitions(WC_HAVE_HOST_VULKAN=1)
@@ -367,22 +350,22 @@ int main() {
 }
 ]=])
 
-add_library(wc_abi_c_check OBJECT "${WC_CHECK_DIR}/abi_c_check.c")
-target_include_directories(wc_abi_c_check PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_compile_options(wc_abi_c_check PRIVATE ${WC_C_FLAGS})
-
-add_executable(wc_contract_cpp_check
-    "${WC_CHECK_DIR}/contract_cpp_check.cpp"
-    $<TARGET_OBJECTS:wc_abi_c_check>
-)
-target_include_directories(wc_contract_cpp_check PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/include"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-)
-target_link_libraries(wc_contract_cpp_check PRIVATE Wayland::Server Threads::Threads)
-target_compile_options(wc_contract_cpp_check PRIVATE ${WC_CXX_FLAGS})
-
 if(BUILD_TESTING)
+    add_library(wc_abi_c_check OBJECT "${WC_CHECK_DIR}/abi_c_check.c")
+    target_include_directories(wc_abi_c_check PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_compile_options(wc_abi_c_check PRIVATE ${WC_C_FLAGS})
+
+    add_executable(wc_contract_cpp_check
+        "${WC_CHECK_DIR}/contract_cpp_check.cpp"
+        $<TARGET_OBJECTS:wc_abi_c_check>
+    )
+    target_include_directories(wc_contract_cpp_check PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_link_libraries(wc_contract_cpp_check PRIVATE Wayland::Server Threads::Threads)
+    target_compile_options(wc_contract_cpp_check PRIVATE ${WC_CXX_FLAGS})
+
     add_test(NAME wc_contract_cpp_check COMMAND wc_contract_cpp_check)
 endif()
 
@@ -448,7 +431,6 @@ else()
         "xdg_shell:${CMAKE_CURRENT_SOURCE_DIR}/src/wayland/xdg_shell.cpp:TRUE"
         "dmabuf:${CMAKE_CURRENT_SOURCE_DIR}/src/wayland/dmabuf.cpp:TRUE"
         "explicit_sync:${CMAKE_CURRENT_SOURCE_DIR}/src/wayland/explicit_sync.cpp:TRUE"
-        "egl_renderer:${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/egl_renderer.cpp:FALSE"
     )
     foreach(_entry IN LISTS _incremental_pairs)
         string(REPLACE ":" ";" _fields "${_entry}")

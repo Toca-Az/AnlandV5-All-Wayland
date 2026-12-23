@@ -27,7 +27,6 @@
 #include <cstring>
 #include <mutex>
 #include <new>
-#include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -76,6 +75,80 @@ void vk_log(const char* fmt, ...) noexcept {
         std::fputc('\n', f);
         std::fclose(f);
     }
+}
+
+UniqueFd export_dmabuf_read_sync_file(int dmabuf_fd) noexcept {
+    UniqueFd sync_fd{};
+#if WC_HAVE_LINUX_DMABUF_SYNC && defined(DMA_BUF_IOCTL_EXPORT_SYNC_FILE)
+    if (dmabuf_fd >= 0) {
+        struct dma_buf_export_sync_file exp_sync{};
+        exp_sync.flags = DMA_BUF_SYNC_READ;
+        exp_sync.fd = -1;
+        if (::ioctl(dmabuf_fd, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &exp_sync) == 0 &&
+            exp_sync.fd >= 0) {
+            sync_fd.reset(exp_sync.fd);
+        }
+    }
+#else
+    (void)dmabuf_fd;
+#endif
+    return sync_fd;
+}
+
+VkImageMemoryBarrier make_image_barrier(VkImage image,
+                                        VkAccessFlags src_access,
+                                        VkAccessFlags dst_access,
+                                        VkImageLayout old_layout,
+                                        VkImageLayout new_layout) noexcept {
+    VkImageMemoryBarrier b{};
+    b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    b.srcAccessMask = src_access;
+    b.dstAccessMask = dst_access;
+    b.oldLayout = old_layout;
+    b.newLayout = new_layout;
+    b.image = image;
+    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    return b;
+}
+
+void cmd_image_barrier(VkCommandBuffer cmd,
+                       VkPipelineStageFlags src_stage,
+                       VkPipelineStageFlags dst_stage,
+                       VkImage image,
+                       VkAccessFlags src_access,
+                       VkAccessFlags dst_access,
+                       VkImageLayout old_layout,
+                       VkImageLayout new_layout) noexcept {
+    VkImageMemoryBarrier b = make_image_barrier(
+        image, src_access, dst_access, old_layout, new_layout);
+    vkCmdPipelineBarrier(cmd, src_stage, dst_stage, 0,
+                         0, nullptr, 0, nullptr, 1, &b);
+}
+
+void cmd_blit_image(VkCommandBuffer cmd,
+                    VkImage src_image,
+                    uint32_t src_w,
+                    uint32_t src_h,
+                    VkImage dst_image,
+                    uint32_t dst_w,
+                    uint32_t dst_h,
+                    bool y_invert) noexcept {
+    VkImageBlit blit{};
+    blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    blit.srcOffsets[0] = {0, 0, 0};
+    blit.srcOffsets[1] = {static_cast<int32_t>(src_w), static_cast<int32_t>(src_h), 1};
+    blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    if (y_invert) {
+        blit.dstOffsets[0] = {0, static_cast<int32_t>(dst_h), 0};
+        blit.dstOffsets[1] = {static_cast<int32_t>(dst_w), 0, 1};
+    } else {
+        blit.dstOffsets[0] = {0, 0, 0};
+        blit.dstOffsets[1] = {static_cast<int32_t>(dst_w), static_cast<int32_t>(dst_h), 1};
+    }
+    vkCmdBlitImage(cmd,
+                   src_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   dst_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                   1, &blit, VK_FILTER_LINEAR);
 }
 
 constexpr size_t kImageCacheCapacity = 32;
@@ -401,7 +474,6 @@ struct EglRenderer::Impl {
 
     VkBuffer staging_buf{VK_NULL_HANDLE};
     VkDeviceMemory staging_mem{VK_NULL_HANDLE};
-    void* staging_mapped{nullptr};
     VkDeviceSize staging_size{0};
 
     bool has_swapchain_colorspace{false};
@@ -953,10 +1025,6 @@ struct EglRenderer::Impl {
     }
 
     void destroy_staging_buffer() noexcept {
-        if (staging_mapped != nullptr && staging_mem != VK_NULL_HANDLE) {
-            vkUnmapMemory(device, staging_mem);
-            staging_mapped = nullptr;
-        }
         if (staging_buf != VK_NULL_HANDLE) {
             vkDestroyBuffer(device, staging_buf, nullptr);
             staging_buf = VK_NULL_HANDLE;
@@ -1244,8 +1312,7 @@ struct EglRenderer::Impl {
             UniqueFd dup_fd = buf.planes[0].fd.dup_cloexec();
             if (dup_fd.valid()) {
                 const VkExternalMemoryHandleTypeFlagBits handle_type =
-                    has_dmabuf_ext ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT
-                                   : VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+                    VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
 
                 VkExternalMemoryBufferCreateInfo ext_buf_info{};
                 ext_buf_info.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
@@ -1324,8 +1391,7 @@ struct EglRenderer::Impl {
             UniqueFd dup_fd = buf.planes[0].fd.dup_cloexec();
             if (dup_fd.valid()) {
                 const VkExternalMemoryHandleTypeFlagBits handle_type =
-                    has_dmabuf_ext ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT
-                                   : VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+                    VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
 
                 VkExternalMemoryImageCreateInfo ext_img_info{};
                 ext_img_info.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
@@ -1582,10 +1648,6 @@ EglRenderer::~EglRenderer() noexcept {
         impl_->destroy_vk_surface_and_swapchain();
         impl_->release_window_ref();
         if (impl_->device != VK_NULL_HANDLE) {
-            if (impl_->staging_mapped != nullptr && impl_->staging_mem != VK_NULL_HANDLE) {
-                vkUnmapMemory(impl_->device, impl_->staging_mem);
-                impl_->staging_mapped = nullptr;
-            }
             if (impl_->staging_buf != VK_NULL_HANDLE) {
                 vkDestroyBuffer(impl_->device, impl_->staging_buf, nullptr);
             }
@@ -2408,17 +2470,9 @@ bool EglRenderer::try_direct_scanout(PendingCommit& commit) noexcept {
     ASurfaceTransaction_setDamageRegion(txn, impl_->sc_layer, &dmg_rect, 1U);
 
     int acquire_fd = commit.acquire_fence.valid() ? commit.acquire_fence.release() : -1;
-#if WC_HAVE_LINUX_DMABUF_SYNC && defined(DMA_BUF_IOCTL_EXPORT_SYNC_FILE)
     if (acquire_fd < 0 && buf.planes[0].fd.valid()) {
-        struct dma_buf_export_sync_file exp_sync{};
-        exp_sync.flags = DMA_BUF_SYNC_READ;
-        exp_sync.fd = -1;
-        if (::ioctl(buf.planes[0].fd.get(), DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &exp_sync) == 0 &&
-            exp_sync.fd >= 0) {
-            acquire_fd = exp_sync.fd;
-        }
+        acquire_fd = export_dmabuf_read_sync_file(buf.planes[0].fd.get()).release();
     }
-#endif
     ASurfaceTransaction_setBuffer(txn, impl_->sc_layer, slot.ahb, acquire_fd);
 
     // Park the previous latched buffer so its release fence is harvested in OnComplete
@@ -2551,17 +2605,9 @@ bool EglRenderer::submit_vk_frame(PendingCommit& commit) noexcept {
     job.y_invert = buf.y_invert;
     job.dmabuf_fd = std::move(dup_fd);
     job.acquire_fence = std::move(commit.acquire_fence);
-#if WC_HAVE_LINUX_DMABUF_SYNC && defined(DMA_BUF_IOCTL_EXPORT_SYNC_FILE)
     if (!job.acquire_fence.valid() && buf.planes[0].fd.valid()) {
-        struct dma_buf_export_sync_file exp_sync{};
-        exp_sync.flags = DMA_BUF_SYNC_READ;
-        exp_sync.fd = -1;
-        if (::ioctl(buf.planes[0].fd.get(), DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &exp_sync) == 0 &&
-            exp_sync.fd >= 0) {
-            job.acquire_fence.reset(exp_sync.fd);
-        }
+        job.acquire_fence = export_dmabuf_read_sync_file(buf.planes[0].fd.get());
     }
-#endif
 
     uint64_t superseded_ticket = 0ULL;
     {
@@ -2578,33 +2624,6 @@ bool EglRenderer::submit_vk_frame(PendingCommit& commit) noexcept {
         impl_->push_completed_ticket(superseded_ticket, UniqueFd{});
     }
     return true;
-}
-
-bool EglRenderer::render_frame(const DmabufDesc& buf,
-                               int32_t /*damage_x*/,
-                               int32_t /*damage_y*/,
-                               int32_t /*damage_w*/,
-                               int32_t /*damage_h*/,
-                               bool /*full_damage*/,
-                               UniqueFd& out_release_fence) noexcept {
-    out_release_fence.reset();
-    if (impl_ == nullptr || impl_->device == VK_NULL_HANDLE) {
-        return false;
-    }
-    std::lock_guard<std::mutex> exec_lock(impl_->vk_exec_mtx);
-    UniqueFd acquire_fence{};
-#if WC_HAVE_LINUX_DMABUF_SYNC && defined(DMA_BUF_IOCTL_EXPORT_SYNC_FILE)
-    if (buf.num_planes > 0U && buf.planes[0].fd.valid()) {
-        struct dma_buf_export_sync_file exp_sync{};
-        exp_sync.flags = DMA_BUF_SYNC_READ;
-        exp_sync.fd = -1;
-        if (::ioctl(buf.planes[0].fd.get(), DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &exp_sync) == 0 &&
-            exp_sync.fd >= 0) {
-            acquire_fence.reset(exp_sync.fd);
-        }
-    }
-#endif
-    return impl_->render_frame_dmabuf(buf, std::move(acquire_fence), out_release_fence);
 }
 
 bool EglRenderer::Impl::render_frame_dmabuf(const DmabufDesc& buf,
@@ -2723,39 +2742,24 @@ bool EglRenderer::Impl::render_frame_dmabuf(const DmabufDesc& buf,
         buf_copy.imageExtent = {src->width, src->height, 1};
 
         if (direct_match) {
-            VkImageMemoryBarrier to_dst{};
-            to_dst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-            to_dst.srcAccessMask = 0;
-            to_dst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            to_dst.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            to_dst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            to_dst.image = dst;
-            to_dst.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            vkCmdPipelineBarrier(cmd,
-                                 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                                 VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                 0, 0, nullptr, 0, nullptr, 1, &to_dst);
+            cmd_image_barrier(cmd,
+                              VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                              VK_PIPELINE_STAGE_TRANSFER_BIT,
+                              dst, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                              VK_IMAGE_LAYOUT_UNDEFINED,
+                              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 
             vkCmdCopyBufferToImage(cmd, src_vk_buf, dst,
                                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &buf_copy);
         } else {
-            VkImageMemoryBarrier pre_barriers[2]{};
-            pre_barriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-            pre_barriers[0].srcAccessMask = 0;
-            pre_barriers[0].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            pre_barriers[0].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            pre_barriers[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            pre_barriers[0].image = src->image;
-            pre_barriers[0].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-
-            pre_barriers[1].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-            pre_barriers[1].srcAccessMask = 0;
-            pre_barriers[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            pre_barriers[1].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            pre_barriers[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            pre_barriers[1].image = dst;
-            pre_barriers[1].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-
+            const VkImageMemoryBarrier pre_barriers[2] = {
+                make_image_barrier(src->image, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                                   VK_IMAGE_LAYOUT_UNDEFINED,
+                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL),
+                make_image_barrier(dst, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                                   VK_IMAGE_LAYOUT_UNDEFINED,
+                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL),
+            };
             vkCmdPipelineBarrier(cmd,
                                  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                                  VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -2764,56 +2768,26 @@ bool EglRenderer::Impl::render_frame_dmabuf(const DmabufDesc& buf,
             vkCmdCopyBufferToImage(cmd, src_vk_buf, src->image,
                                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &buf_copy);
 
-            VkImageMemoryBarrier mid_barrier{};
-            mid_barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-            mid_barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            mid_barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-            mid_barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            mid_barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-            mid_barrier.image = src->image;
-            mid_barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            vkCmdPipelineBarrier(cmd,
-                                 VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                 VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                 0, 0, nullptr, 0, nullptr, 1, &mid_barrier);
+            cmd_image_barrier(cmd,
+                              VK_PIPELINE_STAGE_TRANSFER_BIT,
+                              VK_PIPELINE_STAGE_TRANSFER_BIT,
+                              src->image, VK_ACCESS_TRANSFER_WRITE_BIT,
+                              VK_ACCESS_TRANSFER_READ_BIT,
+                              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                              VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
 
-            VkImageBlit blit{};
-            blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            blit.srcOffsets[0] = {0, 0, 0};
-            blit.srcOffsets[1] = {static_cast<int32_t>(src->width),
-                                  static_cast<int32_t>(src->height), 1};
-            blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            if (buf.y_invert) {
-                blit.dstOffsets[0] = {0, static_cast<int32_t>(swapchain_height), 0};
-                blit.dstOffsets[1] = {static_cast<int32_t>(swapchain_width), 0, 1};
-            } else {
-                blit.dstOffsets[0] = {0, 0, 0};
-                blit.dstOffsets[1] = {static_cast<int32_t>(swapchain_width),
-                                      static_cast<int32_t>(swapchain_height), 1};
-            }
-            vkCmdBlitImage(cmd,
-                           src->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                           dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                           1, &blit, VK_FILTER_LINEAR);
+            cmd_blit_image(cmd, src->image, src->width, src->height,
+                           dst, swapchain_width, swapchain_height, buf.y_invert);
         }
     } else {
-        VkImageMemoryBarrier barriers[2]{};
-        barriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-        barriers[0].srcAccessMask = 0;
-        barriers[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-        barriers[0].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        barriers[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        barriers[0].image = src->image;
-        barriers[0].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-
-        barriers[1].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-        barriers[1].srcAccessMask = 0;
-        barriers[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        barriers[1].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        barriers[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        barriers[1].image = dst;
-        barriers[1].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-
+        const VkImageMemoryBarrier barriers[2] = {
+            make_image_barrier(src->image, 0, VK_ACCESS_TRANSFER_READ_BIT,
+                               VK_IMAGE_LAYOUT_UNDEFINED,
+                               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL),
+            make_image_barrier(dst, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                               VK_IMAGE_LAYOUT_UNDEFINED,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL),
+        };
         vkCmdPipelineBarrier(cmd,
                              VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                              VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -2829,40 +2803,17 @@ bool EglRenderer::Impl::render_frame_dmabuf(const DmabufDesc& buf,
                            dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                            1, &copy);
         } else {
-            VkImageBlit blit{};
-            blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            blit.srcOffsets[0] = {0, 0, 0};
-            blit.srcOffsets[1] = {static_cast<int32_t>(src->width),
-                                  static_cast<int32_t>(src->height), 1};
-            blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            if (buf.y_invert) {
-                blit.dstOffsets[0] = {0, static_cast<int32_t>(swapchain_height), 0};
-                blit.dstOffsets[1] = {static_cast<int32_t>(swapchain_width), 0, 1};
-            } else {
-                blit.dstOffsets[0] = {0, 0, 0};
-                blit.dstOffsets[1] = {static_cast<int32_t>(swapchain_width),
-                                      static_cast<int32_t>(swapchain_height), 1};
-            }
-            vkCmdBlitImage(cmd,
-                           src->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                           dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                           1, &blit, VK_FILTER_LINEAR);
+            cmd_blit_image(cmd, src->image, src->width, src->height,
+                           dst, swapchain_width, swapchain_height, buf.y_invert);
         }
     }
 
-    VkImageMemoryBarrier present_barrier{};
-    present_barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    present_barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    present_barrier.dstAccessMask = 0;
-    present_barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    present_barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    present_barrier.image = dst;
-    present_barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-
-    vkCmdPipelineBarrier(cmd,
-                         VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                         0, 0, nullptr, 0, nullptr, 1, &present_barrier);
+    cmd_image_barrier(cmd,
+                      VK_PIPELINE_STAGE_TRANSFER_BIT,
+                      VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                      dst, VK_ACCESS_TRANSFER_WRITE_BIT, 0,
+                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                      VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
 
     vkEndCommandBuffer(cmd);
 
@@ -3028,18 +2979,12 @@ bool EglRenderer::render_shm_frame(const uint8_t* data,
     begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(cmd, &begin_info);
 
-    VkImageMemoryBarrier to_dst{};
-    to_dst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    to_dst.srcAccessMask = 0;
-    to_dst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    to_dst.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    to_dst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    to_dst.image = dst;
-    to_dst.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    vkCmdPipelineBarrier(cmd,
-                         VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                         VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         0, 0, nullptr, 0, nullptr, 1, &to_dst);
+    cmd_image_barrier(cmd,
+                      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                      VK_PIPELINE_STAGE_TRANSFER_BIT,
+                      dst, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                      VK_IMAGE_LAYOUT_UNDEFINED,
+                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 
     VkBufferImageCopy region{};
     region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -3047,18 +2992,12 @@ bool EglRenderer::render_shm_frame(const uint8_t* data,
     vkCmdCopyBufferToImage(cmd, impl_->staging_buf, dst,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 
-    VkImageMemoryBarrier to_present{};
-    to_present.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    to_present.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    to_present.dstAccessMask = 0;
-    to_present.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    to_present.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    to_present.image = dst;
-    to_present.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    vkCmdPipelineBarrier(cmd,
-                         VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                         0, 0, nullptr, 0, nullptr, 1, &to_present);
+    cmd_image_barrier(cmd,
+                      VK_PIPELINE_STAGE_TRANSFER_BIT,
+                      VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                      dst, VK_ACCESS_TRANSFER_WRITE_BIT, 0,
+                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                      VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
 
     vkEndCommandBuffer(cmd);
 
@@ -3229,11 +3168,6 @@ void EglRenderer::register_dmabuf_uid(uint64_t, int) noexcept {}
 bool EglRenderer::try_direct_scanout(PendingCommit&) noexcept { return false; }
 bool EglRenderer::submit_vk_frame(PendingCommit&) noexcept { return false; }
 void EglRenderer::drain_scanout_releases(ExplicitSyncManager*) noexcept {}
-bool EglRenderer::render_frame(const DmabufDesc&, int32_t, int32_t, int32_t, int32_t, bool,
-                               UniqueFd& out_release_fence) noexcept {
-    out_release_fence.reset();
-    return false;
-}
 bool EglRenderer::render_shm_frame(const uint8_t*, uint32_t, uint32_t, uint32_t, uint32_t) noexcept {
     return false;
 }

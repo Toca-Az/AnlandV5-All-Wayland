@@ -53,6 +53,7 @@ public final class DisplaySessionService extends Service {
         public final Clipboard clipboard;
         public volatile boolean started = false;
         public volatile boolean hasWindow = false;
+        public volatile long connectedOrder = 0;
 
         SessionEntry(String socketPath, Native nativeHandle, Clipboard clipboard) {
             this.socketPath = socketPath;
@@ -72,6 +73,9 @@ public final class DisplaySessionService extends Service {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private FileObserver containersObserver;
     private volatile Runnable sessionStateListener;
+    private final Set<Runnable> sessionStateListeners = new LinkedHashSet<>();
+    private final java.util.concurrent.atomic.AtomicLong nextConnectSeq =
+            new java.util.concurrent.atomic.AtomicLong(0);
     private boolean foregroundStarted = false;
 
     @Override
@@ -159,7 +163,7 @@ public final class DisplaySessionService extends Service {
             SessionEntry entry = acquireSession(path);
             if (!entry.started) {
                 configureForHeadlessStart(entry);
-                entry.nativeHandle.start(null, entry.clipboard, null);
+                entry.nativeHandle.start(null, null, entry.clipboard, null);
                 entry.started = true;
                 Log.i(TAG, "Started background headless session on " + path);
             }
@@ -200,10 +204,104 @@ public final class DisplaySessionService extends Service {
         this.sessionStateListener = listener;
     }
 
+    public void addSessionStateListener(Runnable listener) {
+        if (listener == null) {
+            return;
+        }
+        synchronized (sessionStateListeners) {
+            sessionStateListeners.add(listener);
+        }
+    }
+
+    public void removeSessionStateListener(Runnable listener) {
+        if (listener == null) {
+            return;
+        }
+        synchronized (sessionStateListeners) {
+            sessionStateListeners.remove(listener);
+        }
+    }
+
+    public void promoteSession(String socketPath) {
+        SessionEntry entry = getSession(socketPath);
+        if (entry != null && entry.started && entry.nativeHandle.getClientPid() > 0) {
+            entry.connectedOrder = nextConnectSeq.incrementAndGet();
+            notifySessionStateChanged();
+        }
+    }
+
+    public String getLatestConnectedSocketPath() {
+        List<SessionEntry> snapshot;
+        synchronized (sessions) {
+            snapshot = new ArrayList<>(sessions.values());
+        }
+        SessionEntry best = null;
+        for (SessionEntry e : snapshot) {
+            if (e.started && e.nativeHandle.getClientPid() > 0) {
+                if (e.connectedOrder == 0) {
+                    e.connectedOrder = nextConnectSeq.incrementAndGet();
+                }
+                if (best == null || e.connectedOrder > best.connectedOrder) {
+                    best = e;
+                }
+            }
+        }
+        return best != null ? best.socketPath : null;
+    }
+
+    public List<String> getConnectedContainerIdsByPriority(android.content.Context ctx) {
+        List<SessionEntry> snapshot;
+        synchronized (sessions) {
+            snapshot = new ArrayList<>(sessions.values());
+        }
+        List<SessionEntry> live = new ArrayList<>();
+        for (SessionEntry e : snapshot) {
+            if (e.started && e.nativeHandle.getClientPid() > 0) {
+                if (e.connectedOrder == 0) {
+                    e.connectedOrder = nextConnectSeq.incrementAndGet();
+                }
+                live.add(e);
+            }
+        }
+        live.sort((a, b) -> Long.compare(b.connectedOrder, a.connectedOrder));
+        List<String> ids = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        for (SessionEntry e : live) {
+            String cid = ContainerSessionStore.extractContainerId(ctx, e.socketPath);
+            if (!ContainerSessionStore.DEFAULT_CONTAINER_ID.equals(cid) && seen.add(cid)) {
+                ids.add(cid);
+            }
+        }
+        return ids;
+    }
+
     private void notifySessionStateChanged() {
+        List<SessionEntry> snapshot;
+        synchronized (sessions) {
+            snapshot = new ArrayList<>(sessions.values());
+        }
+        for (SessionEntry e : snapshot) {
+            if (e.started && e.nativeHandle.getClientPid() > 0) {
+                if (e.connectedOrder == 0) {
+                    e.connectedOrder = nextConnectSeq.incrementAndGet();
+                }
+            } else {
+                e.connectedOrder = 0;
+            }
+        }
         Runnable listener = sessionStateListener;
         if (listener != null) {
             mainHandler.post(listener);
+        }
+        List<Runnable> extra;
+        synchronized (sessionStateListeners) {
+            if (sessionStateListeners.isEmpty()) {
+                return;
+            }
+            extra = new ArrayList<>(sessionStateListeners);
+        }
+        for (Runnable r : extra) {
+            mainHandler.post(r);
         }
     }
 
