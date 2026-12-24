@@ -1,4 +1,6 @@
 // Exercise real handshake records without Android or physical input devices.
+#define _GNU_SOURCE
+#include <stdio.h>
 #define main input_grab_helper_main
 #include "../../main/jni/input_grab.c"
 #undef main

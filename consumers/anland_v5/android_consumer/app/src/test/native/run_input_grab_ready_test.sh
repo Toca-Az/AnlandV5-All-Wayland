@@ -15,7 +15,8 @@ static inline int __android_log_print(int priority, const char *tag, const char 
 }
 HEADER
 jni_dir="$repo_dir/consumers/anland_v5/android_consumer/app/src/main/jni"
-"$CC" -std=c11 -O1 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+"$CC" -std=c11 -O1 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -I "$work" -I "$jni_dir" "$script_dir/input_grab_ready_test.c" \
-    "$jni_dir/socket_utils.c" -o "$work/test_ready"
+    "$jni_dir/input_grab_wire.c" "$jni_dir/input_grab_devices.c" \
+    "$jni_dir/input_grab_lease.c" "$jni_dir/socket_utils.c" -o "$work/test_ready"
 "$work/test_ready"

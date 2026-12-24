@@ -114,6 +114,9 @@ target_link_libraries(fdhelper log)
 # untrusted_app cannot read /dev/input itself.
 add_executable(inputgrab
     input_grab.c
+    input_grab_wire.c
+    input_grab_devices.c
+    input_grab_lease.c
     socket_utils.c
 )
 
