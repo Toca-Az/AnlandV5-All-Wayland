@@ -438,7 +438,7 @@ void dmabuf_sync_read(int fd, bool start) noexcept {
 
 }  // namespace
 
-struct EglRenderer::Impl {
+struct VkRenderer::Impl {
     VkInstance instance{VK_NULL_HANDLE};
     VkPhysicalDevice physical_device{VK_NULL_HANDLE};
     VkDevice device{VK_NULL_HANDLE};
@@ -1611,7 +1611,7 @@ struct EglRenderer::Impl {
     }
 };
 
-EglRenderer::~EglRenderer() noexcept {
+VkRenderer::~VkRenderer() noexcept {
     if (impl_ != nullptr) {
         impl_->stop_vk_worker();
 #ifdef __ANDROID__
@@ -1687,7 +1687,7 @@ EglRenderer::~EglRenderer() noexcept {
     }
 }
 
-bool EglRenderer::init_display() noexcept {
+bool VkRenderer::init_display() noexcept {
     auto* impl = new (std::nothrow) Impl();
     if (impl == nullptr) {
         return false;
@@ -1930,14 +1930,14 @@ bool EglRenderer::init_display() noexcept {
     return true;
 }
 
-void EglRenderer::bind_wakeup(WakeupEventFd* wakeup) noexcept {
+void VkRenderer::bind_wakeup(WakeupEventFd* wakeup) noexcept {
     if (impl_ != nullptr && impl_->sc_bridge != nullptr) {
         std::lock_guard<std::mutex> lock(impl_->sc_bridge->mtx);
         impl_->sc_bridge->wakeup = wakeup;
     }
 }
 
-void EglRenderer::configure_target(uint32_t width,
+void VkRenderer::configure_target(uint32_t width,
                                    uint32_t height,
                                    uint32_t refresh_mhz,
                                    bool hdr_enabled) noexcept {
@@ -1958,16 +1958,16 @@ void EglRenderer::configure_target(uint32_t width,
     impl_->hdr_enabled = hdr_enabled;
 }
 
-bool EglRenderer::is_ready() const noexcept {
+bool VkRenderer::is_ready() const noexcept {
     return impl_ != nullptr && impl_->device != VK_NULL_HANDLE;
 }
 
-bool EglRenderer::has_window() const noexcept {
+bool VkRenderer::has_window() const noexcept {
     return impl_ != nullptr &&
            (impl_->current_window != nullptr || impl_->parent_sc != nullptr);
 }
 
-bool EglRenderer::can_export_dmabuf() const noexcept {
+bool VkRenderer::can_export_dmabuf() const noexcept {
     if (impl_ == nullptr) {
         return false;
     }
@@ -1979,7 +1979,7 @@ bool EglRenderer::can_export_dmabuf() const noexcept {
 #endif
 }
 
-bool EglRenderer::export_shared_dmabuf(uint64_t min_bytes,
+bool VkRenderer::export_shared_dmabuf(uint64_t min_bytes,
                                        UniqueFd& out_fd,
                                        uint64_t& out_actual_bytes) noexcept {
     out_fd.reset();
@@ -2133,7 +2133,7 @@ bool EglRenderer::export_shared_dmabuf(uint64_t min_bytes,
     return true;
 }
 
-std::vector<FormatModifier> EglRenderer::query_dmabuf_formats() const noexcept {
+std::vector<FormatModifier> VkRenderer::query_dmabuf_formats() const noexcept {
     constexpr uint64_t kModLinear = 0ULL;
     constexpr uint64_t kModInvalid = 0x00ffffffffffffffULL;
 #ifdef __ANDROID__
@@ -2179,7 +2179,7 @@ std::vector<FormatModifier> EglRenderer::query_dmabuf_formats() const noexcept {
 #endif
 }
 
-wc_status_t EglRenderer::set_window(ANativeWindow* window,
+wc_status_t VkRenderer::set_window(ANativeWindow* window,
                                     uint32_t width,
                                     uint32_t height) noexcept {
     bool inferred_hdr = false;
@@ -2192,7 +2192,7 @@ wc_status_t EglRenderer::set_window(ANativeWindow* window,
     return set_surface_control(nullptr, window, width, height, width, height, 0U, inferred_hdr);
 }
 
-wc_status_t EglRenderer::set_surface_control(ASurfaceControl* surface_control,
+wc_status_t VkRenderer::set_surface_control(ASurfaceControl* surface_control,
                                              ANativeWindow* window,
                                              uint32_t width,
                                              uint32_t height,
@@ -2252,7 +2252,7 @@ wc_status_t EglRenderer::set_surface_control(ASurfaceControl* surface_control,
 #endif
 }
 
-void EglRenderer::notify_output_resize(uint32_t width,
+void VkRenderer::notify_output_resize(uint32_t width,
                                        uint32_t height,
                                        uint32_t refresh_mhz) noexcept {
     if (impl_ == nullptr || width == 0u || height == 0u) {
@@ -2276,7 +2276,7 @@ void EglRenderer::notify_output_resize(uint32_t width,
     }
 }
 
-void EglRenderer::set_output_viewport(uint32_t dst_width,
+void VkRenderer::set_output_viewport(uint32_t dst_width,
                                       uint32_t dst_height) noexcept {
     if (impl_ == nullptr || dst_width == 0U || dst_height == 0U) {
         return;
@@ -2288,7 +2288,7 @@ void EglRenderer::set_output_viewport(uint32_t dst_width,
 #endif
 }
 
-void EglRenderer::register_dmabuf_uid(uint64_t uid, int dmabuf_fd) noexcept {
+void VkRenderer::register_dmabuf_uid(uint64_t uid, int dmabuf_fd) noexcept {
 #ifdef __ANDROID__
     if (impl_ == nullptr || uid == 0ULL || dmabuf_fd < 0) {
         return;
@@ -2318,7 +2318,7 @@ void EglRenderer::register_dmabuf_uid(uint64_t uid, int dmabuf_fd) noexcept {
 #endif
 }
 
-bool EglRenderer::try_direct_scanout(PendingCommit& commit) noexcept {
+bool VkRenderer::try_direct_scanout(PendingCommit& commit) noexcept {
 #ifdef __ANDROID__
     if (impl_ == nullptr || !commit.has_dmabuf) {
         return false;
@@ -2509,7 +2509,7 @@ bool EglRenderer::try_direct_scanout(PendingCommit& commit) noexcept {
 #endif
 }
 
-void EglRenderer::drain_scanout_releases(ExplicitSyncManager* sync_mgr) noexcept {
+void VkRenderer::drain_scanout_releases(ExplicitSyncManager* sync_mgr) noexcept {
     if (impl_ == nullptr || impl_->sc_bridge == nullptr) {
         return;
     }
@@ -2562,7 +2562,7 @@ void EglRenderer::drain_scanout_releases(ExplicitSyncManager* sync_mgr) noexcept
     }
 }
 
-bool EglRenderer::submit_vk_frame(PendingCommit& commit) noexcept {
+bool VkRenderer::submit_vk_frame(PendingCommit& commit) noexcept {
     if (impl_ == nullptr || impl_->device == VK_NULL_HANDLE || !commit.has_dmabuf) {
         return false;
     }
@@ -2626,7 +2626,7 @@ bool EglRenderer::submit_vk_frame(PendingCommit& commit) noexcept {
     return true;
 }
 
-bool EglRenderer::Impl::render_frame_dmabuf(const DmabufDesc& buf,
+bool VkRenderer::Impl::render_frame_dmabuf(const DmabufDesc& buf,
                                             UniqueFd acquire_fence,
                                             UniqueFd& out_release_fence) noexcept {
     out_release_fence.reset();
@@ -2892,7 +2892,7 @@ bool EglRenderer::Impl::render_frame_dmabuf(const DmabufDesc& buf,
     return res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR || res == VK_ERROR_OUT_OF_DATE_KHR;
 }
 
-bool EglRenderer::render_shm_frame(const uint8_t* data,
+bool VkRenderer::render_shm_frame(const uint8_t* data,
                                    uint32_t width,
                                    uint32_t height,
                                    uint32_t stride,
@@ -3034,7 +3034,7 @@ bool EglRenderer::render_shm_frame(const uint8_t* data,
     return res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR || res == VK_ERROR_OUT_OF_DATE_KHR;
 }
 
-void EglRenderer::purge_buffer_uid(uint64_t uid) noexcept {
+void VkRenderer::purge_buffer_uid(uint64_t uid) noexcept {
     if (impl_ == nullptr || impl_->device == VK_NULL_HANDLE) {
         return;
     }
@@ -3075,7 +3075,7 @@ void EglRenderer::purge_buffer_uid(uint64_t uid) noexcept {
     }
 }
 
-void EglRenderer::purge_all_images() noexcept {
+void VkRenderer::purge_all_images() noexcept {
     if (impl_ == nullptr || impl_->device == VK_NULL_HANDLE) {
         return;
     }
@@ -3109,7 +3109,7 @@ void EglRenderer::purge_all_images() noexcept {
 #endif
 }
 
-void EglRenderer::on_client_disconnected() noexcept {
+void VkRenderer::on_client_disconnected() noexcept {
     if (impl_ == nullptr) {
         return;
     }
@@ -3137,43 +3137,43 @@ void EglRenderer::on_client_disconnected() noexcept {
 #else  // !WC_ENABLE_VULKAN
 
 namespace wc {
-struct EglRenderer::Impl {};
-EglRenderer::~EglRenderer() noexcept {
+struct VkRenderer::Impl {};
+VkRenderer::~VkRenderer() noexcept {
     delete impl_;
     impl_ = nullptr;
 }
-bool EglRenderer::init_display() noexcept { return false; }
-void EglRenderer::bind_wakeup(WakeupEventFd*) noexcept {}
-void EglRenderer::configure_target(uint32_t, uint32_t, uint32_t, bool) noexcept {}
-bool EglRenderer::is_ready() const noexcept { return false; }
-bool EglRenderer::has_window() const noexcept { return false; }
-bool EglRenderer::can_export_dmabuf() const noexcept { return false; }
-bool EglRenderer::export_shared_dmabuf(uint64_t, UniqueFd& out_fd, uint64_t& out_actual_bytes) noexcept {
+bool VkRenderer::init_display() noexcept { return false; }
+void VkRenderer::bind_wakeup(WakeupEventFd*) noexcept {}
+void VkRenderer::configure_target(uint32_t, uint32_t, uint32_t, bool) noexcept {}
+bool VkRenderer::is_ready() const noexcept { return false; }
+bool VkRenderer::has_window() const noexcept { return false; }
+bool VkRenderer::can_export_dmabuf() const noexcept { return false; }
+bool VkRenderer::export_shared_dmabuf(uint64_t, UniqueFd& out_fd, uint64_t& out_actual_bytes) noexcept {
     out_fd.reset();
     out_actual_bytes = 0;
     return false;
 }
-std::vector<FormatModifier> EglRenderer::query_dmabuf_formats() const noexcept { return {}; }
-wc_status_t EglRenderer::set_window(ANativeWindow* window, uint32_t, uint32_t) noexcept {
+std::vector<FormatModifier> VkRenderer::query_dmabuf_formats() const noexcept { return {}; }
+wc_status_t VkRenderer::set_window(ANativeWindow* window, uint32_t, uint32_t) noexcept {
     return window == nullptr ? WC_OK : WC_ERR_EGL;
 }
-wc_status_t EglRenderer::set_surface_control(ASurfaceControl* sc, ANativeWindow* window,
+wc_status_t VkRenderer::set_surface_control(ASurfaceControl* sc, ANativeWindow* window,
                                              uint32_t, uint32_t, uint32_t, uint32_t,
                                              uint32_t, bool) noexcept {
     return (sc == nullptr && window == nullptr) ? WC_OK : WC_ERR_EGL;
 }
-void EglRenderer::notify_output_resize(uint32_t, uint32_t, uint32_t) noexcept {}
-void EglRenderer::set_output_viewport(uint32_t, uint32_t) noexcept {}
-void EglRenderer::register_dmabuf_uid(uint64_t, int) noexcept {}
-bool EglRenderer::try_direct_scanout(PendingCommit&) noexcept { return false; }
-bool EglRenderer::submit_vk_frame(PendingCommit&) noexcept { return false; }
-void EglRenderer::drain_scanout_releases(ExplicitSyncManager*) noexcept {}
-bool EglRenderer::render_shm_frame(const uint8_t*, uint32_t, uint32_t, uint32_t, uint32_t) noexcept {
+void VkRenderer::notify_output_resize(uint32_t, uint32_t, uint32_t) noexcept {}
+void VkRenderer::set_output_viewport(uint32_t, uint32_t) noexcept {}
+void VkRenderer::register_dmabuf_uid(uint64_t, int) noexcept {}
+bool VkRenderer::try_direct_scanout(PendingCommit&) noexcept { return false; }
+bool VkRenderer::submit_vk_frame(PendingCommit&) noexcept { return false; }
+void VkRenderer::drain_scanout_releases(ExplicitSyncManager*) noexcept {}
+bool VkRenderer::render_shm_frame(const uint8_t*, uint32_t, uint32_t, uint32_t, uint32_t) noexcept {
     return false;
 }
-void EglRenderer::purge_buffer_uid(uint64_t) noexcept {}
-void EglRenderer::purge_all_images() noexcept {}
-void EglRenderer::on_client_disconnected() noexcept {}
+void VkRenderer::purge_buffer_uid(uint64_t) noexcept {}
+void VkRenderer::purge_all_images() noexcept {}
+void VkRenderer::on_client_disconnected() noexcept {}
 }  // namespace wc
 
 #endif  // WC_ENABLE_VULKAN

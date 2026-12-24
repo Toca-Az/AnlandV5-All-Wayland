@@ -124,7 +124,6 @@ static struct camera_hw {
 
 static pthread_mutex_t s_cam_sock_lock = PTHREAD_MUTEX_INITIALIZER;
 static char s_cam_socket_path[256];
-static wc_core_t *s_attached_core = NULL;
 
 static void cam_stop_recording(int cam);
 
@@ -1064,12 +1063,11 @@ void camera_service_attach_core(wc_core_t *core)
     int watch_fd = -1;
 
     pthread_mutex_lock(&s_cam_sock_lock);
-    s_attached_core = core;
+    g_cam.core = core;
     if (!g_cam.ready) {
         pthread_mutex_unlock(&s_cam_sock_lock);
         return;
     }
-    g_cam.core = core;
     if (g_cam.listen_fd >= 0 && !g_cam.listen_watch) {
         watch_core = core;
         watch_fd = g_cam.listen_fd;
@@ -1094,9 +1092,12 @@ void camera_service_detach_core(wc_core_t *core)
     wc_fd_watch_t *old_watch = NULL;
 
     pthread_mutex_lock(&s_cam_sock_lock);
-    if (s_attached_core == core)
-        s_attached_core = NULL;
-    if (!g_cam.ready || g_cam.core != core) {
+    if (g_cam.core != core) {
+        pthread_mutex_unlock(&s_cam_sock_lock);
+        return;
+    }
+    if (!g_cam.ready) {
+        g_cam.core = NULL;
         pthread_mutex_unlock(&s_cam_sock_lock);
         return;
     }
@@ -1116,7 +1117,10 @@ void camera_service_detach_core(wc_core_t *core)
             cam_detach_client_watches(snap[i], core);
         release_snapshot(snap, count);
     }
-    g_cam.core = NULL;
+    pthread_mutex_lock(&s_cam_sock_lock);
+    if (g_cam.core == core)
+        g_cam.core = NULL;
+    pthread_mutex_unlock(&s_cam_sock_lock);
 }
 
 /* Discover cameras via the NDK manager and cache each one's max YUV_420_888 output
@@ -1208,8 +1212,8 @@ int camera_service_init(void)
 
     g_cam.running = true;
     g_cam.ready = true;
-    if (s_attached_core)
-        camera_service_attach_core(s_attached_core);
+    if (g_cam.core)
+        camera_service_attach_core(g_cam.core);
     LOGI("camera service initialised (unified wayland_core epoll)");
     return 0;
 }
@@ -1220,12 +1224,12 @@ void camera_service_destroy(void)
         return;
     LOGI("camera service destroying");
 
-    if (g_cam.core) {
-        wc_core_t *prev = g_cam.core;
+    wc_core_t *prev = g_cam.core;
+    if (prev) {
         camera_service_detach_core(prev);
         pthread_mutex_lock(&s_cam_sock_lock);
-        if (!s_attached_core)
-            s_attached_core = prev;
+        if (!g_cam.core)
+            g_cam.core = prev;
         pthread_mutex_unlock(&s_cam_sock_lock);
     }
 

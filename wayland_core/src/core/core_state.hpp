@@ -244,13 +244,13 @@ struct CoreCommand {
 static_assert(std::is_trivially_copyable_v<CoreCommand>,
               "CoreCommand must be trivially copyable for SpscRing");
 
-class EglRenderer {
+class VkRenderer {
 public:
-    EglRenderer() noexcept = default;
-    ~EglRenderer() noexcept;
+    VkRenderer() noexcept = default;
+    ~VkRenderer() noexcept;
 
-    EglRenderer(const EglRenderer&) = delete;
-    EglRenderer& operator=(const EglRenderer&) = delete;
+    VkRenderer(const VkRenderer&) = delete;
+    VkRenderer& operator=(const VkRenderer&) = delete;
 
     [[nodiscard]] bool init_display() noexcept;
     void bind_wakeup(WakeupEventFd* wakeup) noexcept;
@@ -524,6 +524,10 @@ struct DisplayDestroyGuard {
 }  // namespace wc
 
 struct wc_core {
+    /* Destruction order invariant (reverse of declaration order):
+     * 1) protocol managers & renderer destroy/join worker threads first,
+     * 2) wakeup stays alive until after renderer/xdg_mgr threads join,
+     * 3) display_guard destroys wl_display last. */
     wc_config_t config{};
     wc::DisplayDestroyGuard display_guard{};
     wl_display* display{nullptr};
@@ -563,7 +567,7 @@ struct wc_core {
     std::atomic<bool> stop_requested{false};
     std::vector<wc_fd_watch_t*> fd_watches{};
 
-    wc::EglRenderer renderer{};
+    wc::VkRenderer renderer{};
     wc::DmabufManager dmabuf_mgr{};
     wc::ExplicitSyncManager sync_mgr{};
     wc::XdgShellManager xdg_mgr{};

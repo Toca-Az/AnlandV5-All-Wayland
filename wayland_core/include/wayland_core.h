@@ -135,6 +135,9 @@ typedef struct wc_config {
 } wc_config_t;
 
 wc_core_t *wc_create(const wc_config_t *cfg);
+/* Stops the loop if running and frees all core resources.
+ * Callers must unwatch/detach all external wc_fd_watch_t handles via
+ * wc_unwatch_fd() before calling wc_destroy(). */
 void wc_destroy(wc_core_t *core);
 wc_status_t wc_start(wc_core_t *core);
 void wc_stop(wc_core_t *core);
@@ -163,6 +166,8 @@ wc_status_t wc_reset_input_state(wc_core_t *core);
 wc_status_t wc_disconnect_client(wc_core_t *core);
 int32_t wc_get_client_pid(const wc_core_t *core);
 
+/* Registers an external fd watch on the core event loop.
+ * Every returned handle must be released via wc_unwatch_fd() before wc_destroy(). */
 wc_fd_watch_t *wc_watch_fd(wc_core_t *core, int fd, uint32_t mask,
                            wc_fd_callback_t cb, void *userdata);
 wc_status_t wc_update_watch_fd(wc_core_t *core, wc_fd_watch_t *watch, uint32_t mask);
