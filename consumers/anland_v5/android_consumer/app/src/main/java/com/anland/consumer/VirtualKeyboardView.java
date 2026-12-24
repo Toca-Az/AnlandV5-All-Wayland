@@ -2249,36 +2249,7 @@ public class VirtualKeyboardView extends View {
     }
 
     private void drawDismissIcon(Canvas canvas, float cx, float cy, int alpha, float density) {
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setColor(COLOR_PRIMARY);
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(2f * density);
-        p.setStrokeCap(Paint.Cap.ROUND);
-        p.setStrokeJoin(Paint.Join.ROUND);
-        p.setAlpha(alpha);
-
-        // A keyboard outline with a chevron under it: the platform glyph for
-        // "hide the keyboard", drawn large enough to read at a glance, plus a
-        // label so the only way back to the desktop is never a guessing game.
-        float w = 12f * density;
-        float h = 4.5f * density;
-        float top = cy - h - 8f * density;
-        float bottom = cy - 2f * density;
-
-        canvas.drawRoundRect(cx - w, top, cx + w, bottom, 3f * density, 3f * density, p);
-        // One row of "keys" inside the outline hints at a keyboard.
-        canvas.drawLine(cx - w * 0.55f, top + 3f * density, cx + w * 0.55f, top + 3f * density, p);
-        // Chevron pointing down: "put it away".
-        canvas.drawLine(cx - 5f * density, cy + 1f * density, cx, cy + 5f * density, p);
-        canvas.drawLine(cx, cy + 5f * density, cx + 5f * density, cy + 1f * density, p);
-
-        Paint t = new Paint(Paint.ANTI_ALIAS_FLAG);
-        t.setColor(COLOR_PRIMARY);
-        t.setAlpha(alpha);
-        t.setTextAlign(Paint.Align.CENTER);
-        t.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        t.setTextSize(8.5f * density);
-        canvas.drawText("HIDE", cx, cy + 15f * density, t);
+        VirtualKeyboardIcons.drawDismissIcon(canvas, COLOR_PRIMARY, cx, cy, alpha, density);
     }
 
     private boolean isCapsOrShiftActive() {
@@ -2299,95 +2270,11 @@ public class VirtualKeyboardView extends View {
         return s != null && s.length() == 1 && Character.isLetter(s.charAt(0));
     }
 
-    // Icon vector thay text cho Caps / BKSP / Enter. Tra ve true neu da ve.
     private boolean drawKeyIcon(Canvas canvas, KeyData k, float cx, float cy,
                                 float size, int alpha, float density) {
-        String in = k.internalLabel;
-        if ("Caps".equals(in)) {
-            drawShiftIcon(canvas, cx, cy, size, alpha, density, mCapsState);
-            return true;
-        } else if ("BKSP".equals(in)) {
-            drawBackspaceIcon(canvas, cx, cy, size, alpha, density);
-            return true;
-        } else if ("Enter".equals(in)) {
-            drawEnterIcon(canvas, cx, cy, size, alpha, density);
-            return true;
-        } else if ("HIDE".equals(in)) {
-            drawDismissIcon(canvas, cx, cy, alpha, density);
-            return true;
-        }
-        return false;
-    }
-
-    private void setupIconPaint(float density, int alpha) {
-        iconPaint.setStyle(Paint.Style.STROKE);
-        iconPaint.setStrokeWidth(Math.max(1.5f, 1.6f * density));
-        iconPaint.setStrokeCap(Paint.Cap.ROUND);
-        iconPaint.setStrokeJoin(Paint.Join.ROUND);
-        iconPaint.setColor(MD_ON_SURFACE_VARIANT);
-        iconPaint.setAlpha(alpha);
-    }
-
-    // Mui ten shift: net manh = OFF, to day = ONCE, to day + gach chan = LOCK.
-    private void drawShiftIcon(Canvas canvas, float cx, float cy, float s,
-                               int alpha, float density, int capsState) {
-        setupIconPaint(density, alpha);
-        Path p = new Path();
-        p.moveTo(cx - 0.55f * s, cy + 0.35f * s);
-        p.lineTo(cx, cy - 0.45f * s);
-        p.lineTo(cx + 0.55f * s, cy + 0.35f * s);
-        if (capsState == CAPS_OFF) {
-            canvas.drawPath(p, iconPaint);
-            canvas.drawLine(cx, cy - 0.45f * s, cx, cy + 0.45f * s, iconPaint);
-        } else {
-            Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-            fill.setStyle(Paint.Style.FILL);
-            fill.setColor(iconPaint.getColor());
-            fill.setAlpha(alpha);
-            p.lineTo(cx + 0.28f * s, cy + 0.35f * s);
-            p.lineTo(cx + 0.28f * s, cy + 0.55f * s);
-            p.lineTo(cx - 0.28f * s, cy + 0.55f * s);
-            p.lineTo(cx - 0.28f * s, cy + 0.35f * s);
-            p.close();
-            canvas.drawPath(p, fill);
-            if (capsState == CAPS_LOCK) {
-                canvas.drawLine(cx - 0.55f * s, cy + 0.75f * s,
-                        cx + 0.55f * s, cy + 0.75f * s, iconPaint);
-            }
-        }
-    }
-
-    // Nut xoa: khung chu nhat + X ben trong.
-    private void drawBackspaceIcon(Canvas canvas, float cx, float cy, float s,
-                                   int alpha, float density) {
-        setupIconPaint(density, alpha);
-        float hw = 0.62f * s, hh = 0.42f * s, nose = 0.22f * s;
-        Path p = new Path();
-        p.moveTo(cx - hw + nose, cy - hh);
-        p.lineTo(cx + hw - nose, cy - hh);
-        p.lineTo(cx + hw, cy);
-        p.lineTo(cx + hw - nose, cy + hh);
-        p.lineTo(cx - hw + nose, cy + hh);
-        p.lineTo(cx - hw, cy);
-        p.close();
-        canvas.drawPath(p, iconPaint);
-        float ix = cx + 0.02f * s, ih = 0.16f * s;
-        canvas.drawLine(ix - ih, cy - ih, ix + ih, cy + ih, iconPaint);
-        canvas.drawLine(ix - ih, cy + ih, ix + ih, cy - ih, iconPaint);
-    }
-
-    // Nut Enter: net xuong roi re trai + mui ten.
-    private void drawEnterIcon(Canvas canvas, float cx, float cy, float s,
-                               int alpha, float density) {
-        setupIconPaint(density, alpha);
-        Path p = new Path();
-        p.moveTo(cx + 0.45f * s, cy - 0.5f * s);
-        p.lineTo(cx + 0.45f * s, cy + 0.25f * s);
-        p.quadTo(cx + 0.45f * s, cy + 0.45f * s, cx + 0.2f * s, cy + 0.45f * s);
-        p.lineTo(cx - 0.35f * s, cy + 0.45f * s);
-        canvas.drawPath(p, iconPaint);
-        canvas.drawLine(cx - 0.35f * s, cy + 0.45f * s, cx - 0.05f * s, cy + 0.15f * s, iconPaint);
-        canvas.drawLine(cx - 0.35f * s, cy + 0.45f * s, cx - 0.05f * s, cy + 0.75f * s, iconPaint);
+        return VirtualKeyboardIcons.drawKeyIcon(
+                canvas, k.internalLabel, iconPaint, MD_ON_SURFACE_VARIANT, COLOR_PRIMARY,
+                cx, cy, size, alpha, density, mCapsState);
     }
 
     private void drawSplitArcLayout(Canvas canvas) {
@@ -2434,21 +2321,24 @@ public class VirtualKeyboardView extends View {
         // Caps (Row 2, Left, 1.5u)
         if (mCapsKey != null) {
             drawSpecialButton(canvas, mCapsKey, alpha, slideOffset, cr);
-            drawShiftIcon(canvas, mCapsKey.rect.centerX(), mCapsKey.rect.centerY() + slideOffset,
+            VirtualKeyboardIcons.drawShiftIcon(canvas, iconPaint, MD_ON_SURFACE_VARIANT,
+                    mCapsKey.rect.centerX(), mCapsKey.rect.centerY() + slideOffset,
                     mCapsKey.rect.height() * 0.42f, alpha, density, mCapsState);
         }
 
         // Backspace (Row 2, Right, 1.5u)
         if (mBkspKey != null) {
             drawSpecialButton(canvas, mBkspKey, alpha, slideOffset, cr);
-            drawBackspaceIcon(canvas, mBkspKey.rect.centerX(), mBkspKey.rect.centerY() + slideOffset,
+            VirtualKeyboardIcons.drawBackspaceIcon(canvas, iconPaint, MD_ON_SURFACE_VARIANT,
+                    mBkspKey.rect.centerX(), mBkspKey.rect.centerY() + slideOffset,
                     mBkspKey.rect.height() * 0.40f, alpha, density);
         }
 
         // Enter (Row 3, Right, 1.5u)
         if (mEnterKey != null) {
             drawSpecialButton(canvas, mEnterKey, alpha, slideOffset, cr);
-            drawEnterIcon(canvas, mEnterKey.rect.centerX(), mEnterKey.rect.centerY() + slideOffset,
+            VirtualKeyboardIcons.drawEnterIcon(canvas, iconPaint, MD_ON_SURFACE_VARIANT,
+                    mEnterKey.rect.centerX(), mEnterKey.rect.centerY() + slideOffset,
                     mEnterKey.rect.height() * 0.40f, alpha, density);
         }
 

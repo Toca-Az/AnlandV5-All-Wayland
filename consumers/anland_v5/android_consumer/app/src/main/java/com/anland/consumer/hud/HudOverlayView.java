@@ -45,7 +45,6 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
         void sendMouseMotion(float dx, float dy);
         void sendMouseButton(int button, boolean pressed);
         void sendMouseScroll(int axis, float value);
-        void toggleSystemKeyboard();
         void toggleVirtualKeyboard();
         void openSettings();
         default void pushClipboardToRemote() {}
@@ -151,7 +150,7 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
     private float mInitialBtnLeft;
     private float mInitialBtnTop;
 
-    // Modifier latch: tap toggles, long press locks. SystemIME reads it through
+    // Modifier latch: tap toggles, long press locks.
     // IModifierProvider so soft-keyboard combos carry the same modifiers.
     private static final class ModState {
         boolean active;
@@ -2076,7 +2075,6 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
                 case "switch_layout_1": post(() -> switchLayoutSlot(0)); break;
                 case "switch_layout_2": post(() -> switchLayoutSlot(1)); break;
                 case "switch_layout_3": post(() -> switchLayoutSlot(2)); break;
-                case "toggle_ime": mHost.toggleSystemKeyboard(); break;
                 case "toggle_vk": mHost.toggleVirtualKeyboard(); break;
                 case "toggle_hud_hidden": toggleHudHidden(); break;
                 case "open_settings": mHost.openSettings(); break;

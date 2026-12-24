@@ -3,7 +3,7 @@ package com.anland.consumer.hud;
 /**
  * Hardware modifier keys (Ctrl, Alt, Shift, Super) owned by the HUD: a modifier
  * can be latched on the overlay and the soft keyboard still has to see it, so
- * SystemIME injects its combos through this interface.
+ * HUD modifier latch provider.
  */
 public interface IModifierProvider {
 

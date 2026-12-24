@@ -107,7 +107,6 @@ public class MainActivity extends Activity
     private float surfaceOffsetX = 0f;
     private float surfaceOffsetY = 0f;
     private float surfaceScale = 1f;
-    private int mImeBottom = 0;   // last IME bottom inset
     private com.anland.consumer.hud.HudOverlayView mHudOverlay;
     private FrameLayout mRoot;    // content root, host of the HUD overlay
     // Cached "immersive_hud_touch" preference: read once per session instead of
@@ -621,8 +620,6 @@ public class MainActivity extends Activity
                 Native n = getNative();
                 if (n != null) n.sendMouseScroll(axis, value);
             }
-            @Override public void toggleSystemKeyboard() {
-            }
             @Override public void toggleVirtualKeyboard() {
                 MainActivity.this.toggleVirtualKeyboard();
             }
@@ -735,7 +732,8 @@ public class MainActivity extends Activity
         surfaceView.getHolder().addCallback(this);
 
         root.setOnApplyWindowInsetsListener((v, insets) -> {
-            applyImeInset(insets);
+            if (mHudOverlay != null) mHudOverlay.applySystemInsets(insets);
+            relayout();
             return v.onApplyWindowInsets(insets);
         });
 
@@ -1274,10 +1272,10 @@ public class MainActivity extends Activity
         if (mRoot != null) {
             mRoot.post(() -> {
                 WindowInsets insets = mRoot.getRootWindowInsets();
-                if (insets != null)
-                    applyImeInset(insets);
-                else
-                    relayout();
+                if (insets != null && mHudOverlay != null) {
+                    mHudOverlay.applySystemInsets(insets);
+                }
+                relayout();
                 inputBridge.updateTouchpadBounds(null);
                 if (mHudOverlay != null)
                     mHudOverlay.rebuildActiveLayout();
@@ -1306,10 +1304,10 @@ public class MainActivity extends Activity
         if (mRoot != null) {
             mRoot.post(() -> {
                 WindowInsets insets = mRoot.getRootWindowInsets();
-                if (insets != null)
-                    applyImeInset(insets);
-                else
-                    relayout();
+                if (insets != null && mHudOverlay != null) {
+                    mHudOverlay.applySystemInsets(insets);
+                }
+                relayout();
             });
             if (sessionController != null) {
                 mRoot.postDelayed(sessionController::syncScreenSizeToSurface, 200L);
@@ -1317,26 +1315,6 @@ public class MainActivity extends Activity
         } else {
             relayout();
         }
-    }
-
-    // Shrink the surface to the area above the soft keyboard by giving it a
-    // bottom margin. The size change flows through
-    // surfaceChanged -> nativeStart and the producer's resize path, so the
-    // focused window relayouts into the upper region instead of hiding behind
-    // the keyboard. Reset when the IME goes away.
-    private void applyImeInset(WindowInsets insets) {
-        int newImeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
-        boolean imeVisible = newImeBottom > 0;
-        boolean wasImeVisible = mImeBottom > 0;
-    
-        mImeBottom = newImeBottom;
-        // The HUD is a floating layer: it deliberately does NOT follow the IME,
-        // so its controls stay where the user placed them.
-        if (mHudOverlay != null) {
-            mHudOverlay.applySystemInsets(insets);
-        }
-    
-        relayout();
     }
 
     private void refreshHudOverlay() {
@@ -1370,7 +1348,6 @@ public class MainActivity extends Activity
 
     private void relayout() {
         if (surfaceView == null) return;
-        int target = mImeBottom;
         boolean stretch = sessionController == null || sessionController.isAutoStretch();
 
         FrameLayout.LayoutParams lp =
@@ -1382,13 +1359,13 @@ public class MainActivity extends Activity
                     || lp.gravity != Gravity.NO_GRAVITY
                     || lp.leftMargin != 0
                     || lp.topMargin != 0
-                    || lp.bottomMargin != target;
+                    || lp.bottomMargin != 0;
             lp.width = FrameLayout.LayoutParams.MATCH_PARENT;
             lp.height = FrameLayout.LayoutParams.MATCH_PARENT;
             lp.gravity = Gravity.NO_GRAVITY;
             lp.leftMargin = 0;
             lp.topMargin = 0;
-            lp.bottomMargin = target;
+            lp.bottomMargin = 0;
             surfaceOffsetX = 0f;
             surfaceOffsetY = 0f;
             surfaceScale = 1f;
@@ -1396,11 +1373,11 @@ public class MainActivity extends Activity
                 surfaceView.setLayoutParams(lp);
             }
         } else {
-            adjustSurfaceViewLayout(lp, target);
+            adjustSurfaceViewLayout(lp);
         }
     }
 
-    private void adjustSurfaceViewLayout(FrameLayout.LayoutParams lp, int bottomMargin) {
+    private void adjustSurfaceViewLayout(FrameLayout.LayoutParams lp) {
         int customW = sessionController != null ? sessionController.getCustomScreenWidth() : 0;
         int customH = sessionController != null ? sessionController.getCustomScreenHeight() : 0;
         if (customW <= 0 || customH <= 0 || mRoot == null) {
@@ -1409,13 +1386,13 @@ public class MainActivity extends Activity
                     || lp.gravity != Gravity.NO_GRAVITY
                     || lp.leftMargin != 0
                     || lp.topMargin != 0
-                    || lp.bottomMargin != bottomMargin;
+                    || lp.bottomMargin != 0;
             lp.width = FrameLayout.LayoutParams.MATCH_PARENT;
             lp.height = FrameLayout.LayoutParams.MATCH_PARENT;
             lp.gravity = Gravity.NO_GRAVITY;
             lp.leftMargin = 0;
             lp.topMargin = 0;
-            lp.bottomMargin = bottomMargin;
+            lp.bottomMargin = 0;
             if (changed) {
                 surfaceView.setLayoutParams(lp);
             }
@@ -1431,7 +1408,7 @@ public class MainActivity extends Activity
             mRoot.post(this::relayout);
             return;
         }
-        int availH = Math.max(1, parentH - bottomMargin);
+        int availH = Math.max(1, parentH);
 
         float customRatio = (float) customW / customH;
         float screenRatio = (float) parentW / availH;
@@ -1450,13 +1427,13 @@ public class MainActivity extends Activity
                 || lp.gravity != Gravity.CENTER
                 || lp.leftMargin != 0
                 || lp.topMargin != 0
-                || lp.bottomMargin != bottomMargin;
+                || lp.bottomMargin != 0;
         lp.width = surfaceW;
         lp.height = surfaceH;
         lp.gravity = Gravity.CENTER;
         lp.leftMargin = 0;
         lp.topMargin = 0;
-        lp.bottomMargin = bottomMargin;
+        lp.bottomMargin = 0;
         if (changed) {
             surfaceView.setLayoutParams(lp);
         }

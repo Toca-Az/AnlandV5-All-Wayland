@@ -65,7 +65,6 @@ public final class HudEditorActivity extends Activity {
             @Override public void sendMouseMotion(float dx, float dy) {}
             @Override public void sendMouseButton(int button, boolean pressed) {}
             @Override public void sendMouseScroll(int axis, float value) {}
-            @Override public void toggleSystemKeyboard() {}
             @Override public void toggleVirtualKeyboard() {}
 
             @Override public void openSettings() {

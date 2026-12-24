@@ -58,9 +58,7 @@ public class SettingsActivity extends Activity {
     private static final String TAG = "AnlandSettings";
 
     public static final String KEY_DISPLAY_SCALE_120 = AppSettingsStore.KEY_DISPLAY_SCALE_120;
-    private static final int[] DPI_SCALE_120_VALUES = {120, 150, 180, 210, 240, 300, 360};
     private static final int UNBOUND = -1;
-    private static final int[] LATENCY_MS = {0, 16, 32, 48};
 
     private enum Page {
         HOME, DISPLAY, AUDIO_CAMERA, KEYBOARD, TOUCHPAD,
@@ -183,7 +181,7 @@ public class SettingsActivity extends Activity {
     private void refreshSessionPageIfVisible() {
         if (currentPage == Page.SESSION_PERF && mSessionSectionRoot != null) {
             mSessionSectionRoot.removeAllViews();
-            addSessionPerformanceSection(mSessionSectionRoot);
+            SettingsSessionGeneralPages.buildSessionPerformancePage(this, store, mSessionService, mSessionSectionRoot);
         }
     }
 
@@ -240,12 +238,12 @@ public class SettingsActivity extends Activity {
 
     private void showDisplayPage() {
         preparePage(Page.DISPLAY, "01 // DISPLAY", R.string.cat_display_title);
-        addResolutionSection(settingsContent);
+        SettingsDisplayAudioTouchpadPages.buildDisplayPage(this, store, settingsContent);
     }
 
     private void showAudioCameraPage() {
         preparePage(Page.AUDIO_CAMERA, "02 // AUDIO & CAMERA", R.string.cat_audio_camera_title);
-        addAudioCameraSection(settingsContent);
+        SettingsDisplayAudioTouchpadPages.buildAudioCameraPage(this, store, settingsContent);
     }
 
     private void showKeyboardPage() {
@@ -256,7 +254,7 @@ public class SettingsActivity extends Activity {
 
     private void showTouchpadPage() {
         preparePage(Page.TOUCHPAD, "04 // TOUCHPAD & MOUSE", R.string.cat_touchpad_title);
-        buildTouchpadSection(settingsContent);
+        SettingsDisplayAudioTouchpadPages.buildTouchpadPage(this, inflater, store, settingsContent);
     }
 
     private void showImmersivePage() {
@@ -322,13 +320,13 @@ public class SettingsActivity extends Activity {
 
     private void showSessionPerfPage() {
         preparePage(Page.SESSION_PERF, "06 // SESSION & PERF", R.string.cat_session_perf_title);
-        addSessionPerformanceSection(settingsContent);
+        mSessionSectionRoot = settingsContent;
+        SettingsSessionGeneralPages.buildSessionPerformancePage(this, store, mSessionService, settingsContent);
     }
 
     private void showGeneralPage() {
         preparePage(Page.GENERAL, "07 // GENERAL", R.string.cat_general_title);
-        buildLanguageSection(settingsContent);
-        buildKeepaliveSection(settingsContent);
+        SettingsSessionGeneralPages.buildGeneralPage(this, store, settingsContent);
     }
 
     private int sourceHintFor(ImmersiveInputSource source) {
@@ -369,10 +367,6 @@ public class SettingsActivity extends Activity {
         EditorialUi.addPrefSwitchRow(root, store, labelRes, hintRes, key, defValue);
     }
 
-    private Spinner createEditorialSpinner(String[] items, int selection) {
-        return EditorialUi.createSpinner(this, items, selection);
-    }
-
     private void addSpinnerRow(LinearLayout root, int labelRes, Integer hintRes,
                                String[] items, int selection,
                                AdapterView.OnItemSelectedListener listener) {
@@ -393,32 +387,8 @@ public class SettingsActivity extends Activity {
         EditorialUi.addCompactButtonRow(root, titleRes, descRes, btnTextRes, styleRes, onClick);
     }
 
-    private void addFloatSliderRow(LinearLayout root, int labelRes, int valueFormatRes,
-                                   Integer hintRes, final String key,
-                                   final float min, float max, final float step,
-                                   float defValue) {
-        EditorialUi.addFloatSliderRow(root, store, labelRes, valueFormatRes, hintRes,
-                key, min, max, step, defValue);
-    }
-
     private LinearLayout addAccordion(LinearLayout root, int titleRes, Integer descRes, boolean initiallyOpen) {
         return EditorialUi.addAccordion(root, titleRes, descRes, initiallyOpen);
-    }
-
-    private EditText createCompactNumberInput(int hintRes, String initialText) {
-        EditText et = new EditText(this);
-        et.setSingleLine(true);
-        et.setInputType(InputType.TYPE_CLASS_NUMBER);
-        et.setHint(hintRes);
-        et.setText(initialText);
-        et.setTextColor(getColor(R.color.ink));
-        et.setTextSize(13);
-        et.setTypeface(Typeface.MONOSPACE);
-        et.setFontFeatureSettings("tnum");
-        et.setGravity(Gravity.CENTER);
-        et.setBackgroundResource(R.drawable.bg_editorial_input);
-        et.setPadding(dp(8), dp(6), dp(8), dp(6));
-        return et;
     }
 
     // ============================================================
@@ -673,51 +643,6 @@ public class SettingsActivity extends Activity {
         });
     }
 
-    private void buildLanguageSection(LinearLayout root) {
-        addSectionHeader(root, R.string.section_language, "SECTION 01", true);
-
-        String saved = LocaleHelper.getSavedLanguage(this);
-        final int currentIdx = LocaleHelper.indexOf(saved);
-
-        addSpinnerRow(root, R.string.language_label, R.string.language_hint,
-                getResources().getStringArray(R.array.language_options), currentIdx,
-                new AdapterView.OnItemSelectedListener() {
-                    @Override
-                    public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) {
-                        if (pos < 0 || pos >= LocaleHelper.LANGUAGE_VALUES.length || pos == currentIdx) return;
-                        store.putString(LocaleHelper.KEY_APP_LANGUAGE, LocaleHelper.LANGUAGE_VALUES[pos]);
-                        recreate();
-                    }
-                    @Override public void onNothingSelected(AdapterView<?> parent) {}
-                });
-        addSectionEndRule(root);
-    }
-
-    private void buildKeepaliveSection(LinearLayout root) {
-        addSectionHeader(root, R.string.section_keepalive, "SECTION 02", false);
-
-        PowerManager pm = getSystemService(PowerManager.class);
-        boolean ignoring = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
-
-        TextView badge = new TextView(this);
-        badge.setText(ignoring ? R.string.keepalive_battery_status_granted
-                : R.string.keepalive_battery_status_denied);
-        badge.setTypeface(Typeface.MONOSPACE);
-        badge.setTextSize(11);
-        badge.setTextColor(getColor(ignoring ? R.color.ink : R.color.violet));
-        addRow(root, getString(R.string.section_keepalive), getString(R.string.keepalive_hint), badge);
-
-        addTextActionRow(root, R.string.keepalive_btn_app_details, null,
-                R.string.keepalive_btn_app_details, v -> {
-                    Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-                    intent.setData(Uri.parse("package:" + getPackageName()));
-                    startActivity(intent);
-                });
-        addTextActionRow(root, R.string.keepalive_btn_guide, null,
-                R.string.keepalive_btn_guide, v -> showKeepaliveGuideDialog(this, null));
-        addSectionEndRule(root);
-    }
-
     static void showKeepaliveGuideDialog(Activity activity, Runnable onDone) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
             return;
@@ -771,415 +696,6 @@ public class SettingsActivity extends Activity {
     }
 
     // ============================================================
-    // 04: Touchpad & Mouse
-    // ============================================================
-
-    private void buildTouchpadSection(LinearLayout root) {
-        addSectionHeader(root, R.string.touchpad_section_basic, "SECTION 01", true);
-
-        addPrefSwitchRow(root, R.string.touchpad_mode_switch, R.string.touchpad_hint,
-                AppSettingsStore.KEY_TOUCHPAD_MODE, false);
-
-        addPrefSwitchRow(root, R.string.pointer_capture_switch, R.string.pointer_capture_hint,
-                AppSettingsStore.KEY_POINTER_CAPTURE, false);
-
-        addFloatSliderRow(root, R.string.mouse_sensitivity_label, R.string.mouse_accel_value,
-                null, AppSettingsStore.KEY_MOUSE_SPEED, 0.5f, 10.0f, 0.05f, 1.0f);
-
-        addFloatSliderRow(root, R.string.mouse_pointer_speed_title, R.string.mouse_accel_value,
-                null, AppSettingsStore.KEY_EVDEV_MOUSE_SPEED, 0.5f, 10.0f, 0.05f, MainActivity.DEFAULT_EVDEV_MOUSE_SPEED);
-
-        addPrefSwitchRow(root, R.string.pointer_accel_switch, R.string.pointer_accel_hint,
-                AppSettingsStore.KEY_POINTER_ACCEL, false);
-        addSectionEndRule(root);
-
-        addSectionHeader(root, R.string.touchpad_section_scroll, "SECTION 02", false);
-
-        addPrefSwitchRow(root, R.string.pad_tap, R.string.pad_tip,
-                AppSettingsStore.KEY_PAD_TAP, true);
-
-        addPrefSwitchRow(root, R.string.scroll_reverse_switch, R.string.scroll_reverse_hint,
-                AppSettingsStore.KEY_SCROLL_REVERSE, false);
-
-        addFloatSliderRow(root, R.string.scroll_speed_label, R.string.scroll_speed_value,
-                null, AppSettingsStore.KEY_SCROLL_SPEED, 0.05f, 3.0f, 0.05f, 0.5f);
-
-        addPrefSwitchRow(root, R.string.disable_multi_finger_switch, R.string.disable_multi_finger_hint,
-                AppSettingsStore.KEY_DISABLE_MULTI_FINGER_GESTURES, false);
-
-        LinearLayout advancedBox = addAccordion(root, R.string.touchpad_section_advanced, null, false);
-
-        View guardRow = inflater.inflate(R.layout.item_editorial_seekbar, advancedBox, false);
-        TextView guardLabel = guardRow.findViewById(R.id.txt_seek_label);
-        TextView guardValue = guardRow.findViewById(R.id.txt_seek_value);
-        int guard = Math.max(0, Math.min(1000, store.getInt(AppSettingsStore.KEY_PAD_SCROLL_GUARD_MS, 0)));
-        guardLabel.setText(getString(R.string.pad_guard, guard));
-        guardValue.setText(guard + "ms");
-        SeekBar guardSeek = guardRow.findViewById(R.id.sb_editorial);
-        guardSeek.setMax(20);
-        guardSeek.setProgress(Math.round(guard / 50f));
-        guardSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
-                int ms = progress * 50;
-                guardLabel.setText(getString(R.string.pad_guard, ms));
-                guardValue.setText(ms + "ms");
-                if (fromUser) store.putInt(AppSettingsStore.KEY_PAD_SCROLL_GUARD_MS, ms);
-            }
-            @Override public void onStartTrackingTouch(SeekBar bar) {}
-            @Override public void onStopTrackingTouch(SeekBar bar) {}
-        });
-        advancedBox.addView(guardRow);
-
-        addFloatSliderRow(advancedBox, R.string.scroll_threshold_label,
-                R.string.threshold_factor_value, R.string.scroll_threshold_hint,
-                AppSettingsStore.KEY_SCROLL_THRESHOLD, 0.05f, 3.0f, 0.05f, 0.5f);
-        addFloatSliderRow(advancedBox, R.string.move_threshold_label,
-                R.string.threshold_factor_value, R.string.move_threshold_hint,
-                AppSettingsStore.KEY_MOVE_THRESHOLD, 0.1f, 8.0f, 0.05f, 2.35f);
-        addFloatSliderRow(advancedBox, R.string.gesture_scale_label, R.string.gesture_scale_value,
-                R.string.gesture_scale_hint,
-                AppSettingsStore.KEY_GESTURE_SCALE, 100f, 3000f, 20f, 800f);
-
-        addSectionEndRule(root);
-    }
-
-    // ============================================================
-    // 02: Audio & Camera
-    // ============================================================
-
-    private void addAudioCameraSection(LinearLayout root) {
-        addSectionHeader(root, R.string.cat_audio_camera_title, "SECTION 01", true);
-
-        addPrefSwitchRow(root, R.string.mic_switch, R.string.mic_hint,
-                AppSettingsStore.KEY_MIC_ENABLED, false);
-        addPrefSwitchRow(root, R.string.camera_switch, R.string.camera_hint,
-                AppSettingsStore.KEY_CAMERA_ENABLED, false);
-        addPrefSwitchRow(root, R.string.audio_keepalive_switch, R.string.audio_keepalive_hint,
-                AppSettingsStore.KEY_AUDIO_KEEPALIVE, false);
-
-        LinearLayout latAcc = addAccordion(root, R.string.audio_latency_title, R.string.latency_hint, false);
-        addLatencyRow(latAcc, R.string.latency_speaker_label, AppSettingsStore.KEY_SPEAKER_LATENCY_MS);
-        addLatencyRow(latAcc, R.string.latency_mic_label, AppSettingsStore.KEY_MIC_LATENCY_MS);
-
-        addSectionEndRule(root);
-    }
-
-    private void addLatencyRow(LinearLayout root, int labelRes, final String key) {
-        int cur = store.getInt(key, 0);
-        int idx = 0;
-        for (int i = 0; i < LATENCY_MS.length; i++) {
-            if (LATENCY_MS[i] == cur) { idx = i; break; }
-        }
-        if (idx == 0 && cur > 0) {
-            idx = cur <= 24 ? 1 : (cur <= 40 ? 2 : 3);
-        }
-        addSpinnerRow(root, labelRes, null,
-                getResources().getStringArray(R.array.latency_labels), idx,
-                new AdapterView.OnItemSelectedListener() {
-                    @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
-                        store.putInt(key, LATENCY_MS[pos]);
-                    }
-                    @Override public void onNothingSelected(AdapterView<?> p) {}
-                });
-    }
-
-    // ============================================================
-    // 06: Session & Performance
-    // ============================================================
-
-    private void addSessionPerformanceSection(LinearLayout root) {
-        mSessionSectionRoot = root;
-        addSectionHeader(root, R.string.section_session_multiwindow, "SECTION 01", true);
-
-        final List<String> containers = (mSessionService != null)
-                ? mSessionService.getConnectedContainerIdsByPriority(this)
-                : new ArrayList<>();
-        String activeId = containers.isEmpty() ? "" : containers.get(0);
-
-        if (containers.isEmpty()) {
-            addRow(root, getString(R.string.container_switcher_label),
-                    getString(R.string.container_empty_hint), null);
-        } else {
-            String[] spinnerLabels = new String[containers.size()];
-            for (int i = 0; i < containers.size(); i++) {
-                String cid = containers.get(i);
-                spinnerLabels[i] = cid + " — " + formatContainerStatus(cid);
-            }
-            addSpinnerRow(root, R.string.container_switcher_label, R.string.container_switcher_hint,
-                    spinnerLabels, 0, new AdapterView.OnItemSelectedListener() {
-                        private boolean initialized = false;
-
-                        @Override
-                        public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
-                            if (!initialized) {
-                                initialized = true;
-                                return;
-                            }
-                            if (pos <= 0 || pos >= containers.size()) return;
-                            String chosen = containers.get(pos);
-                            ContainerSessionStore.setActiveContainerId(SettingsActivity.this, chosen);
-                            if (mSessionService != null) {
-                                mSessionService.promoteSession(
-                                        ContainerSessionStore.resolveSocketPath(SettingsActivity.this, chosen));
-                                mSessionService.syncConfiguredSessions();
-                            }
-                            root.removeAllViews();
-                            addSessionPerformanceSection(root);
-                        }
-
-                        @Override public void onNothingSelected(AdapterView<?> parent) {}
-                    });
-
-            LinearLayout keepAliveAcc = addAccordion(root, R.string.container_keepalive_label, null, true);
-            for (final String cid : containers) {
-                LinearLayout controls = new LinearLayout(this);
-                controls.setOrientation(LinearLayout.HORIZONTAL);
-                controls.setGravity(Gravity.CENTER_VERTICAL);
-
-                Switch keepSwitch = new Switch(
-                        new ContextThemeWrapper(this, R.style.EditorialSwitch),
-                        null, 0, R.style.EditorialSwitch);
-                boolean isActive = cid.equals(activeId);
-                keepSwitch.setChecked(ContainerSessionStore.isContainerEnabled(this, cid));
-                keepSwitch.setEnabled(!isActive);
-                keepSwitch.setOnCheckedChangeListener((v, checked) -> {
-                    ContainerSessionStore.setContainerEnabled(SettingsActivity.this, cid, checked);
-                    if (mSessionService != null) {
-                        mSessionService.syncConfiguredSessions();
-                    }
-                });
-                controls.addView(keepSwitch);
-
-                if (!isActive) {
-                    TextView removeLink = new TextView(
-                            new ContextThemeWrapper(this, R.style.EditorialTextAction),
-                            null, 0, R.style.EditorialTextAction);
-                    removeLink.setText(R.string.container_remove_btn);
-                    removeLink.setTextColor(getColor(R.color.smoke));
-                    removeLink.setOnClickListener(v -> {
-                        ContainerSessionStore.removeContainer(SettingsActivity.this, cid);
-                        if (mSessionService != null) {
-                            mSessionService.syncConfiguredSessions();
-                        }
-                        root.removeAllViews();
-                        addSessionPerformanceSection(root);
-                    });
-                    LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                    rlp.setMarginStart(dp(10));
-                    controls.addView(removeLink, rlp);
-                }
-
-                View row = addRow(keepAliveAcc, cid, formatContainerStatus(cid), controls);
-                TextView statusTv = row.findViewById(R.id.txt_row_desc);
-                statusTv.setTypeface(Typeface.MONOSPACE);
-                statusTv.setFontFeatureSettings("tnum");
-            }
-        }
-        addSectionEndRule(root);
-
-        addSectionHeader(root, R.string.section_performance, "SECTION 02", false);
-
-        final List<String> secTargetIds = new ArrayList<>();
-        final List<String> secTargetLabels = new ArrayList<>();
-        secTargetIds.add("");
-        secTargetLabels.add(getString(R.string.second_window_default_target));
-        for (String cid : containers) {
-            if (ContainerSessionStore.DEFAULT_CONTAINER_ID.equals(cid)) continue;
-            secTargetIds.add(cid);
-            secTargetLabels.add(cid);
-        }
-
-        String savedSecSock = store.getSecondWindowSocket();
-        int secSelIdx = 0;
-        for (int i = 1; i < secTargetIds.size(); i++) {
-            String sp = ContainerSessionStore.resolveSocketPath(this, secTargetIds.get(i));
-            if (sp.equals(savedSecSock)) {
-                secSelIdx = i;
-                break;
-            }
-        }
-
-        final Spinner secTargetSpinner = createEditorialSpinner(
-                secTargetLabels.toArray(new String[0]), secSelIdx);
-        secTargetSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            private boolean initialized = false;
-
-            @Override
-            public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
-                if (!initialized) {
-                    initialized = true;
-                    return;
-                }
-                String targetId = (pos >= 0 && pos < secTargetIds.size()) ? secTargetIds.get(pos) : "";
-                String sockPath = targetId.isEmpty()
-                        ? ""
-                        : ContainerSessionStore.resolveSocketPath(SettingsActivity.this, targetId);
-                store.setSecondWindowSocket(sockPath);
-            }
-
-            @Override public void onNothingSelected(AdapterView<?> parent) {}
-        });
-        addRow(root, getString(R.string.second_window_label), null, secTargetSpinner);
-
-        addCompactButtonRow(root, R.string.second_window_open, null,
-                R.string.second_window_open, R.style.EditorialButtonDark, v -> {
-                    Intent i = new Intent(this, SecondaryActivity.class);
-                    int pos = secTargetSpinner.getSelectedItemPosition();
-                    String targetId = (pos >= 0 && pos < secTargetIds.size()) ? secTargetIds.get(pos) : "";
-                    String sp = targetId.isEmpty()
-                            ? ""
-                            : ContainerSessionStore.resolveSocketPath(SettingsActivity.this, targetId);
-                    if (!targetId.isEmpty()) {
-                        ContainerSessionStore.setContainerEnabled(SettingsActivity.this, targetId, true);
-                        if (mSessionService != null) {
-                            mSessionService.syncConfiguredSessions();
-                        }
-                    }
-                    if (!sp.isEmpty()) i.putExtra(MainActivity.EXTRA_SOCKET_PATH, sp);
-                    if (!targetId.isEmpty()) i.putExtra(MainActivity.EXTRA_WINDOW_NAME, targetId);
-                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
-                    startActivity(i);
-                });
-
-        boolean topappEnabled = store.isTopAppScheduling();
-        addPrefSwitchRow(root, R.string.topapp_switch, R.string.topapp_hint,
-                AppSettingsStore.KEY_TOPAPP_SCHEDULING, topappEnabled);
-
-        addSectionEndRule(root);
-    }
-
-    private String formatContainerStatus(String containerId) {
-        if (mSessionService == null) {
-            return getString(R.string.container_status_stopped);
-        }
-        String sockPath = ContainerSessionStore.resolveSocketPath(this, containerId);
-        int status = mSessionService.getSessionClientStatus(sockPath);
-        if (status > 1) {
-            return getString(R.string.container_status_connected, status);
-        }
-        if (status == 1) {
-            return getString(R.string.container_status_waiting);
-        }
-        return getString(R.string.container_status_stopped);
-    }
-
-    // ============================================================
-    // 01: Display
-    // ============================================================
-
-    private void addResolutionSection(LinearLayout root) {
-        addSectionHeader(root, R.string.cat_display_title, "SECTION 01", true);
-
-        final EditText widthInput = createCompactNumberInput(
-                R.string.width_hint, String.valueOf(store.getCustomWidth()));
-        widthInput.addTextChangedListener(new TextWatcher() {
-            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-            public void onTextChanged(CharSequence s, int a, int b, int c) {}
-            public void afterTextChanged(Editable s) {
-                try {
-                    store.putInt(AppSettingsStore.KEY_CUSTOM_WIDTH,
-                            Integer.parseInt(s.toString().trim()));
-                } catch (NumberFormatException ignored) {}
-            }
-        });
-
-        final EditText heightInput = createCompactNumberInput(
-                R.string.height_hint, String.valueOf(store.getCustomHeight()));
-        heightInput.addTextChangedListener(new TextWatcher() {
-            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-            public void onTextChanged(CharSequence s, int a, int b, int c) {}
-            public void afterTextChanged(Editable s) {
-                try {
-                    store.putInt(AppSettingsStore.KEY_CUSTOM_HEIGHT,
-                            Integer.parseInt(s.toString().trim()));
-                } catch (NumberFormatException ignored) {}
-            }
-        });
-
-        addSpinnerRow(root, R.string.cat_display_title, R.string.resolution_hint,
-                getResources().getStringArray(R.array.res_preset_labels), 0,
-                new AdapterView.OnItemSelectedListener() {
-                    @Override
-                    public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) {
-                        int[] wh = resolvePreset(pos);
-                        if (wh == null) return;
-                        widthInput.setText(String.valueOf(wh[0]));
-                        heightInput.setText(String.valueOf(wh[1]));
-                    }
-                    @Override public void onNothingSelected(AdapterView<?> parent) {}
-                });
-
-        LinearLayout whPair = new LinearLayout(this);
-        whPair.setOrientation(LinearLayout.HORIZONTAL);
-        whPair.setGravity(Gravity.CENTER_VERTICAL);
-        whPair.addView(widthInput, new LinearLayout.LayoutParams(dp(74), ViewGroup.LayoutParams.WRAP_CONTENT));
-        TextView times = new TextView(this);
-        times.setText(" × ");
-        times.setTypeface(Typeface.MONOSPACE);
-        times.setTextColor(getColor(R.color.smoke));
-        whPair.addView(times);
-        whPair.addView(heightInput, new LinearLayout.LayoutParams(dp(74), ViewGroup.LayoutParams.WRAP_CONTENT));
-        addRow(root, getString(R.string.width_hint) + " × " + getString(R.string.height_hint),
-                null, whPair);
-
-        addPrefSwitchRow(root, R.string.auto_stretch_switch, R.string.auto_stretch_hint,
-                AppSettingsStore.KEY_AUTO_STRETCH, true);
-
-        int curScale120 = store.getDisplayScale120();
-        int scaleIdx = 0;
-        for (int i = 0; i < DPI_SCALE_120_VALUES.length; i++) {
-            if (DPI_SCALE_120_VALUES[i] == curScale120) {
-                scaleIdx = i;
-                break;
-            }
-        }
-        addSpinnerRow(root, R.string.dpi_scale_label, R.string.dpi_scale_hint,
-                getResources().getStringArray(R.array.dpi_scale_labels), scaleIdx,
-                new AdapterView.OnItemSelectedListener() {
-                    @Override
-                    public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) {
-                        if (pos >= 0 && pos < DPI_SCALE_120_VALUES.length) {
-                            store.setDisplayScale120(DPI_SCALE_120_VALUES[pos]);
-                        }
-                    }
-                    @Override public void onNothingSelected(AdapterView<?> parent) {}
-                });
-
-        addSectionEndRule(root);
-    }
-
-    private int[] resolvePreset(int pos) {
-        switch (pos) {
-            case 1: return new int[]{0, 0};
-            case 2: return new int[]{3840, 2160};
-            case 3: return new int[]{2560, 1440};
-            case 4: return new int[]{1920, 1080};
-            case 5: return new int[]{1280, 720};
-            case 6: return new int[]{854, 480};
-            case 7: return scaleScreen(1.0f);
-            case 8: return scaleScreen(0.8f);
-            case 9: return scaleScreen(0.75f);
-            case 10: return scaleScreen(0.5f);
-            case 11: return scaleScreen(0.25f);
-            case 12: return new int[]{2560, 1600};
-            case 13: return new int[]{1920, 1200};
-            default: return null;
-        }
-    }
-
-    private int[] scaleScreen(float f) {
-        WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
-        Rect b = wm.getMaximumWindowMetrics().getBounds();
-        int longSide = Math.max(b.width(), b.height());
-        int shortSide = Math.min(b.width(), b.height());
-        int w = Math.round(longSide * f) & ~1;
-        int h = Math.round(shortSide * f) & ~1;
-        return new int[]{w, h};
-    }
-
-    // ============================================================
     // Shortcuts & Key Policy helpers
     // ============================================================
 
@@ -1230,7 +746,7 @@ public class SettingsActivity extends Activity {
         String current = KeyboardKeyPolicy.getPolicy(store.raw(), evdevCode);
         int selected = optionValues.indexOf(current);
         if (selected < 0) selected = 1;
-        Spinner spinner = createEditorialSpinner(optionLabels.toArray(new String[0]), selected);
+        Spinner spinner = EditorialUi.createSpinner(this, optionLabels.toArray(new String[0]), selected);
         spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
@@ -1305,17 +821,8 @@ public class SettingsActivity extends Activity {
     // HUD layout export / import
     // ============================================================
 
-    private void chooseHudSlot(int title, java.util.function.IntConsumer onSelected) {
-        String[] labels = {
-                getString(R.string.hud_slot_1),
-                getString(R.string.hud_slot_2),
-                getString(R.string.hud_slot_3)
-        };
-        EditorialUi.showListDialog(this, title, labels, -1, onSelected);
-    }
-
     private void exportHudLayout() {
-        chooseHudSlot(R.string.hud_export_choose, slot -> {
+        SettingsSessionGeneralPages.chooseHudSlot(this, R.string.hud_export_choose, slot -> {
             try {
                 String json = store.getString(AppSettingsStore.KEY_HUD_LAYOUT_PROFILE, null);
                 pendingHudExport = com.anland.consumer.hud.HudLayoutProfile.fromJSON(json)
@@ -1346,38 +853,9 @@ public class SettingsActivity extends Activity {
         }
     }
 
-    private void writeTextToUri(Uri uri, String text) {
-        try (java.io.OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
-            if (out == null) throw new java.io.IOException("no output stream");
-            out.write(text.getBytes(StandardCharsets.UTF_8));
-            out.flush();
-            EditorialUi.showToast(this, R.string.hud_export_done);
-        } catch (Exception e) {
-            Log.w(TAG, "writeTextToUri failed", e);
-            EditorialUi.showToast(this, R.string.hud_export_failed);
-        }
-    }
-
-    private void applyImportedHudLayout(JSONObject document, int source, int destination) {
-        try {
-            com.anland.consumer.hud.HudLayoutProfile profile =
-                    com.anland.consumer.hud.HudLayoutProfile.fromJSON(
-                            store.getString(AppSettingsStore.KEY_HUD_LAYOUT_PROFILE, null));
-            profile.importSlot(document, source, destination);
-            store.raw().edit()
-                    .putString(AppSettingsStore.KEY_HUD_LAYOUT_PROFILE, profile.toJSON().toString())
-                    .putBoolean(AppSettingsStore.KEY_USE_HUD_OVERLAY, true)
-                    .apply();
-            EditorialUi.showToast(this, R.string.hud_import_done);
-        } catch (Exception e) {
-            Log.w(TAG, "Invalid HUD layout import", e);
-            EditorialUi.showToast(this, R.string.hud_import_failed);
-        }
-    }
-
     private void chooseHudImportDestination(JSONObject document, int source) {
-        chooseHudSlot(R.string.hud_import_choose, destination ->
-                applyImportedHudLayout(document, source, destination));
+        SettingsSessionGeneralPages.chooseHudSlot(this, R.string.hud_import_choose, destination ->
+                SettingsSessionGeneralPages.applyImportedHudLayout(this, store, document, source, destination));
     }
 
     @Override
@@ -1390,11 +868,11 @@ public class SettingsActivity extends Activity {
             if (pendingHudExport == null) {
                 EditorialUi.showToast(this, R.string.hud_export_failed);
             } else {
-                writeTextToUri(uri, pendingHudExport);
+                SettingsSessionGeneralPages.writeTextToUri(this, uri, pendingHudExport);
                 pendingHudExport = null;
             }
         } else if (requestCode == REQ_IMPORT_HUD_LAYOUT) {
-            String text = readTextFromUri(uri);
+            String text = SettingsSessionGeneralPages.readTextFromUri(this, uri);
             if (text == null) {
                 EditorialUi.showToast(this, R.string.toast_read_failed);
                 return;
@@ -1402,7 +880,7 @@ public class SettingsActivity extends Activity {
             try {
                 JSONObject document = new JSONObject(text);
                 if (!document.has("format") && (document.has("layout_2") || document.has("layout_3"))) {
-                    chooseHudSlot(R.string.hud_import_source_choose, source ->
+                    SettingsSessionGeneralPages.chooseHudSlot(this, R.string.hud_import_source_choose, source ->
                             chooseHudImportDestination(document, source));
                 } else {
                     chooseHudImportDestination(document, 0);
@@ -1410,20 +888,6 @@ public class SettingsActivity extends Activity {
             } catch (Exception e) {
                 EditorialUi.showToast(this, R.string.hud_import_failed);
             }
-        }
-    }
-
-    private String readTextFromUri(Uri uri) {
-        try (InputStream in = getContentResolver().openInputStream(uri);
-             ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
-            if (in == null) return null;
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = in.read(buf)) != -1) bos.write(buf, 0, n);
-            return new String(bos.toByteArray(), StandardCharsets.UTF_8);
-        } catch (Exception e) {
-            Log.w(TAG, "readTextFromUri failed", e);
-            return null;
         }
     }
 
