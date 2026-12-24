@@ -343,6 +343,16 @@ void DmabufManager::Impl::create_buffer_common(wl_client* client,
         return;
     }
 
+    constexpr size_t kMaxDmabufBuffers = 512U;
+    if (params->mgr->buffers.size() >= kMaxDmabufBuffers) {
+        if (immediate) {
+            wl_client_post_no_memory(client);
+        } else {
+            zwp_linux_buffer_params_v1_send_failed(params_res);
+        }
+        return;
+    }
+
     auto* desc = new (std::nothrow) DmabufDesc();
     auto* udata = new (std::nothrow) BufferUserData();
     if (desc == nullptr || udata == nullptr) {

@@ -273,6 +273,12 @@ void ExplicitSyncManager::Impl::explicit_sync_get_synchronization(
     if (impl != nullptr && surface != nullptr) {
         st = impl->find_surface_state(surface);
         if (st == nullptr) {
+            constexpr size_t kMaxSyncSurfaces = 256U;
+            if (impl->surface_states.size() >= kMaxSyncSurfaces) {
+                wl_resource_destroy(sync_res);
+                wl_client_post_no_memory(client);
+                return;
+            }
             st = new (std::nothrow) SurfaceSyncState();
             if (st != nullptr) {
                 st->impl = impl;
@@ -313,6 +319,22 @@ void ExplicitSyncManager::Impl::add_release_watch(
     watch->buffer_destroy_listener.notify = Impl::on_watched_buffer_destroy;
     wl_resource_add_destroy_listener(buffer_res, &watch->buffer_destroy_listener);
     watch->listener_active = true;
+    constexpr size_t kMaxReleaseWatches = 64U;
+    while (release_watches.size() >= kMaxReleaseWatches) {
+        ReleaseWatch* oldest = release_watches.front();
+        release_watches.erase(release_watches.begin());
+        if (oldest != nullptr) {
+            if (oldest->source != nullptr) {
+                wl_event_source_remove(oldest->source);
+                oldest->source = nullptr;
+            }
+            oldest->detach_listener();
+            if (oldest->buffer_res != nullptr) {
+                wl_buffer_send_release(oldest->buffer_res);
+            }
+            delete oldest;
+        }
+    }
     release_watches.push_back(watch);
 }
 

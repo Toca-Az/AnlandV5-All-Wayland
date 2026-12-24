@@ -40,6 +40,12 @@ jobs:
           cmake --build build_wc_host -j"$(nproc)"
           ctest --test-dir build_wc_host --output-on-failure
 
+      - name: Build host wayland_core (ASan + UBSan) and run CTest
+        run: |
+          cmake -S wayland_core -B build_wc_asan -DCMAKE_BUILD_TYPE=Debug -DWAYLAND_CORE_ENABLE_SANITIZERS=ON
+          cmake --build build_wc_asan -j"$(nproc)"
+          ctest --test-dir build_wc_asan --output-on-failure
+
       - name: Set up JDK 17
         uses: actions/setup-java@v5
         with:

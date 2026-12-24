@@ -444,6 +444,50 @@ if(WC_ALL_IMPL_EXIST AND WC_ALL_PROTOCOLS_READY)
         endif()
         target_link_libraries(wc_lifecycle_test PRIVATE wayland_core)
         add_test(NAME wc_lifecycle_test COMMAND wc_lifecycle_test)
+
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/core_protocol_stress_test.cpp")
+            pkg_check_modules(WAYLAND_CLIENT QUIET IMPORTED_TARGET wayland-client)
+            find_program(WC_WAYLAND_SCANNER wayland-scanner)
+            if(TARGET PkgConfig::WAYLAND_CLIENT AND WC_WAYLAND_SCANNER)
+                set(_xdg_client_hdr "${WC_GENERATED_PROTO_DIR}/xdg-shell-client-protocol.h")
+                set(_xdg_client_src "${WC_GENERATED_PROTO_DIR}/xdg-shell-client-protocol.c")
+                set(_sync_client_hdr "${WC_GENERATED_PROTO_DIR}/linux-explicit-synchronization-unstable-v1-client-protocol.h")
+                set(_sync_client_src "${WC_GENERATED_PROTO_DIR}/linux-explicit-synchronization-unstable-v1-client-protocol.c")
+                add_custom_command(
+                    OUTPUT "${_xdg_client_hdr}" "${_xdg_client_src}"
+                    COMMAND "${WC_WAYLAND_SCANNER}" client-header "${CMAKE_CURRENT_SOURCE_DIR}/protocols/xdg-shell.xml" "${_xdg_client_hdr}"
+                    COMMAND "${WC_WAYLAND_SCANNER}" private-code "${CMAKE_CURRENT_SOURCE_DIR}/protocols/xdg-shell.xml" "${_xdg_client_src}"
+                    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/protocols/xdg-shell.xml"
+                    VERBATIM
+                )
+                add_custom_command(
+                    OUTPUT "${_sync_client_hdr}" "${_sync_client_src}"
+                    COMMAND "${WC_WAYLAND_SCANNER}" client-header "${CMAKE_CURRENT_SOURCE_DIR}/protocols/linux-explicit-synchronization-unstable-v1.xml" "${_sync_client_hdr}"
+                    COMMAND "${WC_WAYLAND_SCANNER}" private-code "${CMAKE_CURRENT_SOURCE_DIR}/protocols/linux-explicit-synchronization-unstable-v1.xml" "${_sync_client_src}"
+                    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/protocols/linux-explicit-synchronization-unstable-v1.xml"
+                    VERBATIM
+                )
+                add_executable(wc_protocol_stress_test
+                    "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/core_protocol_stress_test.cpp"
+                    "${_xdg_client_src}"
+                    "${_sync_client_src}"
+                )
+                target_include_directories(wc_protocol_stress_test PRIVATE
+                    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+                    "${WC_GENERATED_PROTO_DIR}"
+                )
+                target_compile_options(wc_protocol_stress_test PRIVATE
+                    $<$<COMPILE_LANGUAGE:CXX>:${WC_CXX_FLAGS}>
+                    $<$<COMPILE_LANGUAGE:C>:-Wall -Wextra -Werror>
+                )
+                if(WAYLAND_CORE_ENABLE_SANITIZERS)
+                    target_compile_options(wc_protocol_stress_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+                    target_link_options(wc_protocol_stress_test PRIVATE -fsanitize=address,undefined)
+                endif()
+                target_link_libraries(wc_protocol_stress_test PRIVATE wayland_core PkgConfig::WAYLAND_CLIENT)
+                add_test(NAME wc_protocol_stress_test COMMAND wc_protocol_stress_test)
+            endif()
+        endif()
     endif()
 else()
     # 增量开发阶段：对已存在的 .cpp 单独执行严格编译门禁检查

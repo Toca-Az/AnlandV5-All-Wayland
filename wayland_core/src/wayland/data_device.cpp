@@ -288,6 +288,10 @@ struct DataDeviceManager::Impl {
                 continue;
             }
             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                constexpr size_t kMaxWriteJobs = 16U;
+                while (self->write_jobs.size() >= kMaxWriteJobs) {
+                    self->finish_write_job(self->write_jobs.front());
+                }
                 job->source = wl_event_loop_add_fd(
                     self->loop, job->fd.get(), WL_EVENT_WRITABLE, on_write_ready, job);
                 if (job->source != nullptr) {
