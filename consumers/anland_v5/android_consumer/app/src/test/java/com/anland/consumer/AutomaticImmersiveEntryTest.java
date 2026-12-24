@@ -6,19 +6,16 @@ import static org.junit.Assert.*;
 
 public class AutomaticImmersiveEntryTest {
     @Test
-    public void onlyGoldDirectAndKeyboardOnlyHonorAutoEntry() {
-        assertTrue(AutomaticImmersiveEntry.enabledFor(true, true,
-                ImmersiveInputSource.EXISTING_UINPUT_BUS));
+    public void onlyLightweightKeyboardAndPointerHonorsAutoEntry() {
         assertTrue(AutomaticImmersiveEntry.enabledFor(true, true,
                 ImmersiveInputSource.KEYBOARD_AND_POINTER));
         assertTrue(AutomaticImmersiveEntry.enabledFor(false, true,
                 ImmersiveInputSource.KEYBOARD_AND_POINTER));
         assertFalse(AutomaticImmersiveEntry.enabledFor(true, true,
-                ImmersiveInputSource.DIRECT_PLUS_GOLD_KEYBOARD));
-        assertFalse(AutomaticImmersiveEntry.enabledFor(true, true,
                 ImmersiveInputSource.DIRECT_EVENT_NODES));
         assertFalse(AutomaticImmersiveEntry.enabledFor(false, true,
-                ImmersiveInputSource.EXISTING_UINPUT_BUS));
+                ImmersiveInputSource.DIRECT_EVENT_NODES));
+        assertFalse(AutomaticImmersiveEntry.enabledFor(true, true, null));
         for (ImmersiveInputSource source : ImmersiveInputSource.values()) {
             assertFalse(AutomaticImmersiveEntry.enabledFor(true, false, source));
         }
