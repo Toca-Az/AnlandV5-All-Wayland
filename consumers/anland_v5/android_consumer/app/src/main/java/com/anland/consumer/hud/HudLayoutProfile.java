@@ -42,11 +42,6 @@ public final class HudLayoutProfile {
     private void initDefaults() {
         portraitLayout = createDefaultPortraitLayout();
         landscapeLayout = createSteamDeckLayout();
-        try {
-            importSlot(new JSONObject(DefaultHudLayout2.JSON), 0, 1);
-        } catch (JSONException e) {
-            throw new IllegalStateException("Invalid built-in HUD layout 2", e);
-        }
     }
 
     /**
@@ -151,7 +146,7 @@ public final class HudLayoutProfile {
         btnSettings.action = HudAction.system("open_settings");
         btnSettings.widthDp = 42;
         btnSettings.heightDp = 30;
-        btnSettings.cornerRadiusDp = 8;
+        btnSettings.cornerRadiusDp = 0;
         btnSettings.posXPercent = 0.1104688f;
         btnSettings.posYPercent = 0.9309028f;
         layout.floatingButtons.add(btnSettings);
@@ -167,7 +162,7 @@ public final class HudLayoutProfile {
         deckScroll.trackpointDeadzoneDp = 4;
         deckScroll.widthDp = 92;
         deckScroll.heightDp = 22;
-        deckScroll.cornerRadiusDp = 11;
+        deckScroll.cornerRadiusDp = 0;
         deckScroll.posXPercent = 0.9200000f;
         deckScroll.posYPercent = 0.6173611f;
         layout.floatingButtons.add(deckScroll);
@@ -181,7 +176,7 @@ public final class HudLayoutProfile {
         deckTrackpad.trackpointDeadzoneDp = 4;
         deckTrackpad.widthDp = 92;
         deckTrackpad.heightDp = 92;
-        deckTrackpad.cornerRadiusDp = 18;
+        deckTrackpad.cornerRadiusDp = 0;
         deckTrackpad.posXPercent = 0.9200000f;
         deckTrackpad.posYPercent = 0.7729167f;
         layout.floatingButtons.add(deckTrackpad);
@@ -194,169 +189,10 @@ public final class HudLayoutProfile {
         btnVk.longPressAction = HudAction.system("toggle_hud_hidden");
         btnVk.widthDp = 42;
         btnVk.heightDp = 30;
-        btnVk.cornerRadiusDp = 8;
+        btnVk.cornerRadiusDp = 0;
         btnVk.posXPercent = 0.8926563f;
         btnVk.posYPercent = 0.9333333f;
         layout.floatingButtons.add(btnVk);
-
-        return layout;
-    }
-
-    /**
-     * Ergonomic Productivity & Desktop Preset (10% Margin):
-     * - Left side: TrackPoint Mouse Nub, ESC, TAB, CTRL, ALT.
-     * - Right side: Super Gesture Bar, Q (Super+Q), OV (Super+O), CP (Copy-Paste), ENTER, BKSP, KB, Settings.
-     */
-    public static HudLayout createProductivityLayout(boolean isLandscape) {
-        HudLayout layout = new HudLayout();
-        layout.dockEnabled = false;
-
-        float leftX = isLandscape ? 0.13f : 0.18f;
-        float rightX = isLandscape ? 0.87f : 0.82f;
-
-        // Left Side Controls (10% Margin)
-        HudButton mouseNub = new HudButton();
-        mouseNub.widgetType = HudButton.WIDGET_TRACKPOINT;
-        mouseNub.label = "MOUSE";
-        mouseNub.widthDp = 62;
-        mouseNub.heightDp = 62;
-        mouseNub.cornerRadiusDp = 31;
-        mouseNub.posXPercent = isLandscape ? 0.15f : 0.20f;
-        mouseNub.posYPercent = 0.68f;
-        layout.floatingButtons.add(mouseNub);
-
-        HudButton btnEsc = new HudButton();
-        btnEsc.label = "ESC";
-        btnEsc.action = HudAction.key(1);
-        btnEsc.widthDp = 48;
-        btnEsc.heightDp = 34;
-        btnEsc.cornerRadiusDp = 8;
-        btnEsc.posXPercent = leftX;
-        btnEsc.posYPercent = 0.16f;
-        layout.floatingButtons.add(btnEsc);
-
-        HudButton btnTab = new HudButton();
-        btnTab.label = "TAB";
-        btnTab.action = HudAction.key(15);
-        btnTab.widthDp = 48;
-        btnTab.heightDp = 34;
-        btnTab.cornerRadiusDp = 8;
-        btnTab.posXPercent = leftX;
-        btnTab.posYPercent = 0.28f;
-        layout.floatingButtons.add(btnTab);
-
-        HudButton btnCtrl = new HudButton();
-        btnCtrl.label = "CTRL";
-        btnCtrl.action = HudAction.modifier(29);
-        btnCtrl.widthDp = 48;
-        btnCtrl.heightDp = 34;
-        btnCtrl.cornerRadiusDp = 8;
-        btnCtrl.posXPercent = leftX;
-        btnCtrl.posYPercent = 0.40f;
-        layout.floatingButtons.add(btnCtrl);
-
-        HudButton btnAlt = new HudButton();
-        btnAlt.label = "ALT";
-        btnAlt.action = HudAction.modifier(56);
-        btnAlt.widthDp = 48;
-        btnAlt.heightDp = 34;
-        btnAlt.cornerRadiusDp = 8;
-        btnAlt.posXPercent = leftX + (isLandscape ? 0.07f : 0.12f);
-        btnAlt.posYPercent = 0.40f;
-        layout.floatingButtons.add(btnAlt);
-
-        // Right Side Controls (10% Margin)
-        HudButton superGesture = new HudButton();
-        superGesture.widgetType = HudButton.WIDGET_SUPER_GESTURE;
-        superGesture.label = "SUPER";
-        superGesture.widthDp = 120;
-        superGesture.heightDp = 32;
-        superGesture.cornerRadiusDp = 29;
-        superGesture.posXPercent = isLandscape ? 0.85f : 0.80f;
-        superGesture.posYPercent = 0.16f;
-        superGesture.swipeLeftAction = HudAction.combo(125, 105);
-        superGesture.swipeRightAction = HudAction.combo(125, 106);
-        superGesture.swipeUpAction = HudAction.combo(125, 33);
-        superGesture.swipeDownAction = HudAction.system("toggle_ime");
-        layout.floatingButtons.add(superGesture);
-
-        HudButton btnQ = new HudButton();
-        btnQ.label = "Q";
-        btnQ.action = HudAction.combo(125, 16);
-        btnQ.popupAction = HudAction.system("open_settings");
-        btnQ.sendOnRelease = true;
-        btnQ.widthDp = 38;
-        btnQ.heightDp = 38;
-        btnQ.cornerRadiusDp = 8;
-        btnQ.posXPercent = rightX;
-        btnQ.posYPercent = 0.36f;
-        layout.floatingButtons.add(btnQ);
-
-        HudButton btnOv = new HudButton();
-        btnOv.label = "OV";
-        btnOv.action = HudAction.combo(125, 24);
-        btnOv.sendOnRelease = true;
-        btnOv.popupAction = HudAction.key(28);
-        btnOv.widthDp = 38;
-        btnOv.heightDp = 38;
-        btnOv.cornerRadiusDp = 8;
-        btnOv.posXPercent = rightX - (isLandscape ? 0.06f : 0.10f);
-        btnOv.posYPercent = 0.36f;
-        layout.floatingButtons.add(btnOv);
-
-        HudButton btnCp = new HudButton();
-        btnCp.label = "CP";
-        btnCp.action = HudAction.combo(29, 42, 47);
-        btnCp.sendOnRelease = true;
-        btnCp.popupAction = HudAction.combo(29, 42, 46);
-        btnCp.widthDp = 38;
-        btnCp.heightDp = 38;
-        btnCp.cornerRadiusDp = 8;
-        btnCp.posXPercent = rightX - (isLandscape ? 0.12f : 0.20f);
-        btnCp.posYPercent = 0.36f;
-        layout.floatingButtons.add(btnCp);
-
-        HudButton btnEnter = new HudButton();
-        btnEnter.label = "ENTER";
-        btnEnter.action = HudAction.key(28);
-        btnEnter.widthDp = 58;
-        btnEnter.heightDp = 38;
-        btnEnter.cornerRadiusDp = 8;
-        btnEnter.posXPercent = rightX;
-        btnEnter.posYPercent = 0.65f;
-        layout.floatingButtons.add(btnEnter);
-
-        HudButton btnBksp = new HudButton();
-        btnBksp.label = "BKSP";
-        btnBksp.action = HudAction.key(14);
-        btnBksp.widthDp = 58;
-        btnBksp.heightDp = 38;
-        btnBksp.cornerRadiusDp = 8;
-        btnBksp.posXPercent = rightX - (isLandscape ? 0.09f : 0.15f);
-        btnBksp.posYPercent = 0.65f;
-        layout.floatingButtons.add(btnBksp);
-
-        HudButton btnVk = new HudButton();
-        btnVk.label = "KB";
-        btnVk.action = HudAction.system("toggle_vk");
-        btnVk.sendOnRelease = true;
-        btnVk.longPressAction = HudAction.system("toggle_hud_hidden");
-        btnVk.widthDp = 58;
-        btnVk.heightDp = 34;
-        btnVk.cornerRadiusDp = 8;
-        btnVk.posXPercent = rightX;
-        btnVk.posYPercent = 0.85f;
-        layout.floatingButtons.add(btnVk);
-
-        HudButton btnSet = new HudButton();
-        btnSet.label = "⚙";
-        btnSet.action = HudAction.system("open_settings");
-        btnSet.widthDp = 58;
-        btnSet.heightDp = 34;
-        btnSet.cornerRadiusDp = 8;
-        btnSet.posXPercent = rightX - (isLandscape ? 0.09f : 0.15f);
-        btnSet.posYPercent = 0.85f;
-        layout.floatingButtons.add(btnSet);
 
         return layout;
     }

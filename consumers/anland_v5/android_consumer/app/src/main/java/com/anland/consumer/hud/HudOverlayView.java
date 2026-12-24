@@ -879,19 +879,6 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
 
         EditorialUi.addSectionHeader(root, R.string.hud_editor_preset_actions, "PRESETS", false);
 
-        EditorialUi.addTextActionRow(root, R.string.hud_editor_productivity_layout, null,
-                R.string.hud_editor_productivity_layout, v -> {
-                    dialog.dismiss();
-                    mHasUnsavedChanges = true;
-                    HudLayout dst = getActiveLayout();
-                    dst.floatingButtons.clear();
-                    HudLayout preset = HudLayoutProfile.createProductivityLayout(isLandscape);
-                    for (HudButton b : preset.floatingButtons) dst.floatingButtons.add(b.duplicate());
-                    selectButton(null, null);
-                    rebuildActiveLayout();
-                    Toast.makeText(getContext(), R.string.hud_overlay_productivity_preset_loaded, Toast.LENGTH_SHORT).show();
-                });
-
         EditorialUi.addTextActionRow(root, R.string.hud_editor_portrait_layout, null,
                 R.string.hud_editor_portrait_layout, v -> {
                     dialog.dismiss();

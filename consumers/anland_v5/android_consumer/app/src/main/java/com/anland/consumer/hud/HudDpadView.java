@@ -92,8 +92,8 @@ public final class HudDpadView extends View {
         float cy = h * 0.5f;
         float minDim = Math.min(w, h);
         float radius = minDim * 0.5f - 2f * density;
-        int activeAccent = mModel.activeColor != 0 ? mModel.activeColor : 0xFFA39CB8;
-        int baseBg = mModel.bgColor != 0 ? mModel.bgColor : 0xFF424242;
+        int activeAccent = mModel.activeColor != 0 ? mModel.activeColor : 0xFF7B2CBF;
+        int baseBg = mModel.bgColor != 0 ? mModel.bgColor : 0xBA3B3F4A;
 
         // 1. Outer Circular Bezel / Dish
         mPaint.setStyle(Paint.Style.FILL);
@@ -103,9 +103,10 @@ public final class HudDpadView extends View {
             // Outlined Floating (Minimalist Transparent)
             mPaint.setColor(0x00000000);
         } else {
-            mPaint.setColor(baseBg);
+            int origAlpha = (baseBg >>> 24);
+            int finalAlpha = Math.round(mModel.opacity * origAlpha);
+            mPaint.setColor((baseBg & 0x00FFFFFF) | (finalAlpha << 24));
         }
-        mPaint.setAlpha(Math.round(mModel.opacity * 255));
         canvas.drawCircle(cx, cy, radius, mPaint);
 
         // Outer Bezel Rim (white at rest, purple when touched)
@@ -132,7 +133,7 @@ public final class HudDpadView extends View {
         // Draw Vertical Cross Bar
         mArmRect.set(cx - armWidth * 0.5f, cy - armLength, cx + armWidth * 0.5f, cy + armLength);
         mArmPaint.setStyle(Paint.Style.FILL);
-        mArmPaint.setColor(0x33000000);
+        mArmPaint.setColor((Math.round(mModel.opacity * 0x22) << 24));
         canvas.drawRoundRect(mArmRect, armCorner, armCorner, mArmPaint);
 
         // Draw Horizontal Cross Bar
