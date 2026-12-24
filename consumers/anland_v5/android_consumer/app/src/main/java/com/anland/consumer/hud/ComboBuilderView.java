@@ -1,7 +1,6 @@
 package com.anland.consumer.hud;
 
 import com.anland.consumer.R;
-import com.anland.consumer.theme.M3;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;

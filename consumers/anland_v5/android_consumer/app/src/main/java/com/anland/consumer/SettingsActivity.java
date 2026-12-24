@@ -349,169 +349,60 @@ public class SettingsActivity extends Activity {
     }
 
     // ============================================================
-    // Editorial Component Builders (2-Column Grid & Indentation)
+    // Editorial Component Builders (delegated to EditorialUi)
     // ============================================================
 
     private void addSectionHeader(LinearLayout root, int titleRes, String indexLabel, boolean primary) {
-        View v = inflater.inflate(R.layout.item_editorial_section, root, false);
-        View rule = v.findViewById(R.id.section_top_rule);
-        rule.setBackgroundColor(getColor(primary ? R.color.violet : R.color.rule_strong));
-        ((TextView) v.findViewById(R.id.txt_section_title)).setText(titleRes);
-        ((TextView) v.findViewById(R.id.txt_section_index)).setText(indexLabel);
-        root.addView(v);
+        EditorialUi.addSectionHeader(root, titleRes, indexLabel, primary);
     }
 
     private void addSectionEndRule(LinearLayout root) {
-        View rule = new View(this);
-        rule.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
-        rule.setBackgroundColor(getColor(R.color.rule));
-        root.addView(rule);
+        EditorialUi.addSectionEndRule(root);
     }
 
     private View addRow(LinearLayout root, CharSequence title, CharSequence desc, View control) {
-        View row = inflater.inflate(R.layout.item_editorial_row, root, false);
-        ((TextView) row.findViewById(R.id.txt_row_title)).setText(title);
-        TextView descTv = row.findViewById(R.id.txt_row_desc);
-        if (desc != null && desc.length() > 0) {
-            descTv.setText(desc);
-            descTv.setVisibility(View.VISIBLE);
-        }
-        FrameLayout slot = row.findViewById(R.id.row_control_slot);
-        if (control != null) {
-            slot.addView(control);
-        } else {
-            slot.setVisibility(View.GONE);
-        }
-        root.addView(row);
-        return row;
+        return EditorialUi.addRow(root, title, desc, control);
     }
 
     private void addPrefSwitchRow(LinearLayout root, int labelRes, Integer hintRes,
                                   final String key, boolean defValue) {
-        Switch sw = new Switch(
-                new ContextThemeWrapper(this, R.style.EditorialSwitch),
-                null, 0, R.style.EditorialSwitch);
-        sw.setChecked(store.getBoolean(key, defValue));
-        sw.setOnCheckedChangeListener((v, checked) -> store.putBoolean(key, checked));
-        addRow(root, getString(labelRes), hintRes != null ? getString(hintRes) : null, sw);
+        EditorialUi.addPrefSwitchRow(root, store, labelRes, hintRes, key, defValue);
     }
 
     private Spinner createEditorialSpinner(String[] items, int selection) {
-        Spinner sp = new Spinner(this);
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(
-                this, R.layout.item_editorial_spinner, items);
-        adapter.setDropDownViewResource(R.layout.item_editorial_spinner_dropdown);
-        sp.setAdapter(adapter);
-        sp.setPopupBackgroundResource(R.drawable.bg_editorial_popup);
-        sp.setSelection(Math.max(0, Math.min(items.length - 1, selection)), false);
-        sp.setBackgroundResource(R.drawable.bg_editorial_card);
-        sp.setPadding(dp(10), dp(6), dp(10), dp(6));
-        return sp;
+        return EditorialUi.createSpinner(this, items, selection);
     }
 
     private void addSpinnerRow(LinearLayout root, int labelRes, Integer hintRes,
                                String[] items, int selection,
                                AdapterView.OnItemSelectedListener listener) {
-        Spinner sp = createEditorialSpinner(items, selection);
-        sp.setOnItemSelectedListener(listener);
-        addRow(root, getString(labelRes), hintRes != null ? getString(hintRes) : null, sp);
+        EditorialUi.addSpinnerRow(root, labelRes, hintRes, items, selection, listener);
     }
 
     private void addTextActionRow(LinearLayout root, int titleRes, Integer descRes,
                                   int actionTextRes, View.OnClickListener onClick) {
-        TextView action = new TextView(
-                new ContextThemeWrapper(this, R.style.EditorialTextAction),
-                null, 0, R.style.EditorialTextAction);
-        action.setText(getString(actionTextRes) + " ›");
-        action.setClickable(true);
-        action.setOnClickListener(onClick);
-        View row = addRow(root, getString(titleRes), descRes != null ? getString(descRes) : null, action);
-        row.setOnClickListener(onClick);
+        EditorialUi.addTextActionRow(root, titleRes, descRes, actionTextRes, onClick);
     }
 
     private Button createCompactButton(String text, int styleRes) {
-        Button b = new Button(new ContextThemeWrapper(this, styleRes), null, 0, styleRes);
-        b.setText(text);
-        b.setStateListAnimator(null);
-        return b;
+        return EditorialUi.createCompactButton(this, text, styleRes);
     }
 
     private void addCompactButtonRow(LinearLayout root, int titleRes, Integer descRes,
                                      int btnTextRes, int styleRes, View.OnClickListener onClick) {
-        Button b = createCompactButton(getString(btnTextRes), styleRes);
-        b.setOnClickListener(onClick);
-        addRow(root, getString(titleRes), descRes != null ? getString(descRes) : null, b);
+        EditorialUi.addCompactButtonRow(root, titleRes, descRes, btnTextRes, styleRes, onClick);
     }
 
     private void addFloatSliderRow(LinearLayout root, int labelRes, int valueFormatRes,
                                    Integer hintRes, final String key,
                                    final float min, float max, final float step,
                                    float defValue) {
-        View row = inflater.inflate(R.layout.item_editorial_seekbar, root, false);
-        ((TextView) row.findViewById(R.id.txt_seek_label)).setText(labelRes);
-        final TextView valueTv = row.findViewById(R.id.txt_seek_value);
-        TextView hintTv = row.findViewById(R.id.txt_seek_hint);
-        if (hintRes != null) {
-            hintTv.setText(hintRes);
-            hintTv.setVisibility(View.VISIBLE);
-        }
-        SeekBar seek = row.findViewById(R.id.sb_editorial);
-        seek.setMax(Math.round((max - min) / step));
-        float cur = Math.max(min, Math.min(max, store.getFloat(key, defValue)));
-        seek.setProgress(Math.round((cur - min) / step));
-        valueTv.setText(getString(valueFormatRes, cur));
-        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                float val = min + progress * step;
-                valueTv.setText(getString(valueFormatRes, val));
-                if (fromUser) store.putFloat(key, val);
-            }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
-        });
-        root.addView(row);
+        EditorialUi.addFloatSliderRow(root, store, labelRes, valueFormatRes, hintRes,
+                key, min, max, step, defValue);
     }
 
     private LinearLayout addAccordion(LinearLayout root, int titleRes, Integer descRes, boolean initiallyOpen) {
-        View view = inflater.inflate(R.layout.item_editorial_accordion, root, false);
-        View header = view.findViewById(R.id.accordion_header);
-        TextView titleTv = view.findViewById(R.id.txt_accordion_title);
-        TextView descTv = view.findViewById(R.id.txt_accordion_desc);
-        TextView glyphTv = view.findViewById(R.id.txt_accordion_glyph);
-        View bodyWrapper = view.findViewById(R.id.accordion_body_wrapper);
-        LinearLayout body = view.findViewById(R.id.accordion_body);
-
-        titleTv.setText(titleRes);
-        if (descRes != null) {
-            descTv.setText(descRes);
-            descTv.setVisibility(View.VISIBLE);
-        }
-
-        Runnable syncState = () -> {
-            boolean open = bodyWrapper.getVisibility() == View.VISIBLE;
-            glyphTv.setText(open ? "−" : "+");
-            glyphTv.setTextColor(getColor(open ? R.color.violet : R.color.smoke));
-            if (open) {
-                header.setBackgroundResource(R.drawable.bg_accordion_open);
-                header.setPadding(dp(14), dp(14), dp(14), dp(14));
-            } else {
-                header.setBackgroundResource(R.drawable.bg_editorial_row_selector);
-                header.setPadding(0, dp(14), 0, dp(14));
-            }
-        };
-        bodyWrapper.setVisibility(initiallyOpen ? View.VISIBLE : View.GONE);
-        syncState.run();
-
-        header.setOnClickListener(v -> {
-            boolean next = bodyWrapper.getVisibility() != View.VISIBLE;
-            bodyWrapper.setVisibility(next ? View.VISIBLE : View.GONE);
-            syncState.run();
-        });
-
-        root.addView(view);
-        return body;
+        return EditorialUi.addAccordion(root, titleRes, descRes, initiallyOpen);
     }
 
     private EditText createCompactNumberInput(int hintRes, String initialText) {
@@ -771,66 +662,10 @@ public class SettingsActivity extends Activity {
     // 07: General (Language & Keepalive)
     // ============================================================
 
-    private void showEditorialListDialog(int titleRes, String[] items, int checkedIndex,
-                                         java.util.function.IntConsumer onSelected) {
-        View view = inflater.inflate(R.layout.dialog_editorial_list, null);
-        ((TextView) view.findViewById(R.id.txt_list_dialog_title)).setText(titleRes);
-        LinearLayout container = view.findViewById(R.id.list_dialog_items);
-
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setView(view)
-                .create();
-
-        for (int i = 0; i < items.length; i++) {
-            final int idx = i;
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setBackgroundResource(R.drawable.bg_editorial_row_selector);
-            row.setPadding(dp(4), dp(12), dp(4), dp(12));
-
-            if (checkedIndex >= 0) {
-                TextView mark = new TextView(this);
-                mark.setTypeface(Typeface.MONOSPACE);
-                mark.setTextSize(13);
-                boolean selected = (i == checkedIndex);
-                mark.setText(selected ? "■ " : "□ ");
-                mark.setTextColor(getColor(selected ? R.color.violet : R.color.smoke));
-                row.addView(mark);
-            }
-
-            TextView label = new TextView(this);
-            label.setText(items[i]);
-            label.setTextSize(14);
-            boolean selected = (i == checkedIndex);
-            label.setTypeface(null, selected ? Typeface.BOLD : Typeface.NORMAL);
-            label.setTextColor(getColor(selected ? R.color.violet : R.color.ink));
-            row.addView(label);
-
-            row.setOnClickListener(v -> {
-                dialog.dismiss();
-                onSelected.accept(idx);
-            });
-            container.addView(row);
-
-            View divider = new View(this);
-            divider.setLayoutParams(new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
-            divider.setBackgroundColor(getColor(R.color.rule));
-            container.addView(divider);
-        }
-
-        view.findViewById(R.id.btn_list_dialog_cancel).setOnClickListener(v -> dialog.dismiss());
-        dialog.show();
-        if (dialog.getWindow() != null) {
-            dialog.getWindow().setBackgroundDrawableResource(R.drawable.bg_editorial_popup);
-        }
-    }
-
     private void showLanguagePickerDialog() {
         String[] langOptions = getResources().getStringArray(R.array.language_options);
         int curIdx = LocaleHelper.indexOf(LocaleHelper.getSavedLanguage(this));
-        showEditorialListDialog(R.string.section_language, langOptions, curIdx, which -> {
+        EditorialUi.showListDialog(this, R.string.section_language, langOptions, curIdx, which -> {
             if (which >= 0 && which < LocaleHelper.LANGUAGE_VALUES.length && which != curIdx) {
                 store.putString(LocaleHelper.KEY_APP_LANGUAGE, LocaleHelper.LANGUAGE_VALUES[which]);
                 recreate();
@@ -1476,7 +1311,7 @@ public class SettingsActivity extends Activity {
                 getString(R.string.hud_slot_2),
                 getString(R.string.hud_slot_3)
         };
-        showEditorialListDialog(title, labels, -1, onSelected);
+        EditorialUi.showListDialog(this, title, labels, -1, onSelected);
     }
 
     private void exportHudLayout() {

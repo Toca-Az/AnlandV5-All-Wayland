@@ -3,9 +3,10 @@ package com.anland.consumer;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.os.Bundle;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -13,18 +14,14 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.AdapterView;
-import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.Spinner;
 import android.widget.ScrollView;
-import android.widget.Switch;
 import android.widget.TextView;
 
 import com.anland.consumer.hud.HudOverlayView;
 import com.anland.consumer.hud.HudVectorIcons;
-import com.anland.consumer.theme.M3;
 
 /**
  * Standalone HUD layout editor.
@@ -34,7 +31,7 @@ import com.anland.consumer.theme.M3;
  * temporarily starting the Anland desktop and placing the editor over it.
  */
 public final class HudEditorActivity extends Activity {
-    private static final String PREFS_NAME = "anland_settings";
+    private AppSettingsStore store;
 
     private HudOverlayView mHudOverlay;
 
@@ -57,12 +54,12 @@ public final class HudEditorActivity extends Activity {
         configureFullscreenWindow();
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.BLACK);
+        root.setBackgroundColor(getColor(R.color.paper_nested));
         root.setClipChildren(false);
         root.setClipToPadding(false);
 
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        mHudOverlay = new HudOverlayView(this, prefs, new HudOverlayView.HudHost() {
+        store = AppSettingsStore.from(this);
+        mHudOverlay = new HudOverlayView(this, store.raw(), new HudOverlayView.HudHost() {
             @Override public void sendKey(int action, int evdevCode) {}
             @Override public void sendTextInput(byte[] utf8) {}
             @Override public void sendMouseMotion(float dx, float dy) {}
@@ -197,162 +194,87 @@ public final class HudEditorActivity extends Activity {
     }
 
     /**
-     * Keyboard appearance / split / handedness / wings, without leaving the
-     * editor. Styled with the shared M3 tokens so it does not fall back to the
-     * platform's light default widgets.
+     * Keyboard appearance / split / handedness / wings, styled with the shared
+     * Editorial UI components so it matches SettingsActivity.
      */
     private void showKeyboardSettings() {
-        final SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(20), dp(16), dp(20), dp(8));
+        content.setPadding(dp(20), dp(18), dp(20), dp(16));
+
+        View topRule = new View(this);
+        LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(3));
+        trLp.bottomMargin = dp(12);
+        topRule.setBackgroundColor(getColor(R.color.violet));
+        content.addView(topRule, trLp);
 
         TextView header = new TextView(this);
         header.setText(R.string.keyboard_layer_settings);
         header.setTextSize(18);
-        header.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        header.setTextColor(M3.COLOR_TEXT_PRIMARY);
-        header.setPadding(0, 0, 0, dp(12));
+        header.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        header.setTextColor(getColor(R.color.ink));
+        header.setPadding(0, 0, 0, dp(10));
         content.addView(header);
 
-        Switch split = new Switch(this);
-        M3.styleSwitch(split);
-        split.setText(R.string.landscape_split_keyboard);
-        split.setChecked(prefs.getBoolean(VirtualKeyboardView.KEY_LANDSCAPE_SPLIT_ARC, true));
-        split.setOnCheckedChangeListener((v, checked) -> {
-            saveBool(VirtualKeyboardView.KEY_LANDSCAPE_SPLIT_ARC, checked);
-            onKeyboardStyleChanged();
-        });
-        content.addView(split);
+        EditorialUi.addSwitchRow(content, R.string.landscape_split_keyboard, null,
+                store.getBoolean(AppSettingsStore.KEY_LANDSCAPE_SPLIT_ARC, true),
+                (v, checked) -> {
+                    store.putBoolean(AppSettingsStore.KEY_LANDSCAPE_SPLIT_ARC, checked);
+                    onKeyboardStyleChanged();
+                });
 
-        content.addView(sectionLabel(R.string.keyboard_handedness));
-        Spinner handedness = createMd3Spinner(R.array.keyboard_handedness_options,
-                "right".equals(prefs.getString(VirtualKeyboardView.KEY_KEYBOARD_HANDEDNESS, "left")) ? 1 : 0);
-        handedness.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                        .putString(VirtualKeyboardView.KEY_KEYBOARD_HANDEDNESS,
-                                pos == 1 ? "right" : "left").apply();
-                onKeyboardStyleChanged();
-            }
-            @Override public void onNothingSelected(AdapterView<?> parent) {}
-        });
-        content.addView(handedness);
+        EditorialUi.addSpinnerRow(content, R.string.keyboard_handedness, null,
+                getResources().getStringArray(R.array.keyboard_handedness_options),
+                "right".equals(store.getString(AppSettingsStore.KEY_KEYBOARD_HANDEDNESS, "left")) ? 1 : 0,
+                new AdapterView.OnItemSelectedListener() {
+                    @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                        store.putString(AppSettingsStore.KEY_KEYBOARD_HANDEDNESS, pos == 1 ? "right" : "left");
+                        onKeyboardStyleChanged();
+                    }
+                    @Override public void onNothingSelected(AdapterView<?> p) {}
+                });
 
-        content.addView(sectionLabel(R.string.keyboard_theme));
-        Spinner theme = createMd3Spinner(R.array.keyboard_theme_options,
-                Math.max(VirtualKeyboardView.THEME_FILLED,
-                        Math.min(VirtualKeyboardView.THEME_TRANSPARENT_FULL,
-                                prefs.getInt(VirtualKeyboardView.KEY_KEYBOARD_THEME,
-                                        VirtualKeyboardView.THEME_FILLED))));
-        theme.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                        .putInt(VirtualKeyboardView.KEY_KEYBOARD_THEME, pos).apply();
-                onKeyboardStyleChanged();
-            }
-            @Override public void onNothingSelected(AdapterView<?> parent) {}
-        });
-        content.addView(theme);
+        int themeSel = Math.max(VirtualKeyboardView.THEME_FILLED,
+                Math.min(VirtualKeyboardView.THEME_TRANSPARENT_FULL,
+                        store.getInt(AppSettingsStore.KEY_KEYBOARD_THEME, VirtualKeyboardView.THEME_FILLED)));
+        EditorialUi.addSpinnerRow(content, R.string.keyboard_theme, null,
+                getResources().getStringArray(R.array.keyboard_theme_options), themeSel,
+                new AdapterView.OnItemSelectedListener() {
+                    @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                        store.putInt(AppSettingsStore.KEY_KEYBOARD_THEME, pos);
+                        onKeyboardStyleChanged();
+                    }
+                    @Override public void onNothingSelected(AdapterView<?> p) {}
+                });
 
-        Switch haptic = new Switch(this);
-        M3.styleSwitch(haptic);
-        haptic.setText(R.string.keyboard_haptic_feedback);
-        haptic.setChecked(prefs.getBoolean(VirtualKeyboardView.KEY_HAPTIC_FEEDBACK, true));
-        haptic.setOnCheckedChangeListener((v, checked) ->
-                saveBool(VirtualKeyboardView.KEY_HAPTIC_FEEDBACK, checked));
-        content.addView(haptic);
+        EditorialUi.addPrefSwitchRow(content, store, R.string.keyboard_haptic_feedback, null,
+                AppSettingsStore.KEY_HAPTIC_FEEDBACK, true);
 
-        Button wings = createMd3Button(R.string.customize_keyboard_wings, false,
-                () -> KeyboardWingsDialog.show(this, this::onKeyboardStyleChanged));
-        LinearLayout.LayoutParams wingsLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        wingsLp.topMargin = dp(12);
-        content.addView(wings, wingsLp);
+        EditorialUi.addTextActionRow(content, R.string.customize_keyboard_wings, null,
+                R.string.customize_keyboard_wings,
+                v -> KeyboardWingsDialog.show(this, this::onKeyboardStyleChanged));
+        EditorialUi.addSectionEndRule(content);
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(content);
 
-        AlertDialog dialog = new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-                .setView(scroll)
-                .setPositiveButton(R.string.keyboard_wings_done, null)
-                .create();
-        dialog.show();
-        Window dialogWindow = dialog.getWindow();
-        if (dialogWindow != null) {
-            dialogWindow.setBackgroundDrawable(M3.shape(this, M3.RADIUS_CARD,
-                    M3.COLOR_SURFACE, M3.COLOR_BORDER_STRONG, 1f));
-            int width = Math.min(dp(460),
-                    getResources().getDisplayMetrics().widthPixels - dp(32));
-            dialogWindow.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
-        }
-        Button done = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-        if (done != null) {
-            done.setTextColor(0xFFA39CB8);
-            done.setAllCaps(false);
-        }
-    }
+        LinearLayout wrapper = new LinearLayout(this);
+        wrapper.setOrientation(LinearLayout.VERTICAL);
+        wrapper.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-    /** M3-styled spinner: tonal field with a dark rounded popup. */
-    private Spinner createMd3Spinner(int arrayRes, int selection) {
-        String[] items = getResources().getStringArray(arrayRes);
-        Spinner spinner = new Spinner(this);
-        ArrayAdapter<String> adapter =
-                new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, items) {
-            @Override public View getView(int position, View convertView, ViewGroup parent) {
-                TextView tv = (TextView) super.getView(position, convertView, parent);
-                tv.setTextColor(M3.COLOR_TEXT_PRIMARY);
-                tv.setTextSize(14);
-                return tv;
-            }
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setGravity(Gravity.END);
+        footer.setPadding(dp(20), dp(8), dp(20), dp(16));
+        Button done = EditorialUi.createCompactButton(this,
+                getString(R.string.keyboard_wings_done), R.style.EditorialButtonPrimary);
+        footer.addView(done);
+        wrapper.addView(footer);
 
-            @Override public View getDropDownView(int position, View convertView, ViewGroup parent) {
-                TextView tv = (TextView) super.getDropDownView(position, convertView, parent);
-                tv.setTextColor(M3.COLOR_TEXT_PRIMARY);
-                tv.setTextSize(14);
-                tv.setPadding(dp(16), dp(12), dp(16), dp(12));
-                tv.setBackgroundColor(M3.COLOR_SURFACE);
-                return tv;
-            }
-        };
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        spinner.setAdapter(adapter);
-        spinner.setSelection(selection);
-        // Keep the platform's Material field background (it carries the
-        // dropdown chevron); only the popup gets the dark M3 surface.
-        spinner.setMinimumHeight(dp(48));
-        spinner.setPopupBackgroundDrawable(M3.shape(this, M3.RADIUS_CHIP,
-                M3.COLOR_SURFACE, M3.COLOR_BORDER_STRONG, 1f));
-        return spinner;
-    }
-
-    /** M3 tonal / text button with a ripple and a hairline border. */
-    private Button createMd3Button(int textRes, boolean primary, Runnable onClick) {
-        Button b = new Button(this);
-        b.setText(textRes);
-        b.setAllCaps(false);
-        b.setTextSize(14);
-        b.setTextColor(primary ? M3.COLOR_PRIMARY : M3.COLOR_TEXT_PRIMARY);
-        b.setBackground(M3.createRippleDrawable(this, M3.RADIUS_BUTTON,
-                primary ? M3.COLOR_PRIMARY_CONTAINER : M3.COLOR_SURFACE_HIGHEST,
-                0x44FFFFFF, M3.COLOR_BORDER_SUBTLE));
-        b.setMinHeight(dp(44));
-        b.setPadding(dp(16), dp(8), dp(16), dp(8));
-        b.setOnClickListener(v -> onClick.run());
-        return b;
-    }
-
-    private TextView sectionLabel(int textRes) {
-        TextView tv = new TextView(this);
-        tv.setText(textRes);
-        tv.setTextSize(13);
-        tv.setPadding(0, dp(10), 0, dp(2));
-        return tv;
-    }
-
-    private void saveBool(String key, boolean value) {
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putBoolean(key, value).apply();
+        AlertDialog dialog = EditorialUi.showDialog(this, wrapper, 520, 0);
+        done.setOnClickListener(v -> dialog.dismiss());
     }
 
     /** Re-layout the visible keyboard after an appearance or layout change. */
@@ -363,16 +285,17 @@ public final class HudEditorActivity extends Activity {
     }
 
     private int dp(int value) {
-        return com.anland.consumer.theme.M3.dp(this, value);
+        return EditorialUi.dp(this, value);
     }
 
     private void configureFullscreenWindow() {
         Window window = getWindow();
         window.setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,
                 WindowManager.LayoutParams.FLAG_FULLSCREEN);
-        window.setStatusBarColor(Color.BLACK);
-        window.setNavigationBarColor(Color.BLACK);
-        window.setNavigationBarDividerColor(Color.BLACK);
+        int paperBg = getColor(R.color.paper_nested);
+        window.setStatusBarColor(paperBg);
+        window.setNavigationBarColor(paperBg);
+        window.setNavigationBarDividerColor(paperBg);
         window.setDecorFitsSystemWindows(false);
         // hideSystemBars() deliberately runs after setContentView(): the
         // insets controller is reached through the DecorView, which does not

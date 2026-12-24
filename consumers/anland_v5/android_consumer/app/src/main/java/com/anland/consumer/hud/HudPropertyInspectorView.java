@@ -31,8 +31,8 @@ import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
+import com.anland.consumer.EditorialUi;
 import com.anland.consumer.R;
-import com.anland.consumer.theme.M3;
 
 /**
  * Landscape Modal Property Inspector (Alight Motion Design Specification).
@@ -56,12 +56,14 @@ public final class HudPropertyInspectorView extends LinearLayout {
         void onCancelRequested();
     }
 
-    private static final int COLOR_BODY_BG = 0xFF484848;
-    private static final int COLOR_FOOTER_BG = 0xFFA9A9A9;
-    private static final int COLOR_TAB_ACTIVE = 0xFFA39CB8;
-    private static final int COLOR_TEXT_MUTED = 0xFFC3C3CD;
-    private static final int COLOR_BTN_GREY = 0xFF878787;
-    private static final int COLOR_DIVIDER = 0xFF5F5F5F;
+    private static final int COLOR_BODY_BG = 0xFFFFFFFF;
+    private static final int COLOR_FOOTER_BG = 0xFFFFFFFF;
+    private static final int COLOR_TAB_ACTIVE = 0xFF5B1987;
+    private static final int COLOR_TEXT_MUTED = 0xFF4A4256;
+    private static final int COLOR_BTN_GREY = 0xFFFFFFFF;
+    private static final int COLOR_DIVIDER = 0xFFD9D9D9;
+    private static final int COLOR_INK = 0xFF121212;
+    private static final int COLOR_NESTED = 0xFFF5F2F8;
 
     private static final int SIZE_MAX_DP = 240;
     private static final int GROUP_SIZE_MAX_DP = 480;
@@ -161,7 +163,7 @@ public final class HudPropertyInspectorView extends LinearLayout {
     }
 
     private int dp(float value) {
-        return com.anland.consumer.theme.M3.dp(this, value);
+        return EditorialUi.dp(getContext(), value);
     }
 
     private static int sizeMaxDp(HudButton b) {
@@ -172,12 +174,13 @@ public final class HudPropertyInspectorView extends LinearLayout {
     private void initView() {
         setOrientation(VERTICAL);
 
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(22));
-        bg.setColor(COLOR_BODY_BG);
-        setBackground(bg);
-        setElevation(dp(12));
+        setBackgroundResource(R.drawable.bg_editorial_popup);
+        setElevation(0f);
         setClickable(true);
+
+        View topRule = new View(getContext());
+        topRule.setBackgroundColor(COLOR_TAB_ACTIVE);
+        addView(topRule, new LayoutParams(LayoutParams.MATCH_PARENT, dp(3)));
 
         // Clamping to parent on layout
         addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
@@ -219,8 +222,9 @@ public final class HudPropertyInspectorView extends LinearLayout {
         // Sidebar
         mSidebarContainer = new LinearLayout(getContext());
         mSidebarContainer.setOrientation(VERTICAL);
-        mSidebarContainer.setPadding(dp(8), dp(16), dp(8), dp(14));
-        mSidebarContainer.setLayoutParams(new LayoutParams(dp(106), LayoutParams.MATCH_PARENT));
+        mSidebarContainer.setBackgroundColor(COLOR_NESTED);
+        mSidebarContainer.setPadding(dp(0), dp(12), dp(0), dp(12));
+        mSidebarContainer.setLayoutParams(new LayoutParams(dp(102), LayoutParams.MATCH_PARENT));
 
         String[] tabs = new String[]{getContext().getString(R.string.hud_editor_transform), getContext().getString(R.string.hud_editor_label), getContext().getString(R.string.hud_editor_event), getContext().getString(R.string.hud_editor_style)};
         mTabButtons = new TextView[tabs.length];
@@ -228,15 +232,15 @@ public final class HudPropertyInspectorView extends LinearLayout {
             final int tabIndex = i;
             TextView tabBtn = new TextView(getContext());
             tabBtn.setText(tabs[i]);
-            tabBtn.setTextSize(11.5f);
-            tabBtn.setTypeface(Typeface.DEFAULT_BOLD);
-            tabBtn.setGravity(Gravity.CENTER);
+            tabBtn.setTextSize(12f);
+            tabBtn.setTypeface(Typeface.SERIF, Typeface.BOLD);
+            tabBtn.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
             tabBtn.setSingleLine(true);
             tabBtn.setIncludeFontPadding(false);
-            tabBtn.setPadding(dp(4), dp(8), dp(4), dp(8));
+            tabBtn.setPadding(dp(12), dp(10), dp(8), dp(10));
             LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                     LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-            tlp.bottomMargin = dp(8);
+            tlp.bottomMargin = dp(2);
             tabBtn.setLayoutParams(tlp);
             tabBtn.setOnClickListener(v -> selectTab(tabIndex));
             mSidebarContainer.addView(tabBtn);
@@ -247,7 +251,7 @@ public final class HudPropertyInspectorView extends LinearLayout {
         // Vertical Divider Line
         View divider = new View(getContext());
         divider.setBackgroundColor(COLOR_DIVIDER);
-        centerArea.addView(divider, new LayoutParams(dp(1.5f), LayoutParams.MATCH_PARENT));
+        centerArea.addView(divider, new LayoutParams(dp(1), LayoutParams.MATCH_PARENT));
 
         // Tab Content Container
         mTabContentContainer = new FrameLayout(getContext());
@@ -261,16 +265,16 @@ public final class HudPropertyInspectorView extends LinearLayout {
 
         addView(centerArea);
 
-        // 2. Bottom Footer Bar (#A9A9A9 background)
+        View footerRule = new View(getContext());
+        footerRule.setBackgroundColor(COLOR_INK);
+        addView(footerRule, new LayoutParams(LayoutParams.MATCH_PARENT, dp(1)));
+
+        // 2. Bottom Footer Bar (#FFFFFF paper)
         LinearLayout footer = new LinearLayout(getContext());
         footer.setOrientation(HORIZONTAL);
         footer.setGravity(Gravity.CENTER_VERTICAL);
-        footer.setPadding(dp(8), dp(8), dp(8), dp(8));
-        GradientDrawable footerBg = new GradientDrawable();
-        float r = dp(22);
-        footerBg.setCornerRadii(new float[]{0, 0, 0, 0, r, r, r, r});
-        footerBg.setColor(COLOR_FOOTER_BG);
-        footer.setBackground(footerBg);
+        footer.setPadding(dp(8), dp(6), dp(8), dp(6));
+        footer.setBackgroundColor(COLOR_FOOTER_BG);
 
         // Left 2x2 Dots (Drag handle for the panel)
         Dots2x2View dotsView = new Dots2x2View(getContext());
@@ -317,7 +321,7 @@ public final class HudPropertyInspectorView extends LinearLayout {
         });
         footer.addView(btnPreview);
 
-        Button btnDelete = createFooterButton(getContext().getString(R.string.hud_editor_delete), COLOR_BTN_GREY, Color.WHITE);
+        Button btnDelete = createFooterButton(getContext().getString(R.string.hud_editor_delete), COLOR_BTN_GREY, COLOR_INK);
         btnDelete.setOnClickListener(v -> {
             if (mCallback != null && mActiveButton != null) {
                 mCallback.onDeleteRequested(mActiveButton);
@@ -325,7 +329,7 @@ public final class HudPropertyInspectorView extends LinearLayout {
         });
         footer.addView(btnDelete);
 
-        Button btnCopy = createFooterButton(getContext().getString(R.string.hud_editor_copy), COLOR_BTN_GREY, Color.WHITE);
+        Button btnCopy = createFooterButton(getContext().getString(R.string.hud_editor_copy), COLOR_BTN_GREY, COLOR_INK);
         btnCopy.setOnClickListener(v -> {
             if (mCallback != null && mActiveButton != null) {
                 mCallback.onDuplicateRequested(mActiveButton);
@@ -333,7 +337,7 @@ public final class HudPropertyInspectorView extends LinearLayout {
         });
         footer.addView(btnCopy);
 
-        Button btnCancel = createFooterButton(getContext().getString(R.string.hud_overlay_cancel), COLOR_BTN_GREY, Color.WHITE);
+        Button btnCancel = createFooterButton(getContext().getString(R.string.hud_overlay_cancel), COLOR_BTN_GREY, COLOR_INK);
         btnCancel.setOnClickListener(v -> {
             if (mCallback != null) mCallback.onCancelRequested();
         });
@@ -349,8 +353,8 @@ public final class HudPropertyInspectorView extends LinearLayout {
 
         TextView resizeHandle = new TextView(getContext());
         resizeHandle.setText("◢");
-        resizeHandle.setTextSize(20);
-        resizeHandle.setTextColor(Color.WHITE);
+        resizeHandle.setTextSize(18);
+        resizeHandle.setTextColor(COLOR_TEXT_MUTED);
         resizeHandle.setGravity(Gravity.CENTER);
         resizeHandle.setContentDescription(getContext().getString(R.string.hud_resize_panel));
         resizeHandle.setOnTouchListener(new OnTouchListener() {
@@ -421,16 +425,20 @@ public final class HudPropertyInspectorView extends LinearLayout {
         b.setAutoSizeTextTypeUniformWithConfiguration(8, 11, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
         b.setMinWidth(0);
         b.setMinHeight(0);
+        b.setStateListAnimator(null);
         b.setPadding(dp(2), dp(6), dp(2), dp(6));
 
         GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(14));
+        bg.setCornerRadius(0f);
         bg.setColor(bgColor);
+        if (bgColor == COLOR_BTN_GREY) {
+            bg.setStroke(dp(1), COLOR_INK);
+        }
         b.setBackground(bg);
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 0, dp(32), 1f);
-        lp.leftMargin = dp(2);
+        lp.leftMargin = dp(4);
         b.setLayoutParams(lp);
         return b;
     }
@@ -440,11 +448,13 @@ public final class HudPropertyInspectorView extends LinearLayout {
         for (int i = 0; i < mTabButtons.length; i++) {
             boolean active = (i == index);
             TextView tb = mTabButtons[i];
-            GradientDrawable tabBg = new GradientDrawable();
-            tabBg.setCornerRadius(dp(12));
-            tabBg.setColor(active ? COLOR_TAB_ACTIVE : Color.TRANSPARENT);
-            tb.setBackground(tabBg);
-            tb.setTextColor(active ? Color.WHITE : COLOR_TEXT_MUTED);
+            if (active) {
+                tb.setBackgroundResource(R.drawable.bg_accordion_open);
+                tb.setTextColor(COLOR_TAB_ACTIVE);
+            } else {
+                tb.setBackgroundColor(Color.TRANSPARENT);
+                tb.setTextColor(COLOR_TEXT_MUTED);
+            }
         }
 
         mTabTransformView.setVisibility(index == 0 ? VISIBLE : GONE);
@@ -507,9 +517,9 @@ public final class HudPropertyInspectorView extends LinearLayout {
         // Zalith 8 Corner Shapes Matrix
         mShapeTitle = new TextView(getContext());
         mShapeTitle.setText(getContext().getString(R.string.hud_editor_corner_shape));
-        mShapeTitle.setTextColor(Color.WHITE);
+        mShapeTitle.setTextColor(COLOR_INK);
         mShapeTitle.setTextSize(12);
-        mShapeTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        mShapeTitle.setTypeface(Typeface.SERIF, Typeface.BOLD);
         mShapeTitle.setPadding(0, dp(8), 0, dp(4));
         content.addView(mShapeTitle);
 
@@ -540,12 +550,8 @@ public final class HudPropertyInspectorView extends LinearLayout {
         LinearLayout pillSwitch = new LinearLayout(getContext());
         pillSwitch.setOrientation(HORIZONTAL);
         pillSwitch.setGravity(Gravity.CENTER);
-        pillSwitch.setPadding(dp(4), dp(4), dp(4), dp(4));
-        GradientDrawable swBg = new GradientDrawable();
-        swBg.setCornerRadius(dp(16));
-        swBg.setColor(0x33000000);
-        swBg.setStroke(dp(1), 0x33FFFFFF);
-        pillSwitch.setBackground(swBg);
+        pillSwitch.setPadding(dp(2), dp(2), dp(2), dp(2));
+        pillSwitch.setBackgroundResource(R.drawable.bg_editorial_card);
 
         mLabelPillText = createSegmentedPill(getContext().getString(R.string.hud_editor_text_pill), true, () -> setLabelMode(false));
         mLabelPillIcon = createSegmentedPill(getContext().getString(R.string.hud_editor_icon_pill), false, () -> setLabelMode(true));
@@ -560,20 +566,16 @@ public final class HudPropertyInspectorView extends LinearLayout {
 
         TextView labelTitle = new TextView(getContext());
         labelTitle.setText(R.string.hud_display_label);
-        labelTitle.setTextColor(Color.WHITE);
+        labelTitle.setTextColor(COLOR_INK);
         labelTitle.setTextSize(12);
         labelTitle.setTypeface(Typeface.DEFAULT_BOLD);
         mTextSectionContainer.addView(labelTitle);
 
         mLabelInput = new EditText(getContext());
-        mLabelInput.setTextColor(Color.WHITE);
+        mLabelInput.setTextColor(COLOR_INK);
         mLabelInput.setTextSize(14);
         mLabelInput.setSingleLine(true);
-        GradientDrawable lblBg = new GradientDrawable();
-        lblBg.setCornerRadius(dp(8));
-        lblBg.setColor(0x33000000);
-        lblBg.setStroke(dp(1), 0x33FFFFFF);
-        mLabelInput.setBackground(lblBg);
+        mLabelInput.setBackgroundResource(R.drawable.bg_editorial_input);
         mLabelInput.setPadding(dp(12), 0, dp(12), 0);
         LinearLayout.LayoutParams etlp = new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, dp(36));
@@ -643,11 +645,8 @@ public final class HudPropertyInspectorView extends LinearLayout {
     private void updateSegmentedPill(View view, boolean active) {
         if (!(view instanceof TextView)) return;
         TextView tv = (TextView) view;
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(13));
-        bg.setColor(active ? COLOR_TAB_ACTIVE : Color.TRANSPARENT);
-        tv.setBackground(bg);
-        tv.setTextColor(active ? Color.WHITE : 0xAAFFFFFF);
+        tv.setBackgroundColor(active ? COLOR_TAB_ACTIVE : Color.TRANSPARENT);
+        tv.setTextColor(active ? Color.WHITE : COLOR_TEXT_MUTED);
     }
 
     private void setLabelMode(boolean isIcon) {
@@ -695,11 +694,12 @@ public final class HudPropertyInspectorView extends LinearLayout {
     private void updateAlignBtnStyle(Button b, boolean active) {
         if (b == null) return;
         GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(8));
-        bg.setColor(active ? COLOR_TAB_ACTIVE : 0x33000000);
-        bg.setStroke(dp(1), active ? Color.WHITE : 0x33FFFFFF);
+        bg.setCornerRadius(0f);
+        bg.setColor(active ? COLOR_TAB_ACTIVE : COLOR_BODY_BG);
+        bg.setStroke(dp(1), active ? COLOR_TAB_ACTIVE : COLOR_DIVIDER);
         b.setBackground(bg);
-        b.setTextColor(active ? Color.WHITE : 0xAAFFFFFF);
+        b.setStateListAnimator(null);
+        b.setTextColor(active ? Color.WHITE : COLOR_INK);
     }
 
     private LinearLayout createTextColorPresetsRow() {
@@ -755,19 +755,20 @@ public final class HudPropertyInspectorView extends LinearLayout {
         }
 
         GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(8));
-        bg.setColor(isSelected ? 0xFF504A60 : 0xFF3A3A3A);
-        bg.setStroke(dp(isSelected ? 1.5f : 1), isSelected ? COLOR_TAB_ACTIVE : 0x33FFFFFF);
+        bg.setCornerRadius(0f);
+        bg.setColor(isSelected ? COLOR_NESTED : COLOR_BODY_BG);
+        bg.setStroke(dp(isSelected ? 1.5f : 1), isSelected ? COLOR_TAB_ACTIVE : COLOR_DIVIDER);
         card.setBackground(bg);
         card.setPadding(dp(4), dp(6), dp(4), dp(6));
 
         // Icon Preview Canvas
+        final int iconColor = isSelected ? COLOR_TAB_ACTIVE : COLOR_INK;
         View iconView = new View(ctx) {
             private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
             @Override
             protected void onDraw(Canvas canvas) {
                 super.onDraw(canvas);
-                p.setColor(Color.WHITE);
+                p.setColor(iconColor);
                 HudVectorIcons.drawIcon(canvas, iconId, getWidth() * 0.5f, getHeight() * 0.5f, getHeight() * 0.75f, p);
             }
         };
@@ -776,7 +777,7 @@ public final class HudPropertyInspectorView extends LinearLayout {
         TextView tv = new TextView(ctx);
         tv.setText(label);
         tv.setTextSize(9.5f);
-        tv.setTextColor(0xFFCCCCCC);
+        tv.setTextColor(isSelected ? COLOR_TAB_ACTIVE : COLOR_TEXT_MUTED);
         tv.setSingleLine(true);
         tv.setGravity(Gravity.CENTER);
         card.addView(tv);
@@ -827,12 +828,14 @@ public final class HudPropertyInspectorView extends LinearLayout {
         mSendModeGroup.setOrientation(isLandscape ? HORIZONTAL : VERTICAL);
         mSendImmediately = new RadioButton(getContext());
         mSendImmediately.setText(R.string.hud_send_immediately);
-        mSendImmediately.setTextColor(0xFFCCCCCC);
-        mSendImmediately.setTextSize(11);
+        mSendImmediately.setTextColor(COLOR_INK);
+        mSendImmediately.setTextSize(11.5f);
+        mSendImmediately.setButtonTintList(android.content.res.ColorStateList.valueOf(COLOR_TAB_ACTIVE));
         mSendOnRelease = new RadioButton(getContext());
         mSendOnRelease.setText(R.string.hud_send_on_release);
-        mSendOnRelease.setTextColor(0xFFCCCCCC);
-        mSendOnRelease.setTextSize(11);
+        mSendOnRelease.setTextColor(COLOR_INK);
+        mSendOnRelease.setTextSize(11.5f);
+        mSendOnRelease.setButtonTintList(android.content.res.ColorStateList.valueOf(COLOR_TAB_ACTIVE));
         mSendModeGroup.addView(mSendImmediately);
         mSendModeGroup.addView(mSendOnRelease);
         mSendModeGroup.setOnCheckedChangeListener((group, checkedId) -> {
@@ -843,15 +846,14 @@ public final class HudPropertyInspectorView extends LinearLayout {
         content.addView(mSendModeGroup);
 
         // Repeat Switch
-        mRepeatSwitch = new Switch(getContext());
-        mRepeatSwitch.setText(R.string.hud_hold_to_repeat);
-        mRepeatSwitch.setTextColor(0xFFCCCCCC);
-        mRepeatSwitch.setTextSize(11);
-        mRepeatSwitch.setOnCheckedChangeListener((v, checked) -> {
+        mRepeatSwitch = EditorialUi.createSwitch(getContext(), false, (v, checked) -> {
             if (mIsProgrammaticChange || mActiveButton == null || mActiveButton.action == null) return;
             mActiveButton.action.repeat = checked;
             if (mCallback != null) mCallback.onModelChanged(mActiveButton);
         });
+        mRepeatSwitch.setText(R.string.hud_hold_to_repeat);
+        mRepeatSwitch.setTextColor(COLOR_INK);
+        mRepeatSwitch.setTextSize(11.5f);
         content.addView(mRepeatSwitch);
 
         // Popup Action (Swipe Up)
@@ -961,18 +963,16 @@ public final class HudPropertyInspectorView extends LinearLayout {
             }
         }));
 
-        // Haptic Feedback Switch
-        mHapticSwitch = new Switch(getContext());
-        mHapticSwitch.setText(R.string.hud_haptic_feedback);
-        mHapticSwitch.setTextColor(Color.WHITE);
-        mHapticSwitch.setTextSize(12);
-        mHapticSwitch.setTypeface(Typeface.DEFAULT_BOLD);
-        mHapticSwitch.setPadding(0, dp(10), 0, dp(10));
-        mHapticSwitch.setOnCheckedChangeListener((v, checked) -> {
+        mHapticSwitch = EditorialUi.createSwitch(getContext(), false, (v, checked) -> {
             if (mIsProgrammaticChange || mActiveButton == null) return;
             mActiveButton.hapticEnabled = checked;
             if (mCallback != null) mCallback.onModelChanged(mActiveButton);
         });
+        mHapticSwitch.setText(R.string.hud_haptic_feedback);
+        mHapticSwitch.setTextColor(COLOR_INK);
+        mHapticSwitch.setTextSize(12);
+        mHapticSwitch.setTypeface(Typeface.DEFAULT_BOLD);
+        mHapticSwitch.setPadding(0, dp(10), 0, dp(10));
         content.addView(mHapticSwitch);
 
         // Color Theme Presets
@@ -1015,18 +1015,10 @@ public final class HudPropertyInspectorView extends LinearLayout {
         String[] variants = new String[]{getContext().getString(R.string.hud_editor_style_flat), getContext().getString(R.string.hud_editor_style_bevel), getContext().getString(R.string.hud_editor_style_glass)};
         for (int v = 0; v < variants.length; v++) {
             final int varIdx = v;
-            Button b = new Button(ctx, null, android.R.attr.buttonBarButtonStyle);
-            b.setText(variants[v]);
+            Button b = EditorialUi.createCompactButton(ctx, variants[v], R.style.EditorialButtonSecondary);
             b.setTextSize(10.5f);
-            b.setTypeface(Typeface.DEFAULT_BOLD);
-            b.setTextColor(Color.WHITE);
             b.setSingleLine(true);
             b.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            GradientDrawable bg = new GradientDrawable();
-            bg.setCornerRadius(dp(8));
-            bg.setColor(0xFF3A3A3A);
-            bg.setStroke(dp(1), 0x33FFFFFF);
-            b.setBackground(bg);
             b.setMinHeight(dp(32));
             b.setPadding(dp(6), dp(4), dp(6), dp(4));
             b.setOnClickListener(view -> {
@@ -1049,11 +1041,10 @@ public final class HudPropertyInspectorView extends LinearLayout {
         for (int i = 0; i < mStyleVariantRow.getChildCount(); i++) {
             View child = mStyleVariantRow.getChildAt(i);
             if (child instanceof Button) {
-                GradientDrawable bg = new GradientDrawable();
-                bg.setCornerRadius(dp(8));
-                bg.setColor(i == sel ? COLOR_TAB_ACTIVE : 0xFF3A3A3A);
-                bg.setStroke(dp(1), i == sel ? Color.WHITE : 0x33FFFFFF);
-                child.setBackground(bg);
+                boolean active = (i == sel);
+                Button btn = (Button) child;
+                btn.setBackgroundResource(active ? R.drawable.btn_editorial_primary : R.drawable.btn_editorial_secondary);
+                btn.setTextColor(active ? Color.WHITE : COLOR_INK);
             }
         }
     }
@@ -1086,8 +1077,8 @@ public final class HudPropertyInspectorView extends LinearLayout {
         TextView tv = new TextView(getContext());
         tv.setText(title);
         tv.setTextColor(COLOR_TEXT_MUTED);
-        tv.setTextSize(10);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setTextSize(10.5f);
+        tv.setTypeface(Typeface.SERIF, Typeface.BOLD);
         tv.setPadding(0, dp(10), 0, dp(4));
         return tv;
     }
@@ -1096,15 +1087,12 @@ public final class HudPropertyInspectorView extends LinearLayout {
         TextView tv = new TextView(getContext());
         tv.setText(defaultText);
         tv.setTextSize(11);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setTextColor(Color.WHITE);
+        tv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        tv.setFontFeatureSettings("tnum");
+        tv.setTextColor(COLOR_TAB_ACTIVE);
         tv.setGravity(Gravity.CENTER);
-
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(12));
-        bg.setColor(COLOR_TAB_ACTIVE);
-        tv.setBackground(bg);
-        tv.setPadding(dp(10), dp(4), dp(10), dp(4));
+        tv.setBackgroundResource(R.drawable.bg_editorial_card);
+        tv.setPadding(dp(8), dp(2), dp(8), dp(2));
         tv.setLayoutParams(new LinearLayout.LayoutParams(dp(76), dp(26)));
         return tv;
     }
@@ -1120,8 +1108,8 @@ public final class HudPropertyInspectorView extends LinearLayout {
 
         TextView lbl = new TextView(getContext());
         lbl.setText(label);
-        lbl.setTextColor(Color.WHITE);
-        lbl.setTextSize(13);
+        lbl.setTextColor(COLOR_INK);
+        lbl.setTextSize(12.5f);
         lbl.setTypeface(Typeface.DEFAULT_BOLD);
         top.addView(lbl, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
         LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(dp(76), dp(26));
@@ -1172,19 +1160,21 @@ public final class HudPropertyInspectorView extends LinearLayout {
 
         LinearLayout root = new LinearLayout(ctx);
         root.setOrientation(VERTICAL);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(16));
-        bg.setColor(0xFF3A3A3A);
-        bg.setStroke(dp(1), COLOR_TAB_ACTIVE);
-        root.setBackground(bg);
-        root.setPadding(dp(16), dp(14), dp(16), dp(16));
+        root.setBackgroundResource(R.drawable.bg_editorial_popup);
+        root.setPadding(dp(20), dp(18), dp(20), dp(16));
+
+        View topRule = new View(ctx);
+        LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(3));
+        trLp.bottomMargin = dp(10);
+        topRule.setBackgroundColor(ctx.getColor(R.color.violet));
+        root.addView(topRule, trLp);
 
         TextView title = new TextView(ctx);
         title.setText(getContext().getString(R.string.hud_editor_set_value, label));
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(13);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setGravity(Gravity.CENTER);
+        title.setTextColor(ctx.getColor(R.color.ink));
+        title.setTextSize(16);
+        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
         title.setPadding(0, 0, 0, dp(10));
         root.addView(title);
 
@@ -1193,50 +1183,43 @@ public final class HudPropertyInspectorView extends LinearLayout {
         int curVal = min + bar.getProgress();
         input.setText(String.valueOf(curVal));
         input.setSelectAllOnFocus(true);
-        input.setTextColor(Color.WHITE);
+        input.setTextColor(ctx.getColor(R.color.ink));
         input.setTextSize(16);
-        input.setTypeface(Typeface.DEFAULT_BOLD);
+        input.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        input.setFontFeatureSettings("tnum");
         input.setGravity(Gravity.CENTER);
-        GradientDrawable inputBg = new GradientDrawable();
-        inputBg.setCornerRadius(dp(8));
-        inputBg.setColor(0xFF484848);
-        inputBg.setStroke(dp(1), 0x33FFFFFF);
-        input.setBackground(inputBg);
+        input.setBackgroundResource(R.drawable.bg_editorial_input);
         input.setPadding(dp(10), dp(8), dp(10), dp(8));
         root.addView(input);
 
         TextView rangeHint = new TextView(ctx);
         rangeHint.setText(getContext().getString(R.string.hud_editor_range, min, max, unit));
-        rangeHint.setTextColor(0xFF888888);
-        rangeHint.setTextSize(10);
+        rangeHint.setTextColor(ctx.getColor(R.color.smoke));
+        rangeHint.setTextSize(11);
+        rangeHint.setTypeface(Typeface.MONOSPACE);
         rangeHint.setGravity(Gravity.CENTER);
-        rangeHint.setPadding(0, dp(6), 0, dp(12));
+        rangeHint.setPadding(0, dp(6), 0, dp(14));
         root.addView(rangeHint);
 
         LinearLayout btnRow = new LinearLayout(ctx);
         btnRow.setOrientation(HORIZONTAL);
+        btnRow.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
 
         AlertDialog dialog = builder.setView(root).create();
         if (dialog.getWindow() != null) {
-            dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+            dialog.getWindow().setBackgroundDrawableResource(R.drawable.bg_editorial_popup);
         }
 
-        Button btnCancel = new Button(ctx, null, android.R.attr.buttonBarButtonStyle);
-        btnCancel.setText(R.string.hud_overlay_cancel);
-        btnCancel.setTextColor(0xFF888888);
-        btnCancel.setTextSize(11);
-        btnCancel.setOnClickListener(v -> dialog.dismiss());
-        btnRow.addView(btnCancel, new LinearLayout.LayoutParams(0, dp(34), 1f));
+        TextView btnCancel = EditorialUi.createTextAction(ctx,
+                ctx.getString(R.string.hud_overlay_cancel), v -> dialog.dismiss());
+        btnCancel.setTextColor(ctx.getColor(R.color.smoke));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.setMarginEnd(dp(14));
+        btnRow.addView(btnCancel, clp);
 
-        Button btnOk = new Button(ctx, null, android.R.attr.buttonBarButtonStyle);
-        btnOk.setText(R.string.hud_editor_apply);
-        btnOk.setTextColor(Color.WHITE);
-        btnOk.setTypeface(Typeface.DEFAULT_BOLD);
-        btnOk.setTextSize(11);
-        GradientDrawable okBg = new GradientDrawable();
-        okBg.setCornerRadius(dp(8));
-        okBg.setColor(COLOR_TAB_ACTIVE);
-        btnOk.setBackground(okBg);
+        Button btnOk = EditorialUi.createCompactButton(ctx,
+                ctx.getString(R.string.hud_editor_apply), R.style.EditorialButtonPrimary);
         btnOk.setOnClickListener(v -> {
             try {
                 int val = Integer.parseInt(input.getText().toString().trim());
@@ -1259,48 +1242,16 @@ public final class HudPropertyInspectorView extends LinearLayout {
     }
 
     private void styleAlightMotionSeekBar(SeekBar bar) {
-        bar.setPadding(dp(8), dp(6), dp(8), dp(6));
-        bar.setThumbOffset(dp(0));
-
-        // Track Drawable (Lilac empty, White progress)
-        GradientDrawable progress = new GradientDrawable();
-        progress.setCornerRadius(dp(6));
-        progress.setColor(Color.WHITE);
-
-        GradientDrawable background = new GradientDrawable();
-        background.setCornerRadius(dp(6));
-        background.setColor(COLOR_TAB_ACTIVE);
-
-        android.graphics.drawable.ClipDrawable clip = new android.graphics.drawable.ClipDrawable(
-                progress, Gravity.LEFT, android.graphics.drawable.ClipDrawable.HORIZONTAL);
-
-        android.graphics.drawable.LayerDrawable layer = new android.graphics.drawable.LayerDrawable(
-                new android.graphics.drawable.Drawable[]{background, clip});
-        layer.setId(0, android.R.id.background);
-        layer.setId(1, android.R.id.progress);
-        bar.setProgressDrawable(layer);
-
-        // Vertical Pill Thumb
-        GradientDrawable thumb = new GradientDrawable();
-        thumb.setShape(GradientDrawable.RECTANGLE);
-        thumb.setSize(dp(12), dp(22));
-        thumb.setCornerRadius(dp(6));
-        thumb.setColor(Color.WHITE);
-        thumb.setStroke(dp(1.5f), 0xFF3A3A3A);
-        bar.setThumb(thumb);
+        bar.setPadding(dp(6), dp(6), dp(6), dp(6));
+        bar.setThumbOffset(0);
+        bar.setSplitTrack(false);
+        bar.setProgressDrawable(getContext().getDrawable(R.drawable.seekbar_editorial_track));
+        bar.setThumb(getContext().getDrawable(R.drawable.seekbar_editorial_thumb));
     }
 
     private Button createBadgeButton(String label) {
-        Button b = new Button(getContext(), null, android.R.attr.buttonBarButtonStyle);
-        b.setText(label);
-        b.setTextColor(Color.WHITE);
+        Button b = EditorialUi.createCompactButton(getContext(), label, R.style.EditorialButtonSecondary);
         b.setTextSize(11.5f);
-        b.setAllCaps(false);
-        GradientDrawable badgeBg = new GradientDrawable();
-        badgeBg.setCornerRadius(dp(8));
-        badgeBg.setColor(0x33000000);
-        badgeBg.setStroke(dp(1), 0x33FFFFFF);
-        b.setBackground(badgeBg);
         b.setPadding(dp(12), 0, dp(12), 0);
         b.setMinHeight(0);
         b.setMinimumHeight(0);
@@ -1646,7 +1597,7 @@ public final class HudPropertyInspectorView extends LinearLayout {
 
         Dots2x2View(Context context) {
             super(context);
-            mPaint.setColor(Color.WHITE);
+            mPaint.setColor(COLOR_TEXT_MUTED);
             mPaint.setStyle(Paint.Style.FILL);
         }
 

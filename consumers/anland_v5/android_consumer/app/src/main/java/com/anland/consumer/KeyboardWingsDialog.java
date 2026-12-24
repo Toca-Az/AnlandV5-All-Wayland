@@ -5,6 +5,8 @@ import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.graphics.Typeface;
 import android.util.Log;
+import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -12,7 +14,6 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.anland.consumer.hud.HudAction;
-import com.anland.consumer.theme.M3;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -74,7 +75,7 @@ public final class KeyboardWingsDialog {
     public static void show(Activity activity, Runnable onChanged) {
         LinearLayout content = new LinearLayout(activity);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(activity, 16), dp(activity, 8), dp(activity, 16), dp(activity, 8));
+        content.setPadding(dp(activity, 20), dp(activity, 18), dp(activity, 20), dp(activity, 8));
 
         final String[] labels = new String[14];
         System.arraycopy(LEFT_WING_DEFAULTS, 0, labels, 0, LEFT_WING_DEFAULTS.length);
@@ -96,82 +97,84 @@ public final class KeyboardWingsDialog {
             }
         }
 
+        View topRule = new View(activity);
+        LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 3));
+        trLp.bottomMargin = dp(activity, 12);
+        topRule.setBackgroundColor(activity.getColor(R.color.violet));
+        content.addView(topRule, trLp);
+
         TextView header = new TextView(activity);
         header.setText(R.string.keyboard_wings_title);
         header.setTextSize(18);
-        header.setTypeface(Typeface.DEFAULT_BOLD);
-        header.setTextColor(M3.COLOR_TEXT_PRIMARY);
-        header.setPadding(0, 0, 0, dp(activity, 12));
+        header.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        header.setTextColor(activity.getColor(R.color.ink));
+        header.setPadding(0, 0, 0, dp(activity, 8));
         content.addView(header);
 
-        addSection(activity, content, R.string.keyboard_wings_left, 0, 2, 3, labels, onChanged);
-        addSection(activity, content, R.string.keyboard_wings_right, 6, 2, 3, labels, onChanged);
-        addSection(activity, content, R.string.keyboard_wings_extra, 12, 1, 2, labels, onChanged);
+        addSection(activity, content, R.string.keyboard_wings_left, "LEFT", 0, 2, 3, labels, onChanged);
+        addSection(activity, content, R.string.keyboard_wings_right, "RIGHT", 6, 2, 3, labels, onChanged);
+        addSection(activity, content, R.string.keyboard_wings_extra, "EXTRA", 12, 1, 2, labels, onChanged);
 
         ScrollView scroll = new ScrollView(activity);
         scroll.addView(content);
-        AlertDialog dialog = new AlertDialog.Builder(activity, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-                .setView(scroll)
-                .setNeutralButton(R.string.keyboard_wings_reset, (d, which) -> {
-                    prefs(activity).edit().remove(KEY_WINGS).apply();
-                    if (onChanged != null) onChanged.run();
-                })
-                .setPositiveButton(R.string.keyboard_wings_done, null)
-                .create();
-        dialog.show();
-        if (dialog.getWindow() != null) {
-            int width = Math.min(dp(activity, 440),
-                    activity.getResources().getDisplayMetrics().widthPixels - dp(activity, 24));
-            int height = Math.min(dp(activity, 520),
-                    activity.getResources().getDisplayMetrics().heightPixels - dp(activity, 40));
-            dialog.getWindow().setBackgroundDrawable(M3.shape(activity, M3.RADIUS_CARD,
-                    M3.COLOR_SURFACE, M3.COLOR_BORDER_STRONG, 1f));
-            dialog.getWindow().setLayout(width, height);
-        }
-        Button done = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-        if (done != null) {
-            done.setTextColor(0xFFA39CB8);
-            done.setAllCaps(false);
-        }
-        Button reset = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
-        if (reset != null) {
-            reset.setTextColor(M3.COLOR_TEXT_MUTED);
-            reset.setAllCaps(false);
-        }
+
+        LinearLayout wrapper = new LinearLayout(activity);
+        wrapper.setOrientation(LinearLayout.VERTICAL);
+        wrapper.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        LinearLayout footer = new LinearLayout(activity);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        footer.setPadding(dp(activity, 20), dp(activity, 10), dp(activity, 20), dp(activity, 16));
+
+        TextView reset = EditorialUi.createTextAction(activity,
+                activity.getString(R.string.keyboard_wings_reset), null);
+        reset.setTextColor(activity.getColor(R.color.smoke));
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.setMarginEnd(dp(activity, 16));
+        footer.addView(reset, rlp);
+
+        Button done = EditorialUi.createCompactButton(activity,
+                activity.getString(R.string.keyboard_wings_done), R.style.EditorialButtonPrimary);
+        footer.addView(done);
+        wrapper.addView(footer);
+
+        AlertDialog dialog = EditorialUi.showDialog(activity, wrapper, 480, 560);
+        reset.setOnClickListener(v -> {
+            prefs(activity).edit().remove(KEY_WINGS).apply();
+            if (onChanged != null) onChanged.run();
+            dialog.dismiss();
+        });
+        done.setOnClickListener(v -> dialog.dismiss());
     }
 
     private static void addSection(Activity activity, LinearLayout parent, int titleRes,
-                                   int baseIndex, int rows, int cols, String[] labels, Runnable onChanged) {
-        TextView title = new TextView(activity);
-        title.setText(titleRes);
-        title.setTextSize(14);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setPadding(0, dp(activity, 8), 0, dp(activity, 4));
-        parent.addView(title);
+                                   String indexLabel, int baseIndex, int rows, int cols,
+                                   String[] labels, Runnable onChanged) {
+        EditorialUi.addSectionHeader(parent, titleRes, indexLabel, baseIndex == 0);
 
         for (int row = 0; row < rows; row++) {
             LinearLayout rowView = new LinearLayout(activity);
             rowView.setOrientation(LinearLayout.HORIZONTAL);
             LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            if (row > 0) rowParams.topMargin = dp(activity, 4);
+            if (row > 0) rowParams.topMargin = dp(activity, 6);
             parent.addView(rowView, rowParams);
 
             for (int col = 0; col < cols; col++) {
                 int index = baseIndex + row * cols + col;
-                Button button = new Button(activity);
-                button.setText(labels[index]);
-                button.setAllCaps(false);
+                Button button = EditorialUi.createCompactButton(
+                        activity, labels[index], R.style.EditorialButtonSecondary);
+                button.setTypeface(Typeface.MONOSPACE);
                 button.setTextSize(12);
-                button.setTextColor(M3.COLOR_TEXT_PRIMARY);
-                button.setBackground(M3.createRippleDrawable(activity, M3.RADIUS_CHIP,
-                        M3.COLOR_SURFACE_HIGHEST, 0x44FFFFFF, M3.COLOR_BORDER_SUBTLE));
-                button.setMinHeight(dp(activity, 44));
                 button.setOnClickListener(v ->
                         showPicker(activity, index, button, onChanged));
                 LinearLayout.LayoutParams buttonParams = new LinearLayout.LayoutParams(
                         0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                if (col > 0) buttonParams.leftMargin = dp(activity, 4);
+                if (col > 0) buttonParams.leftMargin = dp(activity, 6);
                 rowView.addView(button, buttonParams);
             }
         }
@@ -184,29 +187,26 @@ public final class KeyboardWingsDialog {
         labels[0] = activity.getString(R.string.keyboard_wings_use_default);
         for (int i = 0; i < presets.size(); i++) labels[i + 1] = presets.get(i).label;
 
-        new AlertDialog.Builder(activity)
-                .setTitle(R.string.keyboard_wings_picker_title)
-                .setItems(labels, (dialog, which) -> {
-                    if (which == 0) {
-                        clear(activity, index);
-                        targetButton.setText(defaultLabel(index));
-                    } else {
-                        Preset preset = presets.get(which - 1);
-                        HudAction action;
-                        if (preset.systemCommand != null) {
-                            action = HudAction.system(preset.systemCommand);
-                        } else {
-                            action = preset.modifier
-                                    ? HudAction.modifier(preset.scanCode)
-                                    : HudAction.key(preset.scanCode);
-                            action.repeat = isRepeatable(preset.scanCode);
-                        }
-                        save(activity, index, preset.label, action);
-                        targetButton.setText(preset.label);
-                    }
-                    if (onChanged != null) onChanged.run();
-                })
-                .show();
+        EditorialUi.showListDialog(activity, R.string.keyboard_wings_picker_title, labels, -1, which -> {
+            if (which == 0) {
+                clear(activity, index);
+                targetButton.setText(defaultLabel(index));
+            } else {
+                Preset preset = presets.get(which - 1);
+                HudAction action;
+                if (preset.systemCommand != null) {
+                    action = HudAction.system(preset.systemCommand);
+                } else {
+                    action = preset.modifier
+                            ? HudAction.modifier(preset.scanCode)
+                            : HudAction.key(preset.scanCode);
+                    action.repeat = isRepeatable(preset.scanCode);
+                }
+                save(activity, index, preset.label, action);
+                targetButton.setText(preset.label);
+            }
+            if (onChanged != null) onChanged.run();
+        });
     }
 
     private static String defaultLabel(int index) {
@@ -300,10 +300,10 @@ public final class KeyboardWingsDialog {
     }
 
     private static SharedPreferences prefs(Activity activity) {
-        return activity.getSharedPreferences(PREFS_NAME, Activity.MODE_PRIVATE);
+        return AppSettingsStore.from(activity).raw();
     }
 
     private static int dp(Activity activity, int value) {
-        return com.anland.consumer.theme.M3.dp(activity, value);
+        return EditorialUi.dp(activity, value);
     }
 }

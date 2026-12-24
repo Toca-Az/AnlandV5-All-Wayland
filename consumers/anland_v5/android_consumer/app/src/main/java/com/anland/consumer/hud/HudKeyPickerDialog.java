@@ -1,7 +1,7 @@
 package com.anland.consumer.hud;
 
+import com.anland.consumer.EditorialUi;
 import com.anland.consumer.R;
-import com.anland.consumer.theme.M3;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.graphics.Color;
@@ -77,12 +77,15 @@ public final class HudKeyPickerDialog {
 
         LinearLayout root = new LinearLayout(context);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(context, 16), dp(context, 14), dp(context, 16), dp(context, 14));
-        GradientDrawable rootBg = new GradientDrawable();
-        rootBg.setCornerRadius(dp(context, 20));
-        rootBg.setColor(0xFF484848); // Charcoal Alight Motion
-        rootBg.setStroke(dp(context, 1), 0x33FFFFFF);
-        root.setBackground(rootBg);
+        root.setPadding(dp(context, 18), dp(context, 16), dp(context, 18), dp(context, 14));
+        root.setBackgroundResource(R.drawable.bg_editorial_popup);
+
+        View topRule = new View(context);
+        LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(context, 3));
+        trLp.bottomMargin = dp(context, 10);
+        topRule.setBackgroundColor(context.getColor(R.color.violet));
+        root.addView(topRule, trLp);
 
         // Header Row: Back Button on left + Tabs in the middle + Title/Slots
         LinearLayout headerRow = new LinearLayout(context);
@@ -92,33 +95,13 @@ public final class HudKeyPickerDialog {
 
         AlertDialog dialog = builder.setView(root).create();
         if (dialog.getWindow() != null) {
-            dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+            dialog.getWindow().setBackgroundDrawableResource(R.drawable.bg_editorial_popup);
         }
 
-        LinearLayout btnBack = new LinearLayout(context);
-        btnBack.setOrientation(LinearLayout.HORIZONTAL);
-        btnBack.setGravity(Gravity.CENTER_VERTICAL);
-        GradientDrawable backBg = new GradientDrawable();
-        backBg.setCornerRadius(dp(context, 10));
-        backBg.setColor(0xFF3A3A3A);
-        backBg.setStroke(dp(context, 1), 0x33FFFFFF);
-        btnBack.setBackground(backBg);
-        btnBack.setPadding(dp(context, 8), dp(context, 4), dp(context, 10), dp(context, 4));
-        btnBack.setClickable(true);
-        btnBack.setOnClickListener(v -> dialog.dismiss());
-
-        M3.BackArrowView backArrow = new M3.BackArrowView(context);
-        backArrow.setColor(Color.WHITE);
-        btnBack.addView(backArrow);
-
-        TextView backText = new TextView(context);
-        backText.setText(context.getString(R.string.hud_picker_back));
-        backText.setTextSize(11.5f);
-        backText.setTypeface(Typeface.DEFAULT_BOLD);
-        backText.setTextColor(Color.WHITE);
-        backText.setPadding(dp(context, 6), 0, 0, 0);
-        btnBack.addView(backText);
-
+        TextView btnBack = EditorialUi.createTextAction(context,
+                "← " + context.getString(R.string.hud_picker_back),
+                v -> dialog.dismiss());
+        btnBack.setTextColor(context.getColor(R.color.ink));
         headerRow.addView(btnBack);
 
         // Tab Navigation Bar directly on the header row!

@@ -1,7 +1,7 @@
 package com.anland.consumer.hud;
 
+import com.anland.consumer.EditorialUi;
 import com.anland.consumer.R;
-import com.anland.consumer.theme.M3;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -15,6 +15,7 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.view.DisplayCutout;
 import android.view.Gravity;
+import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -303,28 +304,28 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
         this.mInsetTop = getSystemStatusBarHeight(context);
         this.mInsetBottom = getSystemNavigationBarHeight(context);
 
-        mGuidePaint.setColor(0xFF4CAF50); // Vibrant Green magnetic line
+        mGuidePaint.setColor(0xFF5B1987); // Violet magnetic alignment line
         mGuidePaint.setStrokeWidth(2f);
         mGuidePaint.setStyle(Paint.Style.STROKE);
         mGuidePaint.setPathEffect(new DashPathEffect(new float[]{8, 8}, 0));
 
-        mSelfGuidePaint.setColor(0xFF80DEEA); // Cyan: dragged button edges
-        mSelfGuidePaint.setStrokeWidth(2.5f);
+        mSelfGuidePaint.setColor(0xFF4A4256); // Smoke self-edge guide
+        mSelfGuidePaint.setStrokeWidth(2f);
         mSelfGuidePaint.setStyle(Paint.Style.STROKE);
         mSelfGuidePaint.setPathEffect(new DashPathEffect(new float[]{4, 4}, 0));
 
-        mSelectBorderPaint.setColor(0xFF3054F6); // Cobalt Blue C23C479
+        mSelectBorderPaint.setColor(0xFF5B1987); // Printing violet CAD selection
         mSelectBorderPaint.setStrokeWidth(1.5f * density);
         mSelectBorderPaint.setStyle(Paint.Style.STROKE);
 
-        mHandleDotPaint.setColor(0xFF3054F6); // Cobalt Blue handle dot
+        mHandleDotPaint.setColor(0xFF5B1987);
         mHandleDotPaint.setStyle(Paint.Style.FILL);
 
-        mQuickActionTextPaint.setTextSize(11f * density);
-        mQuickActionTextPaint.setTypeface(Typeface.DEFAULT_BOLD);
+        mQuickActionTextPaint.setTextSize(10.5f * density);
+        mQuickActionTextPaint.setTypeface(Typeface.MONOSPACE);
         mQuickActionTextPaint.setTextAlign(Paint.Align.CENTER);
 
-        mGridPaint.setColor(0x22FFFFFF);
+        mGridPaint.setColor(0x55D9D9D9);
         mGridPaint.setStrokeWidth(1f);
         mGridPaint.setStyle(Paint.Style.STROKE);
 
@@ -394,35 +395,33 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
             return;
         }
         mInspectorView.setVisibility(GONE);
+        Context ctx = getContext();
+        View dialogView = LayoutInflater.from(ctx).inflate(R.layout.dialog_editorial_info, null);
+        ((TextView) dialogView.findViewById(R.id.txt_dialog_title)).setText(R.string.hud_overlay_exit_title);
+        ((TextView) dialogView.findViewById(R.id.txt_dialog_message)).setText(R.string.hud_overlay_exit_message);
 
-        AlertDialog dialog = styleDialog(darkDialog()
-                .setTitle(R.string.hud_overlay_exit_title)
-                .setMessage(R.string.hud_overlay_exit_message)
-                .setPositiveButton(R.string.hud_overlay_save_and_exit, (d, w) -> {
-                    if (!saveProfile()) return;
-                    selectButton(null, null);
-                    setEditMode(false);
-                })
-                .setNegativeButton(R.string.hud_overlay_discard, (d, w) -> {
-                    cancelEditMode();
-                })
-                .setNeutralButton(R.string.hud_overlay_cancel, (d, w) -> {
-                    d.dismiss();
-                })
-                .setOnDismissListener(d -> {
-                    if (mIsEditMode && mSelectedButton != null) {
-                        mInspectorView.setVisibility(VISIBLE);
-                    }
-                })
-                .create());
-        dialog.show();
+        Button saveBtn = dialogView.findViewById(R.id.btn_dialog_primary);
+        Button discardBtn = dialogView.findViewById(R.id.btn_dialog_secondary);
+        saveBtn.setText(R.string.hud_overlay_save_and_exit);
+        discardBtn.setVisibility(VISIBLE);
+        discardBtn.setText(R.string.hud_overlay_discard);
 
-        Button p = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-        if (p != null) p.setTextColor(0xFFA39CB8);
-        Button n = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
-        if (n != null) n.setTextColor(0xFFF38BA8);
-        Button c = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
-        if (c != null) c.setTextColor(0xFFB3B3B3);
+        AlertDialog dialog = EditorialUi.showDialog(ctx, dialogView, 440, 0);
+        dialog.setOnDismissListener(d -> {
+            if (mIsEditMode && mSelectedButton != null) {
+                mInspectorView.setVisibility(VISIBLE);
+            }
+        });
+        saveBtn.setOnClickListener(v -> {
+            dialog.dismiss();
+            if (!saveProfile()) return;
+            selectButton(null, null);
+            setEditMode(false);
+        });
+        discardBtn.setOnClickListener(v -> {
+            dialog.dismiss();
+            cancelEditMode();
+        });
     }
 
     public void setEditMode(boolean editMode) {
@@ -450,16 +449,20 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
     }
 
     private void showFirstTimeNoticeDialog() {
-        AlertDialog dialog = styleDialog(darkDialog()
-                .setTitle(R.string.hud_overlay_orientation_title)
-                .setMessage(R.string.hud_overlay_orientation_message)
-                .setPositiveButton(R.string.hud_overlay_got_it, (d, w) -> {
-                    mProfile.firstTimeNoticeShown = true;
-                    saveProfile();
-                })
-                .setCancelable(false)
-                .create());
-        dialog.show();
+        Context ctx = getContext();
+        View dialogView = LayoutInflater.from(ctx).inflate(R.layout.dialog_editorial_info, null);
+        ((TextView) dialogView.findViewById(R.id.txt_dialog_title)).setText(R.string.hud_overlay_orientation_title);
+        ((TextView) dialogView.findViewById(R.id.txt_dialog_message)).setText(R.string.hud_overlay_orientation_message);
+        Button gotIt = dialogView.findViewById(R.id.btn_dialog_primary);
+        gotIt.setText(R.string.hud_overlay_got_it);
+
+        AlertDialog dialog = EditorialUi.showDialog(ctx, dialogView, 440, 0);
+        dialog.setCancelable(false);
+        gotIt.setOnClickListener(v -> {
+            mProfile.firstTimeNoticeShown = true;
+            saveProfile();
+            dialog.dismiss();
+        });
     }
 
     /** Switches between the HUD layer and the keyboard layer. */
@@ -767,42 +770,38 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
     }
 
     private LinearLayout createTopToolbar() {
-        LinearLayout bar = new LinearLayout(getContext());
+        Context ctx = getContext();
+        LinearLayout bar = new LinearLayout(ctx);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        GradientDrawable barBg = new GradientDrawable();
-        barBg.setCornerRadius(dp(16));
-        barBg.setColor(0xF03A3A3A); // Alight Motion dark charcoal
-        barBg.setStroke(dp(1), 0xFFA39CB8); // Lilac pastel border
-        bar.setBackground(barBg);
-        bar.setPadding(dp(8), dp(6), dp(8), dp(6));
-        bar.setElevation(dp(8));
+        bar.setBackgroundResource(R.drawable.bg_editorial_popup);
+        bar.setPadding(dp(6), dp(5), dp(6), dp(5));
+        bar.setElevation(0f);
 
-        View btnSave = addTool(bar, getContext().getString(R.string.hud_overlay_toolbar_save),
-                HudVectorIcons.ICON_SAVE, Color.WHITE, false, this::saveProfile);
+        int ink = ctx.getColor(R.color.ink);
+        int violet = ctx.getColor(R.color.violet);
 
-        addTool(bar, getContext().getString(R.string.hud_overlay_toolbar_add),
-                HudVectorIcons.ICON_ADD, Color.WHITE, true, this::showAddWidgetChooser);
+        addTool(bar, ctx.getString(R.string.hud_overlay_toolbar_save),
+                HudVectorIcons.ICON_SAVE, ink, false, this::saveProfile);
 
-        // SNAP Toggle button with corner indicator dot (same background as other buttons)
-        View btnSnap = addTool(bar, getContext().getString(R.string.hud_editor_snap), HudVectorIcons.ICON_SNAP, Color.WHITE, true, null);
+        addTool(bar, ctx.getString(R.string.hud_overlay_toolbar_add),
+                HudVectorIcons.ICON_ADD, ink, true, this::showAddWidgetChooser);
+
+        View btnSnap = addTool(bar, ctx.getString(R.string.hud_editor_snap),
+                HudVectorIcons.ICON_SNAP, ink, true, null);
         btnSnap.setOnClickListener(v -> {
             mSnapEnabled = !mSnapEnabled;
             btnSnap.invalidate();
-            Toast.makeText(getContext(), mSnapEnabled ? R.string.hud_editor_snap_on : R.string.hud_editor_snap_off, Toast.LENGTH_SHORT).show();
+            Toast.makeText(getContext(),
+                    mSnapEnabled ? R.string.hud_editor_snap_on : R.string.hud_editor_snap_off,
+                    Toast.LENGTH_SHORT).show();
         });
 
-        addTool(bar, getContext().getString(R.string.hud_overlay_toolbar_layout),
-                HudVectorIcons.ICON_LAYOUT, Color.WHITE, true, this::showLayoutOptionsChooser);
+        addTool(bar, ctx.getString(R.string.hud_overlay_toolbar_layout),
+                HudVectorIcons.ICON_LAYOUT, ink, true, this::showLayoutOptionsChooser);
 
-        // EXIT prompts for saving first.
-        View btnExit = addTool(bar, getContext().getString(R.string.hud_overlay_toolbar_exit),
-                HudVectorIcons.ICON_EXIT, 0xFFF38BA8, true, this::requestExit);
-        GradientDrawable exitBg = new GradientDrawable();
-        exitBg.setCornerRadius(dp(8));
-        exitBg.setColor(0xFF484848);
-        exitBg.setStroke(dp(1), 0x44F38BA8);
-        btnExit.setBackground(exitBg);
+        addTool(bar, ctx.getString(R.string.hud_overlay_toolbar_exit),
+                HudVectorIcons.ICON_EXIT, violet, true, this::requestExit);
 
         return bar;
     }
@@ -820,55 +819,41 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
         boolean isLandscape = (orientation == Configuration.ORIENTATION_LANDSCAPE);
         Context ctx = getContext();
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(ctx);
         LinearLayout root = new LinearLayout(ctx);
         root.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable rootBg = new GradientDrawable();
-        rootBg.setCornerRadius(dp(16));
-        rootBg.setColor(0xFF3A3A3A); // Charcoal card
-        rootBg.setStroke(dp(1), 0xFFA39CB8); // Lilac border
-        root.setBackground(rootBg);
-        root.setPadding(dp(16), dp(14), dp(16), dp(16));
+        root.setPadding(dp(20), dp(18), dp(20), dp(16));
 
-        // Header Title
+        View topRule = new View(ctx);
+        LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(3));
+        trLp.bottomMargin = dp(10);
+        topRule.setBackgroundColor(ctx.getColor(R.color.violet));
+        root.addView(topRule, trLp);
+
         TextView title = new TextView(ctx);
         title.setText(R.string.hud_overlay_layout_options_title);
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(13.5f);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setGravity(Gravity.CENTER);
-        title.setPadding(0, 0, 0, dp(12));
+        title.setTextColor(ctx.getColor(R.color.ink));
+        title.setTextSize(17f);
+        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        title.setPadding(0, 0, 0, dp(10));
         root.addView(title);
 
-        AlertDialog dialog = builder.setView(root).create();
+        AlertDialog dialog = new AlertDialog.Builder(ctx).setView(root).create();
         if (dialog.getWindow() != null) {
-            dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+            dialog.getWindow().setBackgroundDrawableResource(R.drawable.bg_editorial_popup);
         }
 
-        // Section 1: 3 Layout Buttons (LAYOUT 1 | LAYOUT 2 | LAYOUT 3)
-        TextView slotTitle = new TextView(ctx);
-        slotTitle.setText(R.string.hud_editor_select_layout);
-        slotTitle.setTextColor(0xFFB3B3B3);
-        slotTitle.setTextSize(10f);
-        slotTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        slotTitle.setPadding(0, 0, 0, dp(6));
-        root.addView(slotTitle);
+        EditorialUi.addSectionHeader(root, R.string.hud_editor_select_layout, "SLOTS", true);
 
         LinearLayout slotRow = new LinearLayout(ctx);
         slotRow.setOrientation(LinearLayout.HORIZONTAL);
         for (int s = 0; s < 3; s++) {
             final int slotIdx = s;
-            Button sb = new Button(ctx, null, android.R.attr.buttonBarButtonStyle);
-            sb.setText(ctx.getString(R.string.hud_editor_layout_number, s + 1));
-            sb.setTextSize(11.5f);
-            sb.setTypeface(Typeface.DEFAULT_BOLD);
-            sb.setTextColor(Color.WHITE);
-            GradientDrawable sBg = new GradientDrawable();
-            sBg.setCornerRadius(dp(8));
-            sBg.setColor(mLayoutSlot == s ? 0xFFA39CB8 : 0xFF484848);
-            sBg.setStroke(dp(1), mLayoutSlot == s ? 0xFFFFFFFF : 0x33FFFFFF);
-            sb.setBackground(sBg);
-            sb.setMinHeight(dp(36));
+            Button sb = EditorialUi.createCompactButton(ctx,
+                    ctx.getString(R.string.hud_editor_layout_number, s + 1),
+                    mLayoutSlot == s ? R.style.EditorialButtonPrimary : R.style.EditorialButtonSecondary);
+            sb.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            sb.setTextSize(12f);
             sb.setOnClickListener(v -> {
                 dialog.dismiss();
                 switchLayoutSlot(slotIdx);
@@ -879,112 +864,77 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
         }
         root.addView(slotRow);
 
-        // Section 2: Preset Actions (Clean 3-item list without complex copy)
-        TextView actionTitle = new TextView(ctx);
-        actionTitle.setText(R.string.hud_editor_preset_actions);
-        actionTitle.setTextColor(0xFFB3B3B3);
-        actionTitle.setTextSize(10f);
-        actionTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        actionTitle.setPadding(0, dp(12), 0, dp(6));
-        root.addView(actionTitle);
+        EditorialUi.addSectionHeader(root, R.string.hud_editor_preset_actions, "PRESETS", false);
 
-        // Load Productivity Preset
-        Button btnProd = createLayoutActionButton(ctx, getContext().getString(R.string.hud_editor_productivity_layout), 0xFF484848, Color.WHITE, () -> {
-            dialog.dismiss();
-            mHasUnsavedChanges = true;
-            HudLayout dst = getActiveLayout();
-            dst.floatingButtons.clear();
-            HudLayout preset = HudLayoutProfile.createProductivityLayout(isLandscape);
-            for (HudButton b : preset.floatingButtons) dst.floatingButtons.add(b.duplicate());
-            selectButton(null, null);
-            rebuildActiveLayout();
-            Toast.makeText(getContext(), R.string.hud_overlay_productivity_preset_loaded, Toast.LENGTH_SHORT).show();
-        });
-        LinearLayout.LayoutParams prodLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
-        prodLp.bottomMargin = dp(6);
-        root.addView(btnProd, prodLp);
+        EditorialUi.addTextActionRow(root, R.string.hud_editor_productivity_layout, null,
+                R.string.hud_editor_productivity_layout, v -> {
+                    dialog.dismiss();
+                    mHasUnsavedChanges = true;
+                    HudLayout dst = getActiveLayout();
+                    dst.floatingButtons.clear();
+                    HudLayout preset = HudLayoutProfile.createProductivityLayout(isLandscape);
+                    for (HudButton b : preset.floatingButtons) dst.floatingButtons.add(b.duplicate());
+                    selectButton(null, null);
+                    rebuildActiveLayout();
+                    Toast.makeText(getContext(), R.string.hud_overlay_productivity_preset_loaded, Toast.LENGTH_SHORT).show();
+                });
 
-        // User Portrait Hotkeys Layout
-        Button btnHotkeys = createLayoutActionButton(ctx, getContext().getString(R.string.hud_editor_portrait_layout), 0xFF484848, Color.WHITE, () -> {
-            dialog.dismiss();
-            mHasUnsavedChanges = true;
-            HudLayout dst = getActiveLayout();
-            dst.floatingButtons.clear();
-            HudLayout preset = HudLayoutProfile.createDefaultPortraitLayout();
-            for (HudButton b : preset.floatingButtons) dst.floatingButtons.add(b.duplicate());
-            selectButton(null, null);
-            rebuildActiveLayout();
-            Toast.makeText(getContext(), R.string.hud_overlay_user_portrait_layout_loaded, Toast.LENGTH_SHORT).show();
-        });
-        LinearLayout.LayoutParams hotLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
-        hotLp.bottomMargin = dp(6);
-        root.addView(btnHotkeys, hotLp);
+        EditorialUi.addTextActionRow(root, R.string.hud_editor_portrait_layout, null,
+                R.string.hud_editor_portrait_layout, v -> {
+                    dialog.dismiss();
+                    mHasUnsavedChanges = true;
+                    HudLayout dst = getActiveLayout();
+                    dst.floatingButtons.clear();
+                    HudLayout preset = HudLayoutProfile.createDefaultPortraitLayout();
+                    for (HudButton b : preset.floatingButtons) dst.floatingButtons.add(b.duplicate());
+                    selectButton(null, null);
+                    rebuildActiveLayout();
+                    Toast.makeText(getContext(), R.string.hud_overlay_user_portrait_layout_loaded, Toast.LENGTH_SHORT).show();
+                });
 
-        // Clear Layout (Destructive Red)
-        Button btnClear = createLayoutActionButton(ctx, getContext().getString(R.string.hud_editor_clear_layout), 0xFF484848, 0xFFF38BA8, () -> {
-            dialog.dismiss();
-            mHasUnsavedChanges = true;
-            HudLayout dst = getActiveLayout();
-            dst.floatingButtons.clear();
-            selectButton(null, null);
-            rebuildActiveLayout();
-            Toast.makeText(getContext(), R.string.hud_overlay_layout_cleared, Toast.LENGTH_SHORT).show();
-        });
-        root.addView(btnClear, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)));
+        EditorialUi.addTextActionRow(root, R.string.hud_editor_clear_layout, null,
+                R.string.hud_editor_clear_layout, v -> {
+                    dialog.dismiss();
+                    mHasUnsavedChanges = true;
+                    HudLayout dst = getActiveLayout();
+                    dst.floatingButtons.clear();
+                    selectButton(null, null);
+                    rebuildActiveLayout();
+                    Toast.makeText(getContext(), R.string.hud_overlay_layout_cleared, Toast.LENGTH_SHORT).show();
+                });
+        EditorialUi.addSectionEndRule(root);
 
         mInspectorView.setVisibility(GONE);
         dialog.show();
         if (dialog.getWindow() != null) {
-            dialog.getWindow().setLayout(dp(isLandscape ? 440 : 340), ViewGroup.LayoutParams.WRAP_CONTENT);
+            dialog.getWindow().setLayout(dp(isLandscape ? 460 : 350), ViewGroup.LayoutParams.WRAP_CONTENT);
         }
     }
 
-    private Button createLayoutActionButton(Context ctx, String text, int bgColor, int textColor, Runnable onClick) {
-        Button b = new Button(ctx, null, android.R.attr.buttonBarButtonStyle);
-        b.setText(text);
-        b.setTextSize(10.5f);
-        b.setTextColor(textColor);
-        b.setTypeface(Typeface.DEFAULT_BOLD);
-        b.setSingleLine(true);
-        b.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(8));
-        bg.setColor(bgColor);
-        bg.setStroke(dp(1), textColor == 0xFFF38BA8 ? 0x44F38BA8 : 0x33FFFFFF);
-        b.setBackground(bg);
-        b.setPadding(dp(6), dp(2), dp(6), dp(2));
-        b.setOnClickListener(v -> onClick.run());
-        return b;
-    }
-
-    // Modal chooser for the "what kind of widget do you want to add?"
-    // prompt with visual grid cards (C23C479 Alight Motion style, without Trackpoint!).
     private void showAddWidgetChooser() {
         Context ctx = getContext();
-        AlertDialog.Builder builder = new AlertDialog.Builder(ctx);
-
         LinearLayout root = new LinearLayout(ctx);
         root.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable rootBg = new GradientDrawable();
-        rootBg.setCornerRadius(dp(16));
-        rootBg.setColor(0xFF3A3A3A); // Charcoal card
-        rootBg.setStroke(dp(1), 0xFFA39CB8);
-        root.setBackground(rootBg);
-        root.setPadding(dp(16), dp(14), dp(16), dp(16));
+        root.setPadding(dp(20), dp(18), dp(20), dp(18));
 
-        // Header Title
+        View topRule = new View(ctx);
+        LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(3));
+        trLp.bottomMargin = dp(10);
+        topRule.setBackgroundColor(ctx.getColor(R.color.violet));
+        root.addView(topRule, trLp);
+
         TextView title = new TextView(ctx);
         title.setText(R.string.hud_overlay_add_widget_title);
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(13.5f);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setGravity(Gravity.CENTER);
+        title.setTextColor(ctx.getColor(R.color.ink));
+        title.setTextSize(17f);
+        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
         title.setPadding(0, 0, 0, dp(12));
         root.addView(title);
 
-        AlertDialog dialog = builder.setView(root).create();
+        AlertDialog dialog = new AlertDialog.Builder(ctx).setView(root).create();
         if (dialog.getWindow() != null) {
-            dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+            dialog.getWindow().setBackgroundDrawableResource(R.drawable.bg_editorial_popup);
         }
 
         // 2-Row / 3-Column Grid for widgets
@@ -1063,19 +1013,15 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setGravity(Gravity.CENTER);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(10));
-        bg.setColor(0xFF484848);
-        bg.setStroke(dp(1), 0x33FFFFFF);
-        card.setBackground(bg);
-        card.setPadding(dp(4), dp(6), dp(4), dp(6));
+        card.setBackgroundResource(R.drawable.bg_editorial_card);
+        card.setPadding(dp(6), dp(8), dp(6), dp(8));
         card.setClickable(true);
         card.setOnClickListener(v -> onClick.run());
 
         TextView t = new TextView(ctx);
         t.setText(title);
-        t.setTextColor(Color.WHITE);
-        t.setTextSize(11.5f);
+        t.setTextColor(ctx.getColor(R.color.ink));
+        t.setTextSize(12f);
         t.setTypeface(Typeface.DEFAULT_BOLD);
         t.setGravity(Gravity.CENTER);
         t.setSingleLine(true);
@@ -1083,7 +1029,7 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
 
         TextView sub = new TextView(ctx);
         sub.setText(subtitle);
-        sub.setTextColor(0xFF888888);
+        sub.setTextColor(ctx.getColor(R.color.ink_muted));
         sub.setTextSize(9.5f);
         sub.setGravity(Gravity.CENTER);
         sub.setSingleLine(true);
@@ -1234,7 +1180,9 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
 
     public View addToolbarButton(CharSequence label, String iconId, Runnable onClick) {
         if (mTopToolbar == null) return null;
-        View b = addTool(mTopToolbar, label, iconId != null ? iconId : HudVectorIcons.ICON_KEYBOARD, Color.WHITE, true, onClick);
+        View b = addTool(mTopToolbar, label,
+                iconId != null ? iconId : HudVectorIcons.ICON_KEYBOARD,
+                getContext().getColor(R.color.ink), true, onClick);
         return b;
     }
 
@@ -1277,29 +1225,19 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
         return null;
     }
 
-    // Material-style flat button. All top-bar buttons share the rounded
-    // 8dp Material surface, the same corner radius the rest of the
-    // editor UI uses. Background is a subtle translucent white so the
-    // chrome blends with the dark scrim above the desktop.
     private View createToolButton(String label, String iconId) {
         Context ctx = getContext();
         if (iconId == null || iconId.isEmpty()) {
-            Button b = new Button(ctx, null, android.R.attr.buttonBarButtonStyle);
-            b.setText(label);
+            Button b = EditorialUi.createCompactButton(ctx, label, R.style.EditorialButtonSecondary);
             b.setTextSize(11f);
-            b.setTypeface(Typeface.DEFAULT_BOLD);
-            b.setTextColor(Color.WHITE);
-            b.setGravity(Gravity.CENTER);
-            GradientDrawable bg = new GradientDrawable();
-            bg.setCornerRadius(dp(8));
-            bg.setColor(0xFF484848);
-            bg.setStroke(dp(1), 0x33FFFFFF);
-            b.setBackground(bg);
             b.setPadding(dp(8), dp(4), dp(8), dp(4));
             return b;
         }
 
-        // Dedicated custom view that renders vector icon directly at exact center (cx, cy)
+        final int ink = ctx.getColor(R.color.ink);
+        final int violet = ctx.getColor(R.color.violet);
+        final int rule = ctx.getColor(R.color.rule);
+
         View iconBtn = new View(ctx) {
             private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
@@ -1307,20 +1245,17 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
             protected void onDraw(Canvas canvas) {
                 super.onDraw(canvas);
                 String activeIcon = (getTag() instanceof String) ? (String) getTag() : iconId;
-                int col = Color.WHITE;
-                if (getContext().getString(R.string.hud_overlay_toolbar_exit).equals(label)) {
-                    col = 0xFFF38BA8;
-                }
-                mPaint.setColor(col);
+                boolean isExit = getContext().getString(R.string.hud_overlay_toolbar_exit).equals(label);
+                mPaint.setColor(isExit ? violet : ink);
                 float density = getResources().getDisplayMetrics().density;
                 float iconSize = 18f * density;
                 HudVectorIcons.drawIcon(canvas, activeIcon, getWidth() * 0.5f, getHeight() * 0.5f, iconSize, mPaint);
 
-                // Corner indicator dot for SNAP button
                 if (HudVectorIcons.ICON_SNAP.equals(iconId)) {
                     mPaint.setStyle(Paint.Style.FILL);
-                    mPaint.setColor(mSnapEnabled ? 0xFFA39CB8 : 0x44FFFFFF);
-                    canvas.drawCircle(getWidth() - 6f * density, 6f * density, 2.5f * density, mPaint);
+                    mPaint.setColor(mSnapEnabled ? violet : rule);
+                    canvas.drawRect(getWidth() - 7f * density, 3f * density,
+                            getWidth() - 3f * density, 7f * density, mPaint);
                 }
             }
         };
@@ -1328,11 +1263,7 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
         iconBtn.setContentDescription(label);
         iconBtn.setTag(iconId);
         iconBtn.setClickable(true);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(8));
-        bg.setColor(0xFF484848);
-        bg.setStroke(dp(1), 0x33FFFFFF);
-        iconBtn.setBackground(bg);
+        iconBtn.setBackgroundResource(R.drawable.bg_editorial_card);
         return iconBtn;
     }
 
@@ -1880,36 +1811,13 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
         });
     }
 
-    /** Every editor dialog is the same dark Material card. */
-    private AlertDialog.Builder darkDialog() {
-        return new AlertDialog.Builder(getContext(), AlertDialog.THEME_DEVICE_DEFAULT_DARK);
-    }
-
-    private AlertDialog styleDialog(AlertDialog dialog) {
-        if (dialog.getWindow() != null) {
-            dialog.getWindow().setBackgroundDrawable(M3.shape(getContext(),
-                    M3.RADIUS_CARD, M3.COLOR_SURFACE, M3.COLOR_BORDER_STRONG, 1.0f));
-        }
-        return dialog;
-    }
-
-    /**
-     * List chooser with the inspector hidden behind it. The inspector comes
-     * back only if a widget is still selected, which is the behaviour every
-     * chooser in this editor wants.
-     */
     private void showItemChooser(int titleRes, CharSequence[] items,
                                  java.util.function.IntConsumer onPick) {
         mInspectorView.setVisibility(GONE);
-        AlertDialog dialog = styleDialog(darkDialog()
-                .setTitle(titleRes)
-                .setItems(items, (d, which) -> onPick.accept(which))
-                .setOnDismissListener(d -> {
-                    if (mSelectedButton != null) mInspectorView.setVisibility(VISIBLE);
-                })
-                .setNegativeButton(R.string.hud_overlay_cancel, null)
-                .create());
-        dialog.show();
+        EditorialUi.showListDialog(getContext(), titleRes, items, -1, which -> {
+            onPick.accept(which);
+            if (mSelectedButton != null) mInspectorView.setVisibility(VISIBLE);
+        });
     }
 
     private void clearGuides() {
@@ -2187,17 +2095,39 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
             float w = getWidth();
             float h = getHeight();
 
-            // 1. Semi-transparent dark scrim overlay (backdrop)
-            canvas.drawColor(0xBB11111B);
+            // 1. Lilac drafting paper backdrop (#F5F2F8)
+            canvas.drawColor(0xF5F5F2F8);
 
-            // 2. Blueprint subtle grid (32dp steps)
-            float step = 32f * density;
-            for (float gx = step; gx < w; gx += step) {
+            // 2. Minor (16dp) & Major (64dp) architectural drafting grid
+            float minor = 16f * density;
+            float major = 64f * density;
+            mGridPaint.setColor(0x66D9D9D9);
+            mGridPaint.setStrokeWidth(1f);
+            for (float gx = minor; gx < w; gx += minor) {
                 canvas.drawLine(gx, 0, gx, h, mGridPaint);
             }
-            for (float gy = step; gy < h; gy += step) {
+            for (float gy = minor; gy < h; gy += minor) {
                 canvas.drawLine(0, gy, w, gy, mGridPaint);
             }
+            mGridPaint.setColor(0x334A4256);
+            mGridPaint.setStrokeWidth(1f * density);
+            for (float gx = major; gx < w; gx += major) {
+                canvas.drawLine(gx, 0, gx, h, mGridPaint);
+            }
+            for (float gy = major; gy < h; gy += major) {
+                canvas.drawLine(0, gy, w, gy, mGridPaint);
+            }
+
+            // 2b. Outer architectural drafting sheet border + center axis ticks
+            float margin = 10f * density;
+            float tick = 6f * density;
+            mGridPaint.setColor(0x884A4256);
+            mGridPaint.setStrokeWidth(1f * density);
+            canvas.drawRect(margin, margin, w - margin, h - margin, mGridPaint);
+            canvas.drawLine(w * 0.5f, margin, w * 0.5f, margin + tick, mGridPaint);
+            canvas.drawLine(w * 0.5f, h - margin - tick, w * 0.5f, h - margin, mGridPaint);
+            canvas.drawLine(margin, h * 0.5f, margin + tick, h * 0.5f, mGridPaint);
+            canvas.drawLine(w - margin - tick, h * 0.5f, w - margin, h * 0.5f, mGridPaint);
 
             // 3. Draw magnetic guidelines
             // 3a. Sibling guides (green) - snap with other buttons / canvas edges
@@ -2229,32 +2159,32 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
                 float right = mSelectedView.getX() + bw + pad;
                 float bottom = mSelectedView.getY() + bh + pad;
 
-                // 4a. Rectangular Cobalt Border
+                // 4a. Crisp 0dp Violet CAD Selection Border
                 canvas.drawRect(left, top, right, bottom, mSelectBorderPaint);
 
-                // 4b. Two Anchor Dots (Top-Left & Bottom-Right)
-                float dotRadius = 5f * density;
-                canvas.drawCircle(left, top, dotRadius, mHandleDotPaint);
-                canvas.drawCircle(right, bottom, dotRadius, mHandleDotPaint);
+                // 4b. Square CAD Anchor Handles (Top-Left & Bottom-Right)
+                float hs = 3.5f * density;
+                canvas.drawRect(left - hs, top - hs, left + hs, top + hs, mHandleDotPaint);
+                canvas.drawRect(right - hs, bottom - hs, right + hs, bottom + hs, mHandleDotPaint);
 
-                // 4c. Quick Action Labels underneath: Custom | Copy | Delete (Pill Buttons with Lucide Icons)
-                float pillH = 24f * density;
-                float pillW = 48f * density;
+                // 4b-2. Dimension callout above selection box (e.g. "92 × 92 dp")
+                mQuickActionTextPaint.setColor(0xFF5B1987);
+                String dimLabel = Math.round(bw / density) + " × " + Math.round(bh / density) + " dp";
+                canvas.drawText(dimLabel, (left + right) * 0.5f, top - 6f * density, mQuickActionTextPaint);
+
+                // 4c. 0dp Rectangular Paper Action Buttons: Custom | Copy | Delete
+                float pillH = 26f * density;
+                float pillW = 46f * density;
                 float pillY = bottom + 8f * density;
-                float gap = 8f * density;
+                float gap = 6f * density;
                 float centerX = (left + right) * 0.5f;
                 float p2 = centerX - pillW * 0.5f;
                 float p1 = p2 - gap - pillW;
                 float p3 = p2 + pillW + gap;
 
-                // Custom (Pencil)
-                drawActionPillWithIcon(canvas, p1, pillY, pillW, pillH, 0xFF3A3A3A, 0xFFA39CB8, HudVectorIcons.ICON_CUSTOM, Color.WHITE, density);
-
-                // Copy (Copy sheets)
-                drawActionPillWithIcon(canvas, p2, pillY, pillW, pillH, 0xFF3A3A3A, 0x33FFFFFF, HudVectorIcons.ICON_COPY, Color.WHITE, density);
-
-                // Delete (Trash can)
-                drawActionPillWithIcon(canvas, p3, pillY, pillW, pillH, 0xFF3A3A3A, 0x55F38BA8, HudVectorIcons.ICON_DELETE, 0xFFF38BA8, density);
+                drawActionPillWithIcon(canvas, p1, pillY, pillW, pillH, 0xFFFFFFFF, 0xFF5B1987, HudVectorIcons.ICON_CUSTOM, 0xFF5B1987, density);
+                drawActionPillWithIcon(canvas, p2, pillY, pillW, pillH, 0xFFFFFFFF, 0xFF121212, HudVectorIcons.ICON_COPY, 0xFF121212, density);
+                drawActionPillWithIcon(canvas, p3, pillY, pillW, pillH, 0xFFFFFFFF, 0xFF4A4256, HudVectorIcons.ICON_DELETE, 0xFF5B1987, density);
             }
         }
     }
@@ -2264,13 +2194,12 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
         RectF r = new RectF(x, y, x + w, y + h);
         mQuickActionBgPaint.setStyle(Paint.Style.FILL);
         mQuickActionBgPaint.setColor(bgColor);
-        float corner = h * 0.5f;
-        canvas.drawRoundRect(r, corner, corner, mQuickActionBgPaint);
+        canvas.drawRect(r, mQuickActionBgPaint);
 
         mQuickActionBgPaint.setStyle(Paint.Style.STROKE);
-        mQuickActionBgPaint.setStrokeWidth(1.2f * density);
+        mQuickActionBgPaint.setStrokeWidth(1f * density);
         mQuickActionBgPaint.setColor(strokeColor);
-        canvas.drawRoundRect(r, corner, corner, mQuickActionBgPaint);
+        canvas.drawRect(r, mQuickActionBgPaint);
 
         mQuickActionTextPaint.setColor(iconColor);
         HudVectorIcons.drawIcon(canvas, iconId, x + w * 0.5f, y + h * 0.5f, 15f * density, mQuickActionTextPaint);
@@ -2325,6 +2254,6 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
     }
 
     private int dp(int val) {
-        return com.anland.consumer.theme.M3.dp(this, val);
+        return EditorialUi.dp(getContext(), val);
     }
 }
