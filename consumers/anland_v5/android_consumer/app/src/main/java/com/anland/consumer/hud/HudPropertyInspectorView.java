@@ -1,46 +1,29 @@
 package com.anland.consumer.hud;
 
-import android.app.AlertDialog;
 import android.content.Context;
-import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.Path;
-import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.os.Handler;
-import android.os.Looper;
-import android.text.Editable;
-import android.text.InputType;
-import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
-import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.GridLayout;
 import android.widget.LinearLayout;
-import android.widget.RadioButton;
-import android.widget.RadioGroup;
-import android.widget.ScrollView;
-import android.widget.SeekBar;
-import android.widget.Switch;
 import android.widget.TextView;
+
 import com.anland.consumer.EditorialUi;
 import com.anland.consumer.R;
 
 /**
- * Landscape Modal Property Inspector (Alight Motion Design Specification).
+ * Floating Property Inspector shell (Economist Editorial styling).
  * Sidebar tabs: Transform, Label, Event, Style.
- * Exact color palette: #484848 (body), #A9A9A9 (footer), #A39CB8 (active tab/pills).
- * Includes Zalith 8 Corner Shapes picker and real-time auto-ghosting (25% opacity on seek).
  */
-public final class HudPropertyInspectorView extends LinearLayout {
+public final class HudPropertyInspectorView extends LinearLayout implements HudInspectorUi.Host {
 
     public interface InspectorCallback {
         void onModelChanged(HudButton button);
@@ -56,19 +39,6 @@ public final class HudPropertyInspectorView extends LinearLayout {
         void onCancelRequested();
     }
 
-    private static final int COLOR_BODY_BG = 0xFFFFFFFF;
-    private static final int COLOR_FOOTER_BG = 0xFFFFFFFF;
-    private static final int COLOR_TAB_ACTIVE = 0xFF5B1987;
-    private static final int COLOR_TEXT_MUTED = 0xFF4A4256;
-    private static final int COLOR_BTN_GREY = 0xFFFFFFFF;
-    private static final int COLOR_DIVIDER = 0xFFD9D9D9;
-    private static final int COLOR_INK = 0xFF121212;
-    private static final int COLOR_NESTED = 0xFFF5F2F8;
-
-    private static final int SIZE_MAX_DP = 240;
-    private static final int GROUP_SIZE_MAX_DP = 480;
-    private static final int SIZE_MIN_DP = 20;
-
     private HudButton mActiveButton;
     private final InspectorCallback mCallback;
 
@@ -76,81 +46,16 @@ public final class HudPropertyInspectorView extends LinearLayout {
     private boolean mAspectRatioLocked = false;
     private boolean mIsPreviewing = false;
 
-    // Sidebar Tab Buttons
     private LinearLayout mSidebarContainer;
     private TextView[] mTabButtons;
     private FrameLayout mTabContentContainer;
-    private int mCurrentTab = 0; // 0=Transform, 1=Label, 2=Event, 3=Style
+    private int mCurrentTab = 0;
 
-    // Tab Views
-    private ScrollView mTabTransformView;
-    private ScrollView mTabLabelView;
-    private ScrollView mTabEventView;
-    private ScrollView mTabStyleView;
+    private InspectorTransformTab mTransformTab;
+    private InspectorLabelTab mLabelTab;
+    private InspectorEventTab mEventTab;
+    private InspectorStyleTab mStyleTab;
 
-    // Tab 1: Transform
-    private View mWidthRow;
-    private View mHeightRow;
-    private SeekBar mWidthSeekBar;
-    private TextView mWidthBadge;
-    private SeekBar mHeightSeekBar;
-    private TextView mHeightBadge;
-    private View mCornerRow;
-    private SeekBar mCornerSeekBar;
-    private TextView mCornerBadge;
-    private TextView mShapeTitle;
-    private HudCornerShapePickerView mShapePickerView;
-
-    // Tab 2: Label
-    private View mLabelPillText;
-    private View mLabelPillIcon;
-    private LinearLayout mTextSectionContainer;
-    private LinearLayout mIconSectionContainer;
-    private EditText mLabelInput;
-    private Button mBtnAlignLeft;
-    private Button mBtnAlignCenter;
-    private Button mBtnAlignRight;
-    private LinearLayout mTextColorRow;
-
-    // Tab 3: Event
-    private View mSectionPrimaryAction;
-    private View mSectionPopupAction;
-    private View mSectionLongPressAction;
-    private RadioGroup mSendModeGroup;
-    private Button mBtnPickMainAction;
-    private Button mBtnPickPopupAction;
-    private Button mBtnPickLongPressAction;
-    private RadioButton mSendImmediately;
-    private RadioButton mSendOnRelease;
-    private Switch mRepeatSwitch;
-    private SeekBar mLongPressSeekBar;
-    private TextView mLongPressBadge;
-    private View mLongPressDelayRow;
-    private LinearLayout mSuperGestureOptions;
-    private Button mBtnPickSwipeLeft;
-    private Button mBtnPickSwipeRight;
-    private Button mBtnPickSwipeUp;
-    private Button mBtnPickSwipeDown;
-    private LinearLayout mTrackPointOptions;
-    private Button mBtnTrackPointMode;
-    private SeekBar mTrackSensitivitySeekBar;
-    private TextView mTrackSensitivityBadge;
-    private SeekBar mTrackDeadzoneSeekBar;
-    private TextView mTrackDeadzoneBadge;
-    private LinearLayout mGroupOptions;
-    private LinearLayout mGroupChildList;
-
-    // Tab 4: Style
-    private SeekBar mOpacitySeekBar;
-    private TextView mOpacityBadge;
-    private SeekBar mBorderWidthSeekBar;
-    private TextView mBorderWidthBadge;
-    private Switch mHapticSwitch;
-    private LinearLayout mColorThemeRow;
-    private LinearLayout mStyleVariantSection;
-    private LinearLayout mStyleVariantRow;
-
-    // Drag tracking
     private float mDragStartX;
     private float mDragStartY;
     private int mUserPanelWidth;
@@ -162,27 +67,58 @@ public final class HudPropertyInspectorView extends LinearLayout {
         initView();
     }
 
+    @Override
+    public HudButton activeButton() {
+        return mActiveButton;
+    }
+
+    @Override
+    public boolean isProgrammaticChange() {
+        return mIsProgrammaticChange;
+    }
+
+    @Override
+    public void notifyModelChanged() {
+        if (mCallback != null && mActiveButton != null) {
+            mCallback.onModelChanged(mActiveButton);
+        }
+    }
+
+    @Override
+    public void onPickAction(int slot) {
+        if (mCallback != null && mActiveButton != null) {
+            mCallback.onPickActionRequested(mActiveButton, slot);
+        }
+    }
+
+    @Override
+    public void onSliderDragStart() {
+        if (getAlpha() > 0.0f) {
+            animate().cancel();
+            setAlpha(0.0f);
+        }
+    }
+
+    @Override
+    public void onSliderDragEnd() {
+        animate().cancel();
+        animate().alpha(1.0f).setDuration(120).start();
+    }
+
     private int dp(float value) {
         return EditorialUi.dp(getContext(), value);
     }
 
-    private static int sizeMaxDp(HudButton b) {
-        return (b != null && HudButton.WIDGET_GROUP.equals(b.widgetType))
-                ? GROUP_SIZE_MAX_DP : SIZE_MAX_DP;
-    }
-
     private void initView() {
         setOrientation(VERTICAL);
-
         setBackgroundResource(R.drawable.bg_editorial_popup);
         setElevation(0f);
         setClickable(true);
 
         View topRule = new View(getContext());
-        topRule.setBackgroundColor(COLOR_TAB_ACTIVE);
+        topRule.setBackgroundColor(HudInspectorUi.COLOR_TAB_ACTIVE);
         addView(topRule, new LayoutParams(LayoutParams.MATCH_PARENT, dp(3)));
 
-        // Clamping to parent on layout
         addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             View parent = (View) getParent();
             if (parent == null) return;
@@ -190,12 +126,10 @@ public final class HudPropertyInspectorView extends LinearLayout {
             setTranslationY(Math.max(0, Math.min(getTranslationY(), parent.getHeight() - getHeight())));
         });
 
-        // 1. Center Area: Horizontal Split (Sidebar 130dp | Divider | Tab Content)
         LinearLayout centerArea = new LinearLayout(getContext());
         centerArea.setOrientation(HORIZONTAL);
         centerArea.setLayoutParams(new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // Drag to move on top-bar area
         centerArea.setOnTouchListener((v, event) -> {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
@@ -219,14 +153,18 @@ public final class HudPropertyInspectorView extends LinearLayout {
             return false;
         });
 
-        // Sidebar
         mSidebarContainer = new LinearLayout(getContext());
         mSidebarContainer.setOrientation(VERTICAL);
-        mSidebarContainer.setBackgroundColor(COLOR_NESTED);
-        mSidebarContainer.setPadding(dp(0), dp(12), dp(0), dp(12));
+        mSidebarContainer.setBackgroundColor(HudInspectorUi.COLOR_NESTED);
+        mSidebarContainer.setPadding(0, dp(12), 0, dp(12));
         mSidebarContainer.setLayoutParams(new LayoutParams(dp(102), LayoutParams.MATCH_PARENT));
 
-        String[] tabs = new String[]{getContext().getString(R.string.hud_editor_transform), getContext().getString(R.string.hud_editor_label), getContext().getString(R.string.hud_editor_event), getContext().getString(R.string.hud_editor_style)};
+        String[] tabs = new String[]{
+                getContext().getString(R.string.hud_editor_transform),
+                getContext().getString(R.string.hud_editor_label),
+                getContext().getString(R.string.hud_editor_event),
+                getContext().getString(R.string.hud_editor_style)
+        };
         mTabButtons = new TextView[tabs.length];
         for (int i = 0; i < tabs.length; i++) {
             final int tabIndex = i;
@@ -238,8 +176,7 @@ public final class HudPropertyInspectorView extends LinearLayout {
             tabBtn.setSingleLine(true);
             tabBtn.setIncludeFontPadding(false);
             tabBtn.setPadding(dp(12), dp(10), dp(8), dp(10));
-            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
-                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            LayoutParams tlp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
             tlp.bottomMargin = dp(2);
             tabBtn.setLayoutParams(tlp);
             tabBtn.setOnClickListener(v -> selectTab(tabIndex));
@@ -248,35 +185,35 @@ public final class HudPropertyInspectorView extends LinearLayout {
         }
         centerArea.addView(mSidebarContainer);
 
-        // Vertical Divider Line
         View divider = new View(getContext());
-        divider.setBackgroundColor(COLOR_DIVIDER);
+        divider.setBackgroundColor(HudInspectorUi.COLOR_DIVIDER);
         centerArea.addView(divider, new LayoutParams(dp(1), LayoutParams.MATCH_PARENT));
 
-        // Tab Content Container
         mTabContentContainer = new FrameLayout(getContext());
         mTabContentContainer.setPadding(dp(10), dp(10), dp(10), dp(10));
         centerArea.addView(mTabContentContainer, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f));
 
-        buildTabTransform();
-        buildTabLabel();
-        buildTabEvent();
-        buildTabStyle();
+        mTransformTab = new InspectorTransformTab(getContext(), this, mAspectRatioLocked);
+        mLabelTab = new InspectorLabelTab(getContext(), this);
+        mEventTab = new InspectorEventTab(getContext(), this);
+        mStyleTab = new InspectorStyleTab(getContext(), this);
+        mTabContentContainer.addView(mTransformTab.getView());
+        mTabContentContainer.addView(mLabelTab.getView());
+        mTabContentContainer.addView(mEventTab.getView());
+        mTabContentContainer.addView(mStyleTab.getView());
 
         addView(centerArea);
 
         View footerRule = new View(getContext());
-        footerRule.setBackgroundColor(COLOR_INK);
+        footerRule.setBackgroundColor(HudInspectorUi.COLOR_INK);
         addView(footerRule, new LayoutParams(LayoutParams.MATCH_PARENT, dp(1)));
 
-        // 2. Bottom Footer Bar (#FFFFFF paper)
         LinearLayout footer = new LinearLayout(getContext());
         footer.setOrientation(HORIZONTAL);
         footer.setGravity(Gravity.CENTER_VERTICAL);
         footer.setPadding(dp(8), dp(6), dp(8), dp(6));
-        footer.setBackgroundColor(COLOR_FOOTER_BG);
+        footer.setBackgroundColor(HudInspectorUi.COLOR_BODY_BG);
 
-        // Left 2x2 Dots (Drag handle for the panel)
         Dots2x2View dotsView = new Dots2x2View(getContext());
         dotsView.setClickable(true);
         dotsView.setOnTouchListener(new OnTouchListener() {
@@ -291,10 +228,8 @@ public final class HudPropertyInspectorView extends LinearLayout {
                     case MotionEvent.ACTION_MOVE:
                         View p = (View) getParent();
                         if (p != null) {
-                            float newX = event.getRawX() + dX;
-                            float newY = event.getRawY() + dY;
-                            newX = Math.max(0, Math.min(p.getWidth() - getWidth(), newX));
-                            newY = Math.max(0, Math.min(p.getHeight() - getHeight(), newY));
+                            float newX = Math.max(0, Math.min(p.getWidth() - getWidth(), event.getRawX() + dX));
+                            float newY = Math.max(0, Math.min(p.getHeight() - getHeight(), event.getRawY() + dY));
                             setTranslationX(newX);
                             setTranslationY(newY);
                         }
@@ -305,8 +240,7 @@ public final class HudPropertyInspectorView extends LinearLayout {
         });
         footer.addView(dotsView, new LayoutParams(dp(28), dp(28)));
 
-        // Action Buttons: Preview (Purple, Hold to preview), Delete (Grey), Copy (Grey), Done (Purple)
-        Button btnPreview = createFooterButton(getContext().getString(R.string.hud_editor_preview), COLOR_TAB_ACTIVE, Color.WHITE);
+        Button btnPreview = createFooterButton(getContext().getString(R.string.hud_editor_preview), HudInspectorUi.COLOR_TAB_ACTIVE, Color.WHITE);
         btnPreview.setOnTouchListener((v, event) -> {
             switch (event.getAction()) {
                 case MotionEvent.ACTION_DOWN:
@@ -321,46 +255,39 @@ public final class HudPropertyInspectorView extends LinearLayout {
         });
         footer.addView(btnPreview);
 
-        Button btnDelete = createFooterButton(getContext().getString(R.string.hud_editor_delete), COLOR_BTN_GREY, COLOR_INK);
+        Button btnDelete = createFooterButton(getContext().getString(R.string.hud_editor_delete), HudInspectorUi.COLOR_BODY_BG, HudInspectorUi.COLOR_INK);
         btnDelete.setOnClickListener(v -> {
-            if (mCallback != null && mActiveButton != null) {
-                mCallback.onDeleteRequested(mActiveButton);
-            }
+            if (mCallback != null && mActiveButton != null) mCallback.onDeleteRequested(mActiveButton);
         });
         footer.addView(btnDelete);
 
-        Button btnCopy = createFooterButton(getContext().getString(R.string.hud_editor_copy), COLOR_BTN_GREY, COLOR_INK);
+        Button btnCopy = createFooterButton(getContext().getString(R.string.hud_editor_copy), HudInspectorUi.COLOR_BODY_BG, HudInspectorUi.COLOR_INK);
         btnCopy.setOnClickListener(v -> {
-            if (mCallback != null && mActiveButton != null) {
-                mCallback.onDuplicateRequested(mActiveButton);
-            }
+            if (mCallback != null && mActiveButton != null) mCallback.onDuplicateRequested(mActiveButton);
         });
         footer.addView(btnCopy);
 
-        Button btnCancel = createFooterButton(getContext().getString(R.string.hud_overlay_cancel), COLOR_BTN_GREY, COLOR_INK);
+        Button btnCancel = createFooterButton(getContext().getString(R.string.hud_overlay_cancel), HudInspectorUi.COLOR_BODY_BG, HudInspectorUi.COLOR_INK);
         btnCancel.setOnClickListener(v -> {
             if (mCallback != null) mCallback.onCancelRequested();
         });
         footer.addView(btnCancel);
 
-        Button btnDone = createFooterButton(getContext().getString(R.string.hud_editor_done), COLOR_TAB_ACTIVE, Color.WHITE);
+        Button btnDone = createFooterButton(getContext().getString(R.string.hud_editor_done), HudInspectorUi.COLOR_TAB_ACTIVE, Color.WHITE);
         btnDone.setOnClickListener(v -> {
-            if (mCallback != null) {
-                mCallback.onCloseRequested();
-            }
+            if (mCallback != null) mCallback.onCloseRequested();
         });
         footer.addView(btnDone);
 
         TextView resizeHandle = new TextView(getContext());
         resizeHandle.setText("◢");
         resizeHandle.setTextSize(18);
-        resizeHandle.setTextColor(COLOR_TEXT_MUTED);
+        resizeHandle.setTextColor(HudInspectorUi.COLOR_TEXT_MUTED);
         resizeHandle.setGravity(Gravity.CENTER);
         resizeHandle.setContentDescription(getContext().getString(R.string.hud_resize_panel));
         resizeHandle.setOnTouchListener(new OnTouchListener() {
             private float startX, startY;
             private int startWidth, startHeight;
-
             @Override
             public boolean onTouch(View v, MotionEvent event) {
                 switch (event.getActionMasked()) {
@@ -379,9 +306,6 @@ public final class HudPropertyInspectorView extends LinearLayout {
                                 Math.min(parent.getHeight(), startHeight + Math.round(event.getRawY() - startY)));
                         adaptSize(parent.getWidth(), parent.getHeight());
                         return true;
-                    case MotionEvent.ACTION_UP:
-                    case MotionEvent.ACTION_CANCEL:
-                        return true;
                     default:
                         return true;
                 }
@@ -390,7 +314,6 @@ public final class HudPropertyInspectorView extends LinearLayout {
         footer.addView(resizeHandle, new LayoutParams(dp(28), dp(32)));
 
         addView(footer, new LayoutParams(LayoutParams.MATCH_PARENT, dp(48)));
-
         selectTab(0);
     }
 
@@ -422,7 +345,7 @@ public final class HudPropertyInspectorView extends LinearLayout {
         b.setTextColor(textColor);
         b.setAllCaps(false);
         b.setSingleLine(true);
-        b.setAutoSizeTextTypeUniformWithConfiguration(8, 11, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+        b.setAutoSizeTextTypeUniformWithConfiguration(8, 11, 1, TypedValue.COMPLEX_UNIT_SP);
         b.setMinWidth(0);
         b.setMinHeight(0);
         b.setStateListAnimator(null);
@@ -431,13 +354,12 @@ public final class HudPropertyInspectorView extends LinearLayout {
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(0f);
         bg.setColor(bgColor);
-        if (bgColor == COLOR_BTN_GREY) {
-            bg.setStroke(dp(1), COLOR_INK);
+        if (bgColor == HudInspectorUi.COLOR_BODY_BG) {
+            bg.setStroke(dp(1), HudInspectorUi.COLOR_INK);
         }
         b.setBackground(bg);
 
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                0, dp(32), 1f);
+        LayoutParams lp = new LayoutParams(0, dp(32), 1f);
         lp.leftMargin = dp(4);
         b.setLayoutParams(lp);
         return b;
@@ -450,864 +372,17 @@ public final class HudPropertyInspectorView extends LinearLayout {
             TextView tb = mTabButtons[i];
             if (active) {
                 tb.setBackgroundResource(R.drawable.bg_accordion_open);
-                tb.setTextColor(COLOR_TAB_ACTIVE);
+                tb.setTextColor(HudInspectorUi.COLOR_TAB_ACTIVE);
             } else {
                 tb.setBackgroundColor(Color.TRANSPARENT);
-                tb.setTextColor(COLOR_TEXT_MUTED);
+                tb.setTextColor(HudInspectorUi.COLOR_TEXT_MUTED);
             }
         }
 
-        mTabTransformView.setVisibility(index == 0 ? VISIBLE : GONE);
-        mTabLabelView.setVisibility(index == 1 ? VISIBLE : GONE);
-        mTabEventView.setVisibility(index == 2 ? VISIBLE : GONE);
-        mTabStyleView.setVisibility(index == 3 ? VISIBLE : GONE);
-    }
-
-    // =========================================================================
-    // Tab 1: Transform (Width, Height, Lock, Zalith 8 Corner Shapes)
-    // =========================================================================
-    private void buildTabTransform() {
-        mTabTransformView = new ScrollView(getContext());
-        styleScrollView(mTabTransformView);
-        LinearLayout content = new LinearLayout(getContext());
-        content.setOrientation(VERTICAL);
-        content.setPadding(0, 0, dp(14), 0); // Shift content left to make room for scrollbar
-
-        // Width Row
-        mWidthSeekBar = new SeekBar(getContext());
-        mWidthBadge = createBadgeTextView("75px ✎");
-        mWidthRow = createSliderRow(getContext().getString(R.string.hud_editor_width), mWidthSeekBar, mWidthBadge, SIZE_MIN_DP, SIZE_MAX_DP, "px", val -> {
-            if (mActiveButton != null) {
-                mActiveButton.widthDp = val;
-                if ((mAspectRatioLocked || HudButton.WIDGET_DPAD.equals(mActiveButton.widgetType)) && mHeightSeekBar != null) {
-                    mActiveButton.heightDp = val;
-                    syncSliderAndBadge(mHeightSeekBar, mHeightBadge, val, SIZE_MIN_DP, "px");
-                }
-                if (mCallback != null) mCallback.onModelChanged(mActiveButton);
-            }
-        });
-        content.addView(mWidthRow);
-
-        // Height Row
-        mHeightSeekBar = new SeekBar(getContext());
-        mHeightBadge = createBadgeTextView("75px ✎");
-        mHeightRow = createSliderRow(getContext().getString(R.string.hud_editor_height), mHeightSeekBar, mHeightBadge, SIZE_MIN_DP, SIZE_MAX_DP, "px", val -> {
-            if (mActiveButton != null) {
-                mActiveButton.heightDp = val;
-                if ((mAspectRatioLocked || HudButton.WIDGET_DPAD.equals(mActiveButton.widgetType)) && mWidthSeekBar != null) {
-                    mActiveButton.widthDp = val;
-                    syncSliderAndBadge(mWidthSeekBar, mWidthBadge, val, SIZE_MIN_DP, "px");
-                }
-                if (mCallback != null) mCallback.onModelChanged(mActiveButton);
-            }
-        });
-        content.addView(mHeightRow);
-
-        // Corner Radius Row
-        mCornerSeekBar = new SeekBar(getContext());
-        mCornerBadge = createBadgeTextView("8dp ✎");
-        mCornerRow = createSliderRow(getContext().getString(R.string.hud_editor_corner_radius), mCornerSeekBar, mCornerBadge, 0, 50, "dp", val -> {
-            if (mActiveButton != null) {
-                mActiveButton.cornerRadiusDp = val;
-                if (mCallback != null) mCallback.onModelChanged(mActiveButton);
-            }
-        });
-        content.addView(mCornerRow);
-
-        // Zalith 8 Corner Shapes Matrix
-        mShapeTitle = new TextView(getContext());
-        mShapeTitle.setText(getContext().getString(R.string.hud_editor_corner_shape));
-        mShapeTitle.setTextColor(COLOR_INK);
-        mShapeTitle.setTextSize(12);
-        mShapeTitle.setTypeface(Typeface.SERIF, Typeface.BOLD);
-        mShapeTitle.setPadding(0, dp(8), 0, dp(4));
-        content.addView(mShapeTitle);
-
-        mShapePickerView = new HudCornerShapePickerView(getContext());
-        mShapePickerView.setOnShapeSelectedListener(shape -> {
-            if (mActiveButton != null) {
-                mActiveButton.cornerShape = shape;
-                if (mCallback != null) mCallback.onModelChanged(mActiveButton);
-            }
-        });
-        content.addView(mShapePickerView);
-
-        mTabTransformView.addView(content);
-        mTabContentContainer.addView(mTabTransformView);
-    }
-
-    // =========================================================================
-    // Tab 2: Label (Display Mode Switch, Text Options, Vector Icons)
-    // =========================================================================
-    private void buildTabLabel() {
-        mTabLabelView = new ScrollView(getContext());
-        styleScrollView(mTabLabelView);
-        LinearLayout content = new LinearLayout(getContext());
-        content.setOrientation(VERTICAL);
-        content.setPadding(0, 0, dp(14), 0);
-
-        // 1. Segmented Pill Switch: [ Aa Text ] | [ ❖ Icon ]
-        LinearLayout pillSwitch = new LinearLayout(getContext());
-        pillSwitch.setOrientation(HORIZONTAL);
-        pillSwitch.setGravity(Gravity.CENTER);
-        pillSwitch.setPadding(dp(2), dp(2), dp(2), dp(2));
-        pillSwitch.setBackgroundResource(R.drawable.bg_editorial_card);
-
-        mLabelPillText = createSegmentedPill(getContext().getString(R.string.hud_editor_text_pill), true, () -> setLabelMode(false));
-        mLabelPillIcon = createSegmentedPill(getContext().getString(R.string.hud_editor_icon_pill), false, () -> setLabelMode(true));
-        pillSwitch.addView(mLabelPillText, new LinearLayout.LayoutParams(0, dp(30), 1f));
-        pillSwitch.addView(mLabelPillIcon, new LinearLayout.LayoutParams(0, dp(30), 1f));
-        content.addView(pillSwitch);
-
-        // 2. TEXT SECTION CONTAINER
-        mTextSectionContainer = new LinearLayout(getContext());
-        mTextSectionContainer.setOrientation(VERTICAL);
-        mTextSectionContainer.setPadding(0, dp(10), 0, 0);
-
-        TextView labelTitle = new TextView(getContext());
-        labelTitle.setText(R.string.hud_display_label);
-        labelTitle.setTextColor(COLOR_INK);
-        labelTitle.setTextSize(12);
-        labelTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        mTextSectionContainer.addView(labelTitle);
-
-        mLabelInput = new EditText(getContext());
-        mLabelInput.setTextColor(COLOR_INK);
-        mLabelInput.setTextSize(14);
-        mLabelInput.setSingleLine(true);
-        mLabelInput.setBackgroundResource(R.drawable.bg_editorial_input);
-        mLabelInput.setPadding(dp(12), 0, dp(12), 0);
-        LinearLayout.LayoutParams etlp = new LinearLayout.LayoutParams(
-                LayoutParams.MATCH_PARENT, dp(36));
-        etlp.topMargin = dp(6);
-        etlp.bottomMargin = dp(10);
-        mLabelInput.setLayoutParams(etlp);
-        mLabelInput.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override public void afterTextChanged(Editable s) {
-                if (mIsProgrammaticChange) return;
-                if (mActiveButton != null && !s.toString().equals(mActiveButton.label)) {
-                    mActiveButton.label = s.toString();
-                    if (mCallback != null) mCallback.onModelChanged(mActiveButton);
-                }
-            }
-        });
-        mTextSectionContainer.addView(mLabelInput);
-
-        // Alignment row: Left | Center | Right
-        mTextSectionContainer.addView(createSectionHeader(getContext().getString(R.string.hud_editor_text_alignment)));
-        LinearLayout alignRow = new LinearLayout(getContext());
-        alignRow.setOrientation(HORIZONTAL);
-        alignRow.setPadding(0, dp(2), 0, dp(10));
-
-        mBtnAlignLeft = createAlignButton(getContext().getString(R.string.hud_direction_left), HudButton.ALIGN_LEFT);
-        mBtnAlignCenter = createAlignButton(getContext().getString(R.string.hud_editor_center), HudButton.ALIGN_CENTER);
-        mBtnAlignRight = createAlignButton(getContext().getString(R.string.hud_direction_right), HudButton.ALIGN_RIGHT);
-        alignRow.addView(mBtnAlignLeft, new LinearLayout.LayoutParams(0, dp(32), 1f));
-        alignRow.addView(mBtnAlignCenter, new LinearLayout.LayoutParams(0, dp(32), 1f));
-        alignRow.addView(mBtnAlignRight, new LinearLayout.LayoutParams(0, dp(32), 1f));
-        mTextSectionContainer.addView(alignRow);
-
-        // Text Color Presets
-        mTextSectionContainer.addView(createSectionHeader(getContext().getString(R.string.hud_editor_text_color)));
-        mTextColorRow = createTextColorPresetsRow();
-        mTextSectionContainer.addView(mTextColorRow);
-
-        content.addView(mTextSectionContainer);
-
-        // 3. ICON SECTION CONTAINER
-        mIconSectionContainer = new LinearLayout(getContext());
-        mIconSectionContainer.setOrientation(VERTICAL);
-        mIconSectionContainer.setPadding(0, dp(10), 0, 0);
-        mIconSectionContainer.addView(createSectionHeader(getContext().getString(R.string.hud_editor_select_icon)));
-        buildIconPresetsGrid(mIconSectionContainer);
-        content.addView(mIconSectionContainer);
-
-        mTabLabelView.addView(content);
-        mTabContentContainer.addView(mTabLabelView);
-    }
-
-    private View createSegmentedPill(String title, boolean active, Runnable onClick) {
-        TextView tv = new TextView(getContext());
-        tv.setText(title);
-        tv.setTextSize(11.5f);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setGravity(Gravity.CENTER);
-        tv.setClickable(true);
-        tv.setOnClickListener(v -> {
-            if (onClick != null) onClick.run();
-        });
-        updateSegmentedPill(tv, active);
-        return tv;
-    }
-
-    private void updateSegmentedPill(View view, boolean active) {
-        if (!(view instanceof TextView)) return;
-        TextView tv = (TextView) view;
-        tv.setBackgroundColor(active ? COLOR_TAB_ACTIVE : Color.TRANSPARENT);
-        tv.setTextColor(active ? Color.WHITE : COLOR_TEXT_MUTED);
-    }
-
-    private void setLabelMode(boolean isIcon) {
-        if (mActiveButton == null) return;
-        if (isIcon) {
-            if (mActiveButton.iconId == null || HudVectorIcons.ICON_NONE.equals(mActiveButton.iconId) || mActiveButton.iconId.isEmpty()) {
-                mActiveButton.iconId = HudVectorIcons.ALL_ICONS[0]; // Default to first icon
-            }
-        } else {
-            mActiveButton.iconId = null;
-        }
-        updateSegmentedPill(mLabelPillText, !isIcon);
-        updateSegmentedPill(mLabelPillIcon, isIcon);
-        mTextSectionContainer.setVisibility(!isIcon ? VISIBLE : GONE);
-        mIconSectionContainer.setVisibility(isIcon ? VISIBLE : GONE);
-        if (mCallback != null) mCallback.onModelChanged(mActiveButton);
-    }
-
-    private Button createAlignButton(String label, int alignValue) {
-        Button b = new Button(getContext(), null, android.R.attr.buttonBarButtonStyle);
-        b.setText(label);
-        b.setTextSize(11f);
-        b.setTypeface(Typeface.DEFAULT_BOLD);
-        b.setAllCaps(false);
-        b.setPadding(0, 0, 0, 0);
-        b.setMinHeight(0);
-        b.setMinimumHeight(0);
-        b.setOnClickListener(v -> {
-            if (mActiveButton != null) {
-                mActiveButton.textAlign = alignValue;
-                updateAlignButtons();
-                if (mCallback != null) mCallback.onModelChanged(mActiveButton);
-            }
-        });
-        return b;
-    }
-
-    private void updateAlignButtons() {
-        if (mActiveButton == null) return;
-        updateAlignBtnStyle(mBtnAlignLeft, mActiveButton.textAlign == HudButton.ALIGN_LEFT);
-        updateAlignBtnStyle(mBtnAlignCenter, mActiveButton.textAlign == HudButton.ALIGN_CENTER);
-        updateAlignBtnStyle(mBtnAlignRight, mActiveButton.textAlign == HudButton.ALIGN_RIGHT);
-    }
-
-    private void updateAlignBtnStyle(Button b, boolean active) {
-        if (b == null) return;
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(0f);
-        bg.setColor(active ? COLOR_TAB_ACTIVE : COLOR_BODY_BG);
-        bg.setStroke(dp(1), active ? COLOR_TAB_ACTIVE : COLOR_DIVIDER);
-        b.setBackground(bg);
-        b.setStateListAnimator(null);
-        b.setTextColor(active ? Color.WHITE : COLOR_INK);
-    }
-
-    private LinearLayout createTextColorPresetsRow() {
-        return createColorSwatchRow(
-                new int[]{0xFFFFFFFF, 0xFFA39CB8, 0xFF80DEEA, 0xFFF38BA8, 0xFFF9E2AF, 0xFFA6E3A1},
-                28, 10, false,
-                c -> mActiveButton.textColor = c);
-    }
-
-    private void buildIconPresetsGrid(LinearLayout content) {
-        // Remove old grid if recreating
-        for (int i = content.getChildCount() - 1; i >= 0; i--) {
-            View child = content.getChildAt(i);
-            if (child instanceof GridLayout) {
-                content.removeViewAt(i);
-            }
-        }
-
-        Context ctx = getContext();
-        boolean isLandscape = ctx.getResources().getConfiguration().orientation
-                == Configuration.ORIENTATION_LANDSCAPE;
-        GridLayout grid = new GridLayout(ctx);
-        int cols = isLandscape ? 4 : 3;
-        grid.setColumnCount(cols);
-        grid.setAlignmentMode(GridLayout.ALIGN_BOUNDS);
-
-        // Add None Option first
-        View noneCard = createIconPresetCard(ctx, HudVectorIcons.ICON_NONE, getContext().getString(R.string.hud_editor_none_text));
-        grid.addView(noneCard);
-
-        for (int i = 0; i < HudVectorIcons.ALL_ICONS.length; i++) {
-            final String id = HudVectorIcons.ALL_ICONS[i];
-            final String lbl = getContext().getString(HudVectorIcons.ICON_LABELS[i]);
-            View card = createIconPresetCard(ctx, id, lbl);
-            grid.addView(card);
-        }
-        content.addView(grid, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-    }
-
-    private View createIconPresetCard(Context ctx, String iconId, String label) {
-        LinearLayout card = new LinearLayout(ctx);
-        card.setOrientation(VERTICAL);
-        card.setGravity(Gravity.CENTER);
-        card.setClickable(true);
-
-        boolean isSelected = false;
-        if (mActiveButton != null) {
-            if (HudVectorIcons.ICON_NONE.equals(iconId)) {
-                isSelected = (mActiveButton.iconId == null || mActiveButton.iconId.isEmpty() || HudVectorIcons.ICON_NONE.equals(mActiveButton.iconId));
-            } else {
-                isSelected = iconId.equals(mActiveButton.iconId);
-            }
-        }
-
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(0f);
-        bg.setColor(isSelected ? COLOR_NESTED : COLOR_BODY_BG);
-        bg.setStroke(dp(isSelected ? 1.5f : 1), isSelected ? COLOR_TAB_ACTIVE : COLOR_DIVIDER);
-        card.setBackground(bg);
-        card.setPadding(dp(4), dp(6), dp(4), dp(6));
-
-        // Icon Preview Canvas
-        final int iconColor = isSelected ? COLOR_TAB_ACTIVE : COLOR_INK;
-        View iconView = new View(ctx) {
-            private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            @Override
-            protected void onDraw(Canvas canvas) {
-                super.onDraw(canvas);
-                p.setColor(iconColor);
-                HudVectorIcons.drawIcon(canvas, iconId, getWidth() * 0.5f, getHeight() * 0.5f, getHeight() * 0.75f, p);
-            }
-        };
-        card.addView(iconView, new LayoutParams(dp(28), dp(24)));
-
-        TextView tv = new TextView(ctx);
-        tv.setText(label);
-        tv.setTextSize(9.5f);
-        tv.setTextColor(isSelected ? COLOR_TAB_ACTIVE : COLOR_TEXT_MUTED);
-        tv.setSingleLine(true);
-        tv.setGravity(Gravity.CENTER);
-        card.addView(tv);
-
-        card.setOnClickListener(v -> {
-            if (mActiveButton != null) {
-                mActiveButton.iconId = HudVectorIcons.ICON_NONE.equals(iconId) ? null : iconId;
-                if (mCallback != null) mCallback.onModelChanged(mActiveButton);
-                // Highlight active icon
-                buildIconPresetsGrid(mIconSectionContainer);
-            }
-        });
-
-        GridLayout.LayoutParams glp = new GridLayout.LayoutParams();
-        glp.width = 0;
-        glp.height = dp(52);
-        glp.columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f);
-        glp.setMargins(dp(3), dp(3), dp(3), dp(3));
-        card.setLayoutParams(glp);
-        return card;
-    }
-
-    // =========================================================================
-    // Tab 3: Event (Action Binding, Combos, Super Gestures, Triggers)
-    // =========================================================================
-    private void buildTabEvent() {
-        mTabEventView = new ScrollView(getContext());
-        styleScrollView(mTabEventView);
-        LinearLayout content = new LinearLayout(getContext());
-        content.setOrientation(VERTICAL);
-        content.setPadding(0, 0, dp(14), 0);
-
-        // Main Action Row
-        mSectionPrimaryAction = createSectionHeader(getContext().getString(R.string.hud_editor_primary_action));
-        content.addView(mSectionPrimaryAction);
-        mBtnPickMainAction = createBadgeButton(getContext().getString(R.string.hud_unassigned));
-        mBtnPickMainAction.setOnClickListener(v -> {
-            if (mCallback != null && mActiveButton != null) {
-                mCallback.onPickActionRequested(mActiveButton, 0);
-            }
-        });
-        content.addView(mBtnPickMainAction);
-
-        // Trigger Mode: Down vs Release
-        boolean isLandscape = getContext().getResources().getConfiguration().orientation
-                == Configuration.ORIENTATION_LANDSCAPE;
-        mSendModeGroup = new RadioGroup(getContext());
-        mSendModeGroup.setOrientation(isLandscape ? HORIZONTAL : VERTICAL);
-        mSendImmediately = new RadioButton(getContext());
-        mSendImmediately.setText(R.string.hud_send_immediately);
-        mSendImmediately.setTextColor(COLOR_INK);
-        mSendImmediately.setTextSize(11.5f);
-        mSendImmediately.setButtonTintList(android.content.res.ColorStateList.valueOf(COLOR_TAB_ACTIVE));
-        mSendOnRelease = new RadioButton(getContext());
-        mSendOnRelease.setText(R.string.hud_send_on_release);
-        mSendOnRelease.setTextColor(COLOR_INK);
-        mSendOnRelease.setTextSize(11.5f);
-        mSendOnRelease.setButtonTintList(android.content.res.ColorStateList.valueOf(COLOR_TAB_ACTIVE));
-        mSendModeGroup.addView(mSendImmediately);
-        mSendModeGroup.addView(mSendOnRelease);
-        mSendModeGroup.setOnCheckedChangeListener((group, checkedId) -> {
-            if (mIsProgrammaticChange || mActiveButton == null) return;
-            mActiveButton.sendOnRelease = (checkedId == mSendOnRelease.getId());
-            if (mCallback != null) mCallback.onModelChanged(mActiveButton);
-        });
-        content.addView(mSendModeGroup);
-
-        // Repeat Switch
-        mRepeatSwitch = EditorialUi.createSwitch(getContext(), false, (v, checked) -> {
-            if (mIsProgrammaticChange || mActiveButton == null || mActiveButton.action == null) return;
-            mActiveButton.action.repeat = checked;
-            if (mCallback != null) mCallback.onModelChanged(mActiveButton);
-        });
-        mRepeatSwitch.setText(R.string.hud_hold_to_repeat);
-        mRepeatSwitch.setTextColor(COLOR_INK);
-        mRepeatSwitch.setTextSize(11.5f);
-        content.addView(mRepeatSwitch);
-
-        // Popup Action (Swipe Up)
-        mSectionPopupAction = createSectionHeader(getContext().getString(R.string.hud_editor_popup_action));
-        content.addView(mSectionPopupAction);
-        mBtnPickPopupAction = createBadgeButton(getContext().getString(R.string.hud_none));
-        mBtnPickPopupAction.setOnClickListener(v -> {
-            if (mCallback != null && mActiveButton != null) {
-                mCallback.onPickActionRequested(mActiveButton, 1);
-            }
-        });
-        content.addView(mBtnPickPopupAction);
-
-        // Long Press Action
-        mSectionLongPressAction = createSectionHeader(getContext().getString(R.string.hud_long_press_action));
-        content.addView(mSectionLongPressAction);
-        mBtnPickLongPressAction = createBadgeButton(getContext().getString(R.string.hud_none));
-        mBtnPickLongPressAction.setOnClickListener(v -> {
-            if (mCallback != null && mActiveButton != null) {
-                mCallback.onPickActionRequested(mActiveButton, 6);
-            }
-        });
-        content.addView(mBtnPickLongPressAction);
-
-        mLongPressSeekBar = new SeekBar(getContext());
-        mLongPressBadge = createBadgeTextView("1000ms");
-        mLongPressDelayRow = createSliderRow(getContext().getString(R.string.hud_long_press_delay), mLongPressSeekBar, mLongPressBadge,
-                HudButton.LONG_PRESS_MIN_MS, HudButton.LONG_PRESS_MAX_MS, "ms", val -> {
-            if (mActiveButton != null) {
-                mActiveButton.longPressMs = val;
-                if (mCallback != null) mCallback.onModelChanged(mActiveButton);
-            }
-        });
-        content.addView(mLongPressDelayRow);
-
-        // Super Gesture / D-Pad Directions
-        mSuperGestureOptions = new LinearLayout(getContext());
-        mSuperGestureOptions.setOrientation(VERTICAL);
-        mSuperGestureOptions.addView(createSectionHeader(getContext().getString(R.string.hud_editor_direction_actions)));
-        mBtnPickSwipeLeft = createBadgeButton(getContext().getString(R.string.hud_direction_left));
-        mBtnPickSwipeLeft.setOnClickListener(v -> pickDirection(2));
-        mBtnPickSwipeRight = createBadgeButton(getContext().getString(R.string.hud_direction_right));
-        mBtnPickSwipeRight.setOnClickListener(v -> pickDirection(3));
-        mBtnPickSwipeUp = createBadgeButton(getContext().getString(R.string.hud_direction_up));
-        mBtnPickSwipeUp.setOnClickListener(v -> pickDirection(4));
-        mBtnPickSwipeDown = createBadgeButton(getContext().getString(R.string.hud_direction_down));
-        mBtnPickSwipeDown.setOnClickListener(v -> pickDirection(5));
-        mSuperGestureOptions.addView(mBtnPickSwipeUp);
-        mSuperGestureOptions.addView(mBtnPickSwipeDown);
-        mSuperGestureOptions.addView(mBtnPickSwipeLeft);
-        mSuperGestureOptions.addView(mBtnPickSwipeRight);
-        content.addView(mSuperGestureOptions);
-
-        // TrackPoint / Touchpad Options
-        mTrackPointOptions = new LinearLayout(getContext());
-        mTrackPointOptions.setOrientation(VERTICAL);
-        mTrackPointOptions.addView(createSectionHeader(getContext().getString(R.string.hud_editor_pointer_settings)));
-        mBtnTrackPointMode = createBadgeButton(getContext().getString(R.string.hud_editor_mode_format, getContext().getString(R.string.hud_mode_mouse)));
-        mBtnTrackPointMode.setOnClickListener(v -> toggleTrackPointMode());
-        mTrackPointOptions.addView(mBtnTrackPointMode);
-
-        mTrackSensitivitySeekBar = new SeekBar(getContext());
-        mTrackSensitivityBadge = createBadgeTextView("1.5x");
-        mTrackPointOptions.addView(createSliderRow(getContext().getString(R.string.hud_editor_sensitivity), mTrackSensitivitySeekBar, mTrackSensitivityBadge, 5, 30, "x", val -> {
-            if (mActiveButton != null) {
-                mActiveButton.trackpointSensitivity = val / 10f;
-                if (mCallback != null) mCallback.onModelChanged(mActiveButton);
-            }
-        }));
-        content.addView(mTrackPointOptions);
-
-        mTabEventView.addView(content);
-        mTabContentContainer.addView(mTabEventView);
-    }
-
-    private void pickDirection(int slot) {
-        if (mCallback != null && mActiveButton != null) {
-            mCallback.onPickActionRequested(mActiveButton, slot);
-        }
-    }
-
-    private void toggleTrackPointMode() {
-        if (mActiveButton == null) return;
-        boolean mouse = HudButton.MODE_MOUSE.equals(mActiveButton.trackpointMode);
-        mActiveButton.trackpointMode = mouse ? HudButton.MODE_SCROLL : HudButton.MODE_MOUSE;
-        mBtnTrackPointMode.setText(getContext().getString(R.string.hud_editor_mode_format, getContext().getString(HudButton.MODE_MOUSE.equals(mActiveButton.trackpointMode) ? R.string.hud_mode_mouse : R.string.hud_mode_scroll)));
-        if (mCallback != null) mCallback.onModelChanged(mActiveButton);
-    }
-
-    // =========================================================================
-    // Tab 4: Style (Opacity, Haptics, Colors)
-    // =========================================================================
-    private void buildTabStyle() {
-        mTabStyleView = new ScrollView(getContext());
-        styleScrollView(mTabStyleView);
-        LinearLayout content = new LinearLayout(getContext());
-        content.setOrientation(VERTICAL);
-        content.setPadding(0, 0, dp(14), 0);
-
-        // Opacity Slider (0% to 100%)
-        mOpacitySeekBar = new SeekBar(getContext());
-        mOpacityBadge = createBadgeTextView("85% ✎");
-        content.addView(createSliderRow(getContext().getString(R.string.hud_editor_opacity), mOpacitySeekBar, mOpacityBadge, 0, 100, "%", val -> {
-            if (mActiveButton != null) {
-                mActiveButton.opacity = val / 100f;
-                if (mCallback != null) mCallback.onModelChanged(mActiveButton);
-            }
-        }));
-
-        mHapticSwitch = EditorialUi.createSwitch(getContext(), false, (v, checked) -> {
-            if (mIsProgrammaticChange || mActiveButton == null) return;
-            mActiveButton.hapticEnabled = checked;
-            if (mCallback != null) mCallback.onModelChanged(mActiveButton);
-        });
-        mHapticSwitch.setText(R.string.hud_haptic_feedback);
-        mHapticSwitch.setTextColor(COLOR_INK);
-        mHapticSwitch.setTextSize(12);
-        mHapticSwitch.setTypeface(Typeface.DEFAULT_BOLD);
-        mHapticSwitch.setPadding(0, dp(10), 0, dp(10));
-        content.addView(mHapticSwitch);
-
-        // Color Theme Presets
-        content.addView(createSectionHeader(getContext().getString(R.string.hud_editor_background_color)));
-        mColorThemeRow = createColorPresetsRow();
-        content.addView(mColorThemeRow);
-
-        // Border Width Slider
-        mBorderWidthSeekBar = new SeekBar(getContext());
-        mBorderWidthBadge = createBadgeTextView("1dp ✎");
-        content.addView(createSliderRow(getContext().getString(R.string.hud_editor_border_stroke), mBorderWidthSeekBar, mBorderWidthBadge, 0, 10, "dp", val -> {
-            if (mActiveButton != null) {
-                mActiveButton.borderStrokeWidthDp = val;
-                if (mCallback != null) mCallback.onModelChanged(mActiveButton);
-            }
-        }));
-
-        // Border Color Presets
-        content.addView(createSectionHeader(getContext().getString(R.string.hud_editor_border_color)));
-        content.addView(createBorderColorPresetsRow());
-
-        // Widget Style Variant (For D-Pad, Touchpad, Scrollbar)
-        mStyleVariantSection = new LinearLayout(getContext());
-        mStyleVariantSection.setOrientation(VERTICAL);
-        mStyleVariantSection.addView(createSectionHeader(getContext().getString(R.string.hud_editor_control_style)));
-        mStyleVariantRow = createStyleVariantsRow();
-        mStyleVariantSection.addView(mStyleVariantRow);
-        content.addView(mStyleVariantSection);
-
-        mTabStyleView.addView(content);
-        mTabContentContainer.addView(mTabStyleView);
-    }
-
-    private LinearLayout createStyleVariantsRow() {
-        Context ctx = getContext();
-        LinearLayout row = new LinearLayout(ctx);
-        row.setOrientation(HORIZONTAL);
-        row.setPadding(0, dp(4), 0, dp(4));
-
-        String[] variants = new String[]{getContext().getString(R.string.hud_editor_style_flat), getContext().getString(R.string.hud_editor_style_bevel), getContext().getString(R.string.hud_editor_style_glass)};
-        for (int v = 0; v < variants.length; v++) {
-            final int varIdx = v;
-            Button b = EditorialUi.createCompactButton(ctx, variants[v], R.style.EditorialButtonSecondary);
-            b.setTextSize(10.5f);
-            b.setSingleLine(true);
-            b.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            b.setMinHeight(dp(32));
-            b.setPadding(dp(6), dp(4), dp(6), dp(4));
-            b.setOnClickListener(view -> {
-                if (mActiveButton != null) {
-                    mActiveButton.styleVariant = varIdx;
-                    if (mCallback != null) mCallback.onModelChanged(mActiveButton);
-                    updateStyleVariantButtons();
-                }
-            });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(34), 1f);
-            if (v > 0) lp.leftMargin = dp(6);
-            row.addView(b, lp);
-        }
-        return row;
-    }
-
-    private void updateStyleVariantButtons() {
-        if (mStyleVariantRow == null || mActiveButton == null) return;
-        int sel = mActiveButton.styleVariant;
-        for (int i = 0; i < mStyleVariantRow.getChildCount(); i++) {
-            View child = mStyleVariantRow.getChildAt(i);
-            if (child instanceof Button) {
-                boolean active = (i == sel);
-                Button btn = (Button) child;
-                btn.setBackgroundResource(active ? R.drawable.btn_editorial_primary : R.drawable.btn_editorial_secondary);
-                btn.setTextColor(active ? Color.WHITE : COLOR_INK);
-            }
-        }
-    }
-
-    private LinearLayout createBorderColorPresetsRow() {
-        return createColorSwatchRow(
-                new int[]{HudButton.DEFAULT_BORDER_COLOR, 0xFFFFFFFF, 0xCC121212, HudButton.DEFAULT_ACTIVE_COLOR, 0xFFA39CB8, 0x00000000},
-                26, 8, true,
-                c -> mActiveButton.borderColor = c);
-    }
-
-    private void styleScrollView(ScrollView sv) {
-        sv.setVerticalScrollBarEnabled(true);
-        sv.setScrollbarFadingEnabled(false);
-        sv.setScrollBarStyle(View.SCROLLBARS_INSIDE_INSET);
-
-        // Round and tint scrollbar thumb
-        GradientDrawable thumb = new GradientDrawable();
-        thumb.setShape(GradientDrawable.RECTANGLE);
-        thumb.setCornerRadius(dp(4));
-        thumb.setColor(COLOR_TAB_ACTIVE); // Lilac pastel #A39CB8
-        thumb.setSize(dp(4), dp(40));
-        sv.setVerticalScrollbarThumbDrawable(thumb);
-    }
-
-    // =========================================================================
-    // Helpers & UI Controls
-    // =========================================================================
-    private TextView createSectionHeader(String title) {
-        TextView tv = new TextView(getContext());
-        tv.setText(title);
-        tv.setTextColor(COLOR_TEXT_MUTED);
-        tv.setTextSize(10.5f);
-        tv.setTypeface(Typeface.SERIF, Typeface.BOLD);
-        tv.setPadding(0, dp(10), 0, dp(4));
-        return tv;
-    }
-
-    private TextView createBadgeTextView(String defaultText) {
-        TextView tv = new TextView(getContext());
-        tv.setText(defaultText);
-        tv.setTextSize(11);
-        tv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        tv.setFontFeatureSettings("tnum");
-        tv.setTextColor(COLOR_TAB_ACTIVE);
-        tv.setGravity(Gravity.CENTER);
-        tv.setBackgroundResource(R.drawable.bg_editorial_card);
-        tv.setPadding(dp(8), dp(2), dp(8), dp(2));
-        tv.setLayoutParams(new LinearLayout.LayoutParams(dp(76), dp(26)));
-        return tv;
-    }
-
-    private View createSliderRow(String label, SeekBar bar, TextView badge, int min, int max, String unit, ValueConsumer consumer) {
-        LinearLayout row = new LinearLayout(getContext());
-        row.setOrientation(VERTICAL);
-        row.setPadding(0, dp(4), 0, dp(6));
-
-        LinearLayout top = new LinearLayout(getContext());
-        top.setOrientation(HORIZONTAL);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-
-        TextView lbl = new TextView(getContext());
-        lbl.setText(label);
-        lbl.setTextColor(COLOR_INK);
-        lbl.setTextSize(12.5f);
-        lbl.setTypeface(Typeface.DEFAULT_BOLD);
-        top.addView(lbl, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
-        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(dp(76), dp(26));
-        badgeLp.rightMargin = dp(8); // Align right edge flush with slider
-        top.addView(badge, badgeLp);
-        row.addView(top);
-
-        badge.setClickable(true);
-        badge.setOnClickListener(v -> showNumberInputDialog(label, min, max, unit, bar, badge, consumer));
-
-        styleAlightMotionSeekBar(bar);
-        bar.setMax(max - min);
-        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onStartTrackingTouch(SeekBar seekBar) {
-                // Auto-Ghosting: Dim to 0% opacity (completely invisible) while dragging to see HUD
-                animate().cancel();
-                setAlpha(0.0f);
-            }
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                if (fromUser) {
-                    if (getAlpha() > 0.0f) {
-                        animate().cancel();
-                        setAlpha(0.0f);
-                    }
-                    int val = min + progress;
-                    badge.setText(val + unit + " ✎");
-                    consumer.accept(val);
-                }
-            }
-            @Override
-            public void onStopTrackingTouch(SeekBar seekBar) {
-                // Restore to 100% opacity on release
-                animate().cancel();
-                animate().alpha(1.0f).setDuration(120).start();
-            }
-        });
-
-        row.addView(bar);
-        return row;
-    }
-
-    private void showNumberInputDialog(String label, int min, int max, String unit,
-                                       SeekBar bar, TextView badge, ValueConsumer consumer) {
-        Context ctx = getContext();
-        AlertDialog.Builder builder = new AlertDialog.Builder(ctx);
-
-        LinearLayout root = new LinearLayout(ctx);
-        root.setOrientation(VERTICAL);
-        root.setBackgroundResource(R.drawable.bg_editorial_popup);
-        root.setPadding(dp(20), dp(18), dp(20), dp(16));
-
-        View topRule = new View(ctx);
-        LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(3));
-        trLp.bottomMargin = dp(10);
-        topRule.setBackgroundColor(ctx.getColor(R.color.violet));
-        root.addView(topRule, trLp);
-
-        TextView title = new TextView(ctx);
-        title.setText(getContext().getString(R.string.hud_editor_set_value, label));
-        title.setTextColor(ctx.getColor(R.color.ink));
-        title.setTextSize(16);
-        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
-        title.setPadding(0, 0, 0, dp(10));
-        root.addView(title);
-
-        EditText input = new EditText(ctx);
-        input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-        int curVal = min + bar.getProgress();
-        input.setText(String.valueOf(curVal));
-        input.setSelectAllOnFocus(true);
-        input.setTextColor(ctx.getColor(R.color.ink));
-        input.setTextSize(16);
-        input.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        input.setFontFeatureSettings("tnum");
-        input.setGravity(Gravity.CENTER);
-        input.setBackgroundResource(R.drawable.bg_editorial_input);
-        input.setPadding(dp(10), dp(8), dp(10), dp(8));
-        root.addView(input);
-
-        TextView rangeHint = new TextView(ctx);
-        rangeHint.setText(getContext().getString(R.string.hud_editor_range, min, max, unit));
-        rangeHint.setTextColor(ctx.getColor(R.color.smoke));
-        rangeHint.setTextSize(11);
-        rangeHint.setTypeface(Typeface.MONOSPACE);
-        rangeHint.setGravity(Gravity.CENTER);
-        rangeHint.setPadding(0, dp(6), 0, dp(14));
-        root.addView(rangeHint);
-
-        LinearLayout btnRow = new LinearLayout(ctx);
-        btnRow.setOrientation(HORIZONTAL);
-        btnRow.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-
-        AlertDialog dialog = builder.setView(root).create();
-        if (dialog.getWindow() != null) {
-            dialog.getWindow().setBackgroundDrawableResource(R.drawable.bg_editorial_popup);
-        }
-
-        TextView btnCancel = EditorialUi.createTextAction(ctx,
-                ctx.getString(R.string.hud_overlay_cancel), v -> dialog.dismiss());
-        btnCancel.setTextColor(ctx.getColor(R.color.smoke));
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        clp.setMarginEnd(dp(14));
-        btnRow.addView(btnCancel, clp);
-
-        Button btnOk = EditorialUi.createCompactButton(ctx,
-                ctx.getString(R.string.hud_editor_apply), R.style.EditorialButtonPrimary);
-        btnOk.setOnClickListener(v -> {
-            try {
-                int val = Integer.parseInt(input.getText().toString().trim());
-                val = Math.max(min, Math.min(max, val));
-                bar.setProgress(val - min);
-                badge.setText(val + unit + " ✎");
-                consumer.accept(val);
-            } catch (Exception ignored) {}
-            dialog.dismiss();
-        });
-        LinearLayout.LayoutParams okLp = new LinearLayout.LayoutParams(0, dp(34), 1f);
-        okLp.leftMargin = dp(8);
-        btnRow.addView(btnOk, okLp);
-
-        root.addView(btnRow);
-        dialog.show();
-        if (dialog.getWindow() != null) {
-            dialog.getWindow().setLayout(dp(260), ViewGroup.LayoutParams.WRAP_CONTENT);
-        }
-    }
-
-    private void styleAlightMotionSeekBar(SeekBar bar) {
-        bar.setPadding(dp(6), dp(6), dp(6), dp(6));
-        bar.setThumbOffset(0);
-        bar.setSplitTrack(false);
-        bar.setProgressDrawable(getContext().getDrawable(R.drawable.seekbar_editorial_track));
-        bar.setThumb(getContext().getDrawable(R.drawable.seekbar_editorial_thumb));
-    }
-
-    private Button createBadgeButton(String label) {
-        Button b = EditorialUi.createCompactButton(getContext(), label, R.style.EditorialButtonSecondary);
-        b.setTextSize(11.5f);
-        b.setPadding(dp(12), 0, dp(12), 0);
-        b.setMinHeight(0);
-        b.setMinimumHeight(0);
-        b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        b.setSingleLine(true);
-        b.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        LayoutParams lp = new LayoutParams(LayoutParams.MATCH_PARENT, dp(36));
-        lp.setMargins(0, dp(2), 0, dp(6));
-        b.setLayoutParams(lp);
-        return b;
-    }
-
-    private interface ColorPickAction {
-        void apply(int color);
-    }
-
-    private LinearLayout createColorSwatchRow(int[] colors, int sizeDp, int marginDp,
-                                              boolean mapZeroToHint, ColorPickAction onPick) {
-        LinearLayout row = new LinearLayout(getContext());
-        row.setOrientation(HORIZONTAL);
-        row.setPadding(0, dp(4), 0, dp(4));
-        for (int c : colors) {
-            View dot = new View(getContext());
-            GradientDrawable d = new GradientDrawable();
-            d.setShape(GradientDrawable.OVAL);
-            d.setColor((mapZeroToHint && c == 0) ? 0x22FFFFFF : c);
-            d.setStroke(dp(1), Color.WHITE);
-            dot.setBackground(d);
-            dot.setOnClickListener(v -> {
-                if (mActiveButton != null) {
-                    onPick.apply(c);
-                    if (mCallback != null) mCallback.onModelChanged(mActiveButton);
-                }
-            });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp));
-            lp.rightMargin = dp(marginDp);
-            row.addView(dot, lp);
-        }
-        return row;
-    }
-
-    private LinearLayout createColorPresetsRow() {
-        return createColorSwatchRow(
-                new int[]{HudButton.DEFAULT_BG_COLOR, 0xCC22252C, 0xBA525866, 0xCCF5F2F8, 0xCC5B1987},
-                28, 10, false,
-                c -> mActiveButton.bgColor = c);
-    }
-
-    private void syncSliderAndBadge(SeekBar bar, TextView badge, int value, int min, String unit) {
-        mIsProgrammaticChange = true;
-        try {
-            bar.setProgress(value - min);
-            badge.setText(value + unit + " ✎");
-        } finally {
-            mIsProgrammaticChange = false;
-        }
+        mTransformTab.getView().setVisibility(index == 0 ? VISIBLE : GONE);
+        mLabelTab.getView().setVisibility(index == 1 ? VISIBLE : GONE);
+        mEventTab.getView().setVisibility(index == 2 ? VISIBLE : GONE);
+        mStyleTab.getView().setVisibility(index == 3 ? VISIBLE : GONE);
     }
 
     public void adaptSize(int parentW, int parentH) {
@@ -1324,7 +399,6 @@ public final class HudPropertyInspectorView extends LinearLayout {
             setLayoutParams(lp);
         }
 
-        // Adjust sidebar width in portrait
         if (mSidebarContainer != null) {
             ViewGroup.LayoutParams sLp = mSidebarContainer.getLayoutParams();
             int sw = dp(isLandscape ? 116 : 100);
@@ -1334,9 +408,8 @@ public final class HudPropertyInspectorView extends LinearLayout {
             }
         }
 
-        // Adjust Corner Shape Picker columns in portrait
-        if (mShapePickerView != null) {
-            mShapePickerView.setColumnCountForOrientation(targetW >= dp(440));
+        if (mTransformTab != null) {
+            mTransformTab.adaptColumns(targetW >= dp(440));
         }
     }
 
@@ -1353,14 +426,10 @@ public final class HudPropertyInspectorView extends LinearLayout {
             adaptSize(p.getWidth(), p.getHeight());
         }
 
-        // Hide Label tab for special control surfaces (D-Pad, Touchpad, Scrollbar, Group)
-        // (Super Gesture CAN have label!)
-        boolean isSpecialControl = b != null && (
-                HudButton.WIDGET_DPAD.equals(b.widgetType) ||
-                HudButton.WIDGET_TOUCHPAD.equals(b.widgetType) ||
-                HudButton.WIDGET_SCROLLBAR.equals(b.widgetType) ||
-                HudButton.WIDGET_GROUP.equals(b.widgetType)
-        );
+        boolean isSpecialControl = HudButton.WIDGET_DPAD.equals(b.widgetType)
+                || HudButton.WIDGET_TOUCHPAD.equals(b.widgetType)
+                || HudButton.WIDGET_SCROLLBAR.equals(b.widgetType)
+                || HudButton.WIDGET_GROUP.equals(b.widgetType);
         if (mTabButtons != null && mTabButtons.length > 1) {
             mTabButtons[1].setVisibility(isSpecialControl ? GONE : VISIBLE);
             if (isSpecialControl && mCurrentTab == 1) {
@@ -1368,8 +437,7 @@ public final class HudPropertyInspectorView extends LinearLayout {
             }
         }
 
-        // Hide Event tab entirely for Group (group is just a container)
-        boolean isGroup = b != null && HudButton.WIDGET_GROUP.equals(b.widgetType);
+        boolean isGroup = HudButton.WIDGET_GROUP.equals(b.widgetType);
         if (mTabButtons != null && mTabButtons.length > 2) {
             mTabButtons[2].setVisibility(isGroup ? GONE : VISIBLE);
             if (isGroup && mCurrentTab == 2) {
@@ -1379,158 +447,13 @@ public final class HudPropertyInspectorView extends LinearLayout {
 
         mIsProgrammaticChange = true;
         try {
-            if (mLabelInput != null) mLabelInput.setText(b.label != null ? b.label : "");
-
-            // Sync Label Segmented Pill Switch state (Text vs Vector Icon)
-            boolean hasIcon = b.iconId != null && !HudVectorIcons.ICON_NONE.equals(b.iconId) && !b.iconId.isEmpty();
-            if (mLabelPillText != null && mLabelPillIcon != null) {
-                updateSegmentedPill(mLabelPillText, !hasIcon);
-                updateSegmentedPill(mLabelPillIcon, hasIcon);
-            }
-            if (mTextSectionContainer != null) mTextSectionContainer.setVisibility(!hasIcon ? VISIBLE : GONE);
-            if (mIconSectionContainer != null) mIconSectionContainer.setVisibility(hasIcon ? VISIBLE : GONE);
-            updateAlignButtons();
-
-            int sizeMax = sizeMaxDp(b);
-            mWidthSeekBar.setMax(sizeMax - SIZE_MIN_DP);
-            mHeightSeekBar.setMax(sizeMax - SIZE_MIN_DP);
-            syncSliderAndBadge(mWidthSeekBar, mWidthBadge, b.widthDp, SIZE_MIN_DP, "px");
-            syncSliderAndBadge(mHeightSeekBar, mHeightBadge, b.heightDp, SIZE_MIN_DP, "px");
-            syncSliderAndBadge(mCornerSeekBar, mCornerBadge, b.cornerRadiusDp, 0, "dp");
-            syncSliderAndBadge(mOpacitySeekBar, mOpacityBadge, Math.round(b.opacity * 100), 0, "%");
-            if (mBorderWidthSeekBar != null && mBorderWidthBadge != null) {
-                syncSliderAndBadge(mBorderWidthSeekBar, mBorderWidthBadge, b.borderStrokeWidthDp, 0, "dp");
-            }
-            if (mStyleVariantSection != null) {
-                boolean hasStyleVariant = b != null && (
-                        HudButton.WIDGET_DPAD.equals(b.widgetType) ||
-                        HudButton.WIDGET_TOUCHPAD.equals(b.widgetType) ||
-                        HudButton.WIDGET_SCROLLBAR.equals(b.widgetType)
-                );
-                mStyleVariantSection.setVisibility(hasStyleVariant ? VISIBLE : GONE);
-                updateStyleVariantButtons();
-            }
-
-            // Transform adaptations:
-            boolean isDpad = b != null && HudButton.WIDGET_DPAD.equals(b.widgetType);
-            boolean isScrollbar = b != null && HudButton.WIDGET_SCROLLBAR.equals(b.widgetType);
-
-            // D-Pad has fixed cross shape: hide corner radius & presets
-            // (Scrollbar CAN adjust corner radius!)
-            boolean hideCorners = isDpad;
-            if (mCornerRow != null) mCornerRow.setVisibility(hideCorners ? GONE : VISIBLE);
-            if (mShapeTitle != null) mShapeTitle.setVisibility(hideCorners ? GONE : VISIBLE);
-            if (mShapePickerView != null) mShapePickerView.setVisibility(hideCorners ? GONE : VISIBLE);
-
-            // D-Pad is always 1:1 square: hide height slider (width drives both)
-            if (mHeightRow != null) mHeightRow.setVisibility(isDpad ? GONE : VISIBLE);
-
-            if (mShapePickerView != null) {
-                mShapePickerView.setSelectedShape(b.cornerShape > 0 ? b.cornerShape : HudButton.CORNER_ALL);
-            }
-
-            // Event adaptations:
-            boolean isTouchpadOrScrollbar = b != null && (
-                    HudButton.WIDGET_TOUCHPAD.equals(b.widgetType) ||
-                    HudButton.WIDGET_SCROLLBAR.equals(b.widgetType)
-            );
-            boolean isSuperGesture = b != null && HudButton.WIDGET_SUPER_GESTURE.equals(b.widgetType);
-
-            // Hide standard key binding for Touchpad, Scrollbar, D-Pad, Super Gesture
-            boolean hideStandardKeys = isTouchpadOrScrollbar || isDpad || isSuperGesture;
-            if (mSectionPrimaryAction != null) mSectionPrimaryAction.setVisibility(hideStandardKeys ? GONE : VISIBLE);
-            if (mBtnPickMainAction != null) mBtnPickMainAction.setVisibility(hideStandardKeys ? GONE : VISIBLE);
-            if (mSendModeGroup != null) mSendModeGroup.setVisibility(hideStandardKeys ? GONE : VISIBLE);
-            if (mRepeatSwitch != null) mRepeatSwitch.setVisibility(hideStandardKeys ? GONE : VISIBLE);
-            if (mSectionPopupAction != null) mSectionPopupAction.setVisibility(hideStandardKeys ? GONE : VISIBLE);
-            if (mBtnPickPopupAction != null) mBtnPickPopupAction.setVisibility(hideStandardKeys ? GONE : VISIBLE);
-            if (mSectionLongPressAction != null) mSectionLongPressAction.setVisibility(hideStandardKeys ? GONE : VISIBLE);
-            if (mBtnPickLongPressAction != null) mBtnPickLongPressAction.setVisibility(hideStandardKeys ? GONE : VISIBLE);
-            if (mLongPressDelayRow != null) mLongPressDelayRow.setVisibility(hideStandardKeys ? GONE : VISIBLE);
-
-            if (mBtnPickMainAction != null) {
-                mBtnPickMainAction.setText(formatActionBadge(b.action));
-            }
-            if (mBtnPickPopupAction != null) {
-                mBtnPickPopupAction.setText(formatActionBadge(b.popupAction));
-            }
-            if (mBtnPickLongPressAction != null) {
-                mBtnPickLongPressAction.setText(formatActionBadge(b.longPressAction));
-            }
-
-            if (mSendOnRelease != null) {
-                mSendOnRelease.setChecked(b.sendOnRelease);
-                mSendImmediately.setChecked(!b.sendOnRelease);
-            }
-            if (mRepeatSwitch != null && b.action != null) {
-                mRepeatSwitch.setChecked(b.action.repeat);
-            }
-            if (mHapticSwitch != null) {
-                mHapticSwitch.setChecked(b.hapticEnabled);
-            }
-
-            boolean isSuper = HudButton.WIDGET_SUPER_GESTURE.equals(b.widgetType)
-                    || HudButton.WIDGET_DPAD.equals(b.widgetType);
-            mSuperGestureOptions.setVisibility(isSuper ? VISIBLE : GONE);
-            if (isSuper) {
-                String prefix = getContext().getString(isDpad ? R.string.hud_editor_widget_dpad : R.string.hud_editor_swipe_prefix);
-                mBtnPickSwipeUp.setText(getContext().getString(R.string.hud_editor_direction_action, prefix, getContext().getString(R.string.hud_direction_up), formatActionBadge(b.directionalAction(4))));
-                mBtnPickSwipeDown.setText(getContext().getString(R.string.hud_editor_direction_action, prefix, getContext().getString(R.string.hud_direction_down), formatActionBadge(b.directionalAction(5))));
-                mBtnPickSwipeLeft.setText(getContext().getString(R.string.hud_editor_direction_action, prefix, getContext().getString(R.string.hud_direction_left), formatActionBadge(b.directionalAction(2))));
-                mBtnPickSwipeRight.setText(getContext().getString(R.string.hud_editor_direction_action, prefix, getContext().getString(R.string.hud_direction_right), formatActionBadge(b.directionalAction(3))));
-            }
-
-            boolean isPointer = HudButton.WIDGET_TOUCHPAD.equals(b.widgetType);
-            mTrackPointOptions.setVisibility(isPointer ? VISIBLE : GONE);
+            mTransformTab.bind(b);
+            mLabelTab.bind(b);
+            mEventTab.bind(b);
+            mStyleTab.bind(b);
         } finally {
             mIsProgrammaticChange = false;
         }
-    }
-
-    private String formatActionBadge(HudAction a) {
-        if (a == null) return getContext().getString(R.string.hud_none);
-        switch (a.type) {
-            case HudAction.TYPE_KEY:
-            case HudAction.TYPE_MODIFIER:
-                return a.code > 0 ? labelForEvdev(getContext(), a.code) : getContext().getString(R.string.hud_unassigned);
-            case HudAction.TYPE_COMBO:
-                if (a.comboKeys == null || a.comboKeys.isEmpty()) return getContext().getString(R.string.hud_editor_empty_combo);
-                StringBuilder sb = new StringBuilder();
-                for (int i = 0; i < a.comboKeys.size(); i++) {
-                    if (i > 0) sb.append(" + ");
-                    sb.append(labelForEvdev(getContext(), a.comboKeys.get(i)));
-                }
-                return sb.toString();
-            case HudAction.TYPE_TEXT:
-                return a.text != null && !a.text.isEmpty() ? a.text : getContext().getString(R.string.hud_editor_text);
-            case HudAction.TYPE_SYSTEM:
-                return getContext().getString(R.string.hud_system_action, systemActionLabel(a.systemCommand));
-            default:
-                return a.code > 0 ? labelForEvdev(getContext(), a.code) : getContext().getString(R.string.hud_editor_configured);
-        }
-    }
-
-    private String systemActionLabel(String command) {
-        if (command == null) return getContext().getString(R.string.hud_none);
-        int label;
-        switch (command) {
-            case "toggle_ime": label = R.string.hud_system_soft_keyboard; break;
-            case "toggle_vk": label = R.string.hud_system_virtual_keyboard; break;
-            case "toggle_hud_hidden": label = R.string.hud_system_toggle_hud_hidden; break;
-            case "open_settings": label = R.string.hud_system_settings; break;
-            case "clipboard_push": label = R.string.hud_system_clip_push; break;
-            case "clipboard_pull": label = R.string.hud_system_clip_pull; break;
-            case "mouse_left": label = R.string.hud_system_mouse_left; break;
-            case "mouse_right": label = R.string.hud_system_mouse_right; break;
-            case "mouse_middle": label = R.string.hud_system_mouse_middle; break;
-            case "mouse_scroll_up": label = R.string.hud_system_scroll_up; break;
-            case "mouse_scroll_down": label = R.string.hud_system_scroll_down; break;
-            case "switch_layout_1": label = R.string.hud_layout_1; break;
-            case "switch_layout_2": label = R.string.hud_layout_2; break;
-            case "switch_layout_3": label = R.string.hud_layout_3; break;
-            default: return command;
-        }
-        return getContext().getString(label);
     }
 
     public static String labelForEvdev(Context context, int keycode) {
@@ -1556,16 +479,13 @@ public final class HudPropertyInspectorView extends LinearLayout {
             case 110: return "INS";
             case 111: return "DEL";
             case 58: return "CAPS";
-            // Numbers 1-9, 0
             case 2: return "1"; case 3: return "2"; case 4: return "3";
             case 5: return "4"; case 6: return "5"; case 7: return "6";
             case 8: return "7"; case 9: return "8"; case 10: return "9"; case 11: return "0";
-            // F1 - F12
             case 59: return "F1"; case 60: return "F2"; case 61: return "F3";
             case 62: return "F4"; case 63: return "F5"; case 64: return "F6";
             case 65: return "F7"; case 66: return "F8"; case 67: return "F9";
             case 68: return "F10"; case 87: return "F11"; case 88: return "F12";
-            // Symbols
             case 12: return "-"; case 13: return "=";
             case 26: return "["; case 27: return "]";
             case 43: return "\\"; case 39: return ";";
@@ -1588,16 +508,12 @@ public final class HudPropertyInspectorView extends LinearLayout {
         }
     }
 
-    private interface ValueConsumer {
-        void accept(int val);
-    }
-
     private static final class Dots2x2View extends View {
         private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
         Dots2x2View(Context context) {
             super(context);
-            mPaint.setColor(COLOR_TEXT_MUTED);
+            mPaint.setColor(HudInspectorUi.COLOR_TEXT_MUTED);
             mPaint.setStyle(Paint.Style.FILL);
         }
 

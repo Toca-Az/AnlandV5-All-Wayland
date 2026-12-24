@@ -1133,6 +1133,6 @@ final class ImmersiveMode implements InputGrabTransport.Listener {
     }
 
     private void toast(String text) {
-        Toast.makeText(ctx, text, Toast.LENGTH_SHORT).show();
+        EditorialUi.showToast(ctx, text);
     }
 }

@@ -76,27 +76,19 @@ public class MainActivity extends Activity
         return sessionController != null ? sessionController.getClipboard() : null;
     }
 
-    private final TabletBridge tabletBridge = new TabletBridge(new TabletBridge.Host() {
+    private final InputBridgeController inputBridge = new InputBridgeController(new InputBridgeController.Host() {
         @Override public Native getNative() { return MainActivity.this.getNative(); }
-        @Override public float[] convertToNativeCoords(float x, float y) {
-            return MainActivity.this.convertToNativeCoords(x, y);
-        }
-        @Override public void dispatchScreenTouchpad(MotionEvent event) {
-            if (screenTouchpad != null)
-                screenTouchpad.onTouch(event);
-        }
-    });
-    private final TouchLedger forwardedTouches = new TouchLedger(new TouchLedger.Sender() {
-        @Override public void touch(int action, int id, float x, float y) {
-            Native n = getNative();
-            if (n != null)
-                n.sendTouch(action, x, y, id);
-        }
-        @Override public void frame() {
-            Native n = getNative();
-            if (n != null)
-                n.sendTouchFrame();
-        }
+        @Override public View getRootView() { return mRoot; }
+        @Override public CapturedPointerController getPointerController() { return pointerController; }
+        @Override public DisplaySessionController getSessionController() { return sessionController; }
+        @Override public int getViewWidth() { return viewWidth; }
+        @Override public int getViewHeight() { return viewHeight; }
+        @Override public float getSurfaceOffsetX() { return surfaceOffsetX; }
+        @Override public float getSurfaceOffsetY() { return surfaceOffsetY; }
+        @Override public float getSurfaceScale() { return surfaceScale; }
+        @Override public int getPointerViewWidth() { return pointerViewWidth(); }
+        @Override public int getPointerViewHeight() { return pointerViewHeight(); }
+        @Override public void relayout() { MainActivity.this.relayout(); }
     });
     // Media audio focus for this window (volume keys + playback priority).
     private AudioManager mAudioManager;
@@ -129,15 +121,10 @@ public class MainActivity extends Activity
                 }
                 @Override public View getRootView() { return mRoot; }
                 @Override public void dispatchTabletMotion(MotionEvent ev) {
-                    tabletBridge.handleTabletMotionEvent(ev);
+                    inputBridge.tabletBridge.handleTabletMotionEvent(ev);
                 }
                 @Override public void dispatchDesktopTouch(MotionEvent ev) {
-                    if (isTouchpadMode) {
-                        updateTouchpadBounds(null);
-                        tabletBridge.dispatchTouchpadWithoutTablet(ev);
-                    } else {
-                        handleTouchEvent(ev);
-                    }
+                    inputBridge.dispatchDesktopTouch(ev);
                 }
             });
     private final KeyInputDispatcher keyDispatcher = new KeyInputDispatcher(
@@ -167,7 +154,7 @@ public class MainActivity extends Activity
                     return pointerController.handlePointerCaptureBackKey(event);
                 }
                 @Override public boolean isMouseKeyEvent(KeyEvent event) {
-                    return MainActivity.this.isMouseKeyEvent(event);
+                    return inputBridge.isMouseKeyEvent(event);
                 }
                 @Override public boolean superOnKeyDown(int keyCode, KeyEvent event) {
                     return MainActivity.super.onKeyDown(keyCode, event);
@@ -212,13 +199,6 @@ public class MainActivity extends Activity
     public static final String KEY_POINTER_CAPTURE = "pointer_capture";
     public static final String KEY_POINTER_ACCEL = "pointer_acceleration";
 
-    // Routing gate: when on, non-mouse touches go to the on-screen touchpad.
-    private boolean isTouchpadMode = true;
-    private boolean disableMultiFingerGestures = false;
-    // The two touch devices, same gesture logic, different input space (see
-    // Touchpad): the on-screen one reads the screen, the captured one reads a
-    // physical pad's own coordinate range.
-    private Touchpad screenTouchpad;
     private final CapturedPointerController pointerController = new CapturedPointerController(
             new CapturedPointerController.Host() {
                 @Override public Context getContext() { return MainActivity.this; }
@@ -231,42 +211,30 @@ public class MainActivity extends Activity
                 @Override public float getPointerOriginY() { return pointerOriginY(); }
                 @Override public float getPointerScaleX() { return pointerScaleX(); }
                 @Override public float getPointerScaleY() { return pointerScaleY(); }
-                @Override public float getTouchpadScrollScale() { return touchpadScrollScale(); }
+                @Override public float getTouchpadScrollScale() { return inputBridge.touchpadScrollScale(); }
                 @Override public boolean isMouseKeyEvent(KeyEvent event) {
-                    return MainActivity.this.isMouseKeyEvent(event);
+                    return inputBridge.isMouseKeyEvent(event);
                 }
                 @Override public boolean containsTabletPointer(MotionEvent event) {
                     return TabletBridge.containsTabletPointer(event);
                 }
                 @Override public void handleTabletMotionEvent(MotionEvent event) {
-                    tabletBridge.handleTabletMotionEvent(event);
+                    inputBridge.tabletBridge.handleTabletMotionEvent(event);
                 }
                 @Override public void releaseAllMouseButtons() {
-                    MainActivity.this.releaseAllMouseButtons();
+                    inputBridge.releaseAllMouseButtons();
                 }
                 @Override public void updateMouseButtonStateFromEvent(MotionEvent event) {
-                    MainActivity.this.updateMouseButtonStateFromEvent(event);
+                    inputBridge.updateMouseButtonStateFromEvent(event);
                 }
                 @Override public void updateTouchpadButtonStateFromEvent(MotionEvent event) {
-                    MainActivity.this.updateTouchpadButtonStateFromEvent(event);
+                    inputBridge.updateTouchpadButtonStateFromEvent(event);
                 }
-                @Override public void resetLastTouchpadBtnPressed() { lastTouchpadBtnPressed = 0; }
+                @Override public void resetLastTouchpadBtnPressed() { inputBridge.resetLastTouchpadBtnPressed(); }
                 @Override public void runOnUiThread(Runnable action) {
                     MainActivity.this.runOnUiThread(action);
                 }
             });
-
-    private boolean pointerAccelEnabled = false;
-    private float touchpadScrollSpeed = Touchpad.DEFAULT_SCROLL_SPEED;
-    private boolean touchpadScrollReversed = false;
-
-    // Single-button (clickpad) touchpads report every physical press as
-    // BUTTON_PRIMARY and cannot tell left from right. On press we ask the
-    // Touchpad for the pressing finger (the slowest contact, held still to click)
-    // and pick left/right from its position, latching the choice here for the
-    // whole press. Release always drops the latched button, so a finger drifting
-    // across the midline before lift-off cannot strand a held button.
-    private int lastTouchpadBtnPressed = 0;
 
     // Immersive mode: a root helper grabs the physical input devices so nothing
     // reaches Android at all, and their events are replayed onto the desktop
@@ -319,10 +287,9 @@ public class MainActivity extends Activity
             // The producer connection is gone: every consumer var regresses to 0.
             // The producer resends the current value once it reconnects.
             releaseAllForwardedKeys();
-            releaseAllMouseButtons();
-            forwardedTouches.releaseAll();
-            tabletBridge.cancelAll(SystemClock.uptimeMillis());
-            tabletBridge.resetIdentitySession();
+            inputBridge.releaseAllMouseButtons();
+            inputBridge.releaseScreenTouches();
+            inputBridge.tabletBridge.resetIdentitySession();
             pointerController.resetCaptureMouseForced();
             if (mRoot != null)
                 mRoot.post(pointerController::syncPointerCapture);
@@ -356,8 +323,8 @@ public class MainActivity extends Activity
             Native n = getNative();
             if (n != null) n.setFocused(false);
             grabbedTouchRouter.cancelOverlayTouches();
-            tabletBridge.cancelAll(SystemClock.uptimeMillis());
-            releaseAllMouseButtons();
+            inputBridge.tabletBridge.cancelAll(SystemClock.uptimeMillis());
+            inputBridge.releaseAllMouseButtons();
         }
         Clipboard cb = getClipboard();
         if (hasFocus && cb != null) {
@@ -378,13 +345,18 @@ public class MainActivity extends Activity
             displayFailed = true;
             Log.e(TAG, "HDR display connection rejected: " + error);
             stopNativePipeline();
-            new android.app.AlertDialog.Builder(this)
-                    .setTitle(R.string.hdr_error_title)
-                    .setMessage(error == 1 ? R.string.hdr_error_unsupported
-                                          : R.string.hdr_error_surface)
-                    .setCancelable(false)
-                    .setPositiveButton(android.R.string.ok, (dialog, which) -> finish())
-                    .show();
+            View dialogView = android.view.LayoutInflater.from(this).inflate(R.layout.dialog_editorial_info, null);
+            ((android.widget.TextView) dialogView.findViewById(R.id.txt_dialog_title)).setText(R.string.hdr_error_title);
+            ((android.widget.TextView) dialogView.findViewById(R.id.txt_dialog_message)).setText(
+                    error == 1 ? R.string.hdr_error_unsupported : R.string.hdr_error_surface);
+            android.widget.Button ok = dialogView.findViewById(R.id.btn_dialog_primary);
+            ok.setText(android.R.string.ok);
+            android.app.AlertDialog dialog = EditorialUi.showDialog(this, dialogView, 440, 0);
+            dialog.setCancelable(false);
+            ok.setOnClickListener(v -> {
+                dialog.dismiss();
+                finish();
+            });
         });
     }
 
@@ -398,21 +370,21 @@ public class MainActivity extends Activity
     }
 
     private void detachNativeSurface() {
-        tabletBridge.cancelAll(SystemClock.uptimeMillis());
+        inputBridge.tabletBridge.cancelAll(SystemClock.uptimeMillis());
         grabbedTouchRouter.cancelOverlayTouches();
         if (sessionController != null) {
             sessionController.detachNativeSurface();
         }
-        tabletBridge.resetIdentitySession();
+        inputBridge.tabletBridge.resetIdentitySession();
     }
 
     private void stopNativePipeline() {
-        tabletBridge.cancelAll(SystemClock.uptimeMillis());
+        inputBridge.tabletBridge.cancelAll(SystemClock.uptimeMillis());
         grabbedTouchRouter.cancelOverlayTouches();
         if (sessionController != null) {
             sessionController.stopNativePipeline();
         }
-        tabletBridge.resetIdentitySession();
+        inputBridge.tabletBridge.resetIdentitySession();
     }
 
     private final Handler lifecycleHandler = new Handler(Looper.getMainLooper());
@@ -505,16 +477,15 @@ public class MainActivity extends Activity
             @Override public void onBeforeReconnect() {
                 pointerController.ensurePointerPosition();
                 applyCameraState();
-                tabletBridge.cancelAll(SystemClock.uptimeMillis());
                 releaseScreenTouches();
-                tabletBridge.resetIdentitySession();
+                inputBridge.tabletBridge.resetIdentitySession();
             }
             @Override public void onAfterReconnect() {
                 applyMicState();
                 applyAudioLatency();
                 applyAudioKeepalive();
             }
-            @Override public void onTouchpadBoundsUpdate() { updateTouchpadBounds(null); }
+            @Override public void onTouchpadBoundsUpdate() { inputBridge.updateTouchpadBounds(null); }
             @Override public void onWindowRegistrationNeeded() { registerWindow(); }
         }, settingsStore, lifecycleHandler);
 
@@ -574,7 +545,7 @@ public class MainActivity extends Activity
                 // HUD children otherwise receive stylus DOWN first and can
                 // turn it into a mouse click. Route the pen at the window edge,
                 // then let only the remaining finger pointers reach the views.
-                tabletBridge.handleTabletMotionEvent(event);
+                inputBridge.tabletBridge.handleTabletMotionEvent(event);
                 MotionEvent fingers = TabletBridge.filterTabletPointers(event, false);
                 if (fingers == null)
                     return true;
@@ -594,7 +565,7 @@ public class MainActivity extends Activity
 
                 // Hover and button samples can be consumed by a HUD child just
                 // like touch DOWN; deliver the pen first at the window edge.
-                tabletBridge.handleTabletMotionEvent(event);
+                inputBridge.tabletBridge.handleTabletMotionEvent(event);
                 MotionEvent fingers = TabletBridge.filterTabletPointers(event, false);
                 if (fingers == null)
                     return true;
@@ -617,11 +588,7 @@ public class MainActivity extends Activity
             @Override
             public void dispatchPointerCaptureChanged(boolean hasCapture) {
                 super.dispatchPointerCaptureChanged(hasCapture);
-                tabletBridge.cancelAll(SystemClock.uptimeMillis());
-                if (!hasCapture) {
-                    releaseAllMouseButtons();
-                    pointerController.resetCapturedTouchpadGesture();
-                }
+                inputBridge.onPointerCaptureChanged(hasCapture);
             }
         };
         root.addView(surfaceView, new FrameLayout.LayoutParams(
@@ -715,22 +682,18 @@ public class MainActivity extends Activity
             public void onClipboardPush() {
                 Clipboard cb = getClipboard();
                 if (cb != null && cb.forcePushClipboard()) {
-                    android.widget.Toast.makeText(MainActivity.this,
-                            R.string.hud_clip_pushed, android.widget.Toast.LENGTH_SHORT).show();
+                    EditorialUi.showToast(MainActivity.this, R.string.hud_clip_pushed);
                 } else {
-                    android.widget.Toast.makeText(MainActivity.this,
-                            R.string.hud_clip_empty, android.widget.Toast.LENGTH_SHORT).show();
+                    EditorialUi.showToast(MainActivity.this, R.string.hud_clip_empty);
                 }
             }
             @Override
             public void onClipboardPull() {
                 Clipboard cb = getClipboard();
                 if (cb != null && cb.applyRemoteClipboard()) {
-                    android.widget.Toast.makeText(MainActivity.this,
-                            R.string.hud_clip_pulled, android.widget.Toast.LENGTH_SHORT).show();
+                    EditorialUi.showToast(MainActivity.this, R.string.hud_clip_pulled);
                 } else {
-                    android.widget.Toast.makeText(MainActivity.this,
-                            R.string.hud_clip_remote_empty, android.widget.Toast.LENGTH_SHORT).show();
+                    EditorialUi.showToast(MainActivity.this, R.string.hud_clip_remote_empty);
                 }
             }
         });
@@ -781,10 +744,7 @@ public class MainActivity extends Activity
 
         // ===== 加载触摸板设置 =====
         sessionController.switchSessionIfNeeded();
-        isTouchpadMode = settingsStore.isTouchpadMode();
-        screenTouchpad = new Touchpad(this, new TouchpadOutput(true), true);
-        pointerController.initTouchpad(new Touchpad(this, new TouchpadOutput(false), false));
-        applyTouchpadPrefs(settingsStore.raw());
+        inputBridge.initTouchpads(this, settingsStore.raw());
         updateDisplayRotation();
         // Never starts a session by itself: the user has to enable it in Settings
         // and press the key they bound to it.
@@ -919,121 +879,6 @@ public class MainActivity extends Activity
      * screen pixels and do not depend on the pad's own coordinate range, so that
      * instance's recognized motion is dropped rather than applied twice.
      */
-    private final class TouchpadOutput implements Touchpad.Output {
-        private final boolean emitMotion;
-
-        TouchpadOutput(boolean emitMotion) {
-            this.emitMotion = emitMotion;
-        }
-
-        @Override
-        public void onMotion(float dx, float dy) {
-            if (emitMotion)
-                pointerController.movePointerBy(dx, dy);
-        }
-
-        @Override
-        public void onScroll(int axis, float value) {
-            Native n = getNative();
-            if (n != null)
-                n.sendMouseScroll(axis, value);
-        }
-
-        @Override
-        public void onButton(int button, boolean pressed) {
-            Native n = getNative();
-            if (n != null)
-                n.sendMouseButton(button, pressed);
-        }
-
-        @Override
-        public void onTouch(int action, int pointerId, float x, float y) {
-            Native n = getNative();
-            if (n == null)
-                return;
-            float[] coords = convertToNativeCoords(x, y);
-            n.sendTouch(action, coords[0], coords[1], pointerId);
-        }
-
-        @Override
-        public void onTouchFrame() {
-            Native n = getNative();
-            if (n != null)
-                n.sendTouchFrame();
-        }
-
-        @Override
-        public float cursorX() {
-            return pointerController.getPointerX();
-        }
-
-        @Override
-        public float cursorY() {
-            return pointerController.getPointerY();
-        }
-    }
-
-    /**
-     * Push the touchpad tuning preferences to both instances. Called from onCreate
-     * and again on resume, so edits made in Settings take effect on return.
-     */
-    private void applyTouchpadPrefs(SharedPreferences prefs) {
-        float capturedTouchpadAccel = Math.max(0.5f,
-                Math.min(10.0f, prefs.getFloat(KEY_MOUSE_ACCEL, 1.0f)));
-        float evdevMouseSpeed = Math.max(0.5f,
-                Math.min(10.0f, prefs.getFloat(KEY_EVDEV_MOUSE_SPEED, DEFAULT_EVDEV_MOUSE_SPEED)));
-        pointerAccelEnabled = prefs.getBoolean(KEY_POINTER_ACCEL, false);
-        touchpadScrollSpeed = Math.max(0.05f,
-                Math.min(5.0f, prefs.getFloat(KEY_SCROLL_SPEED, Touchpad.DEFAULT_SCROLL_SPEED)));
-        touchpadScrollReversed = prefs.getBoolean(KEY_SCROLL_REVERSE, false);
-        disableMultiFingerGestures = prefs.getBoolean(KEY_DISABLE_MULTI_FINGER_GESTURES, false);
-        pointerController.applyPrefs(prefs, capturedTouchpadAccel, evdevMouseSpeed, pointerAccelEnabled);
-        applyTouchpadPrefs(prefs, screenTouchpad);
-        applyTouchpadPrefs(prefs, pointerController.getCapturedTouchpad());
-    }
-
-    /** The same tuning for one pad, so an immersive session's pad shares it. */
-    private void applyTouchpadPrefs(SharedPreferences prefs, Touchpad pad) {
-        if (pad == null)
-            return;
-        // Physical pads retain taps by default. Only a stream committed to
-        // scrolling (or explicitly disabled taps) suppresses synthetic clicks.
-        if (pad != screenTouchpad)
-            pad.setTapFilter(prefs.getBoolean(KEY_PAD_TAP, true),
-                    prefs.getInt(KEY_PAD_SCROLL_GUARD_MS, 0),
-                    false);
-        pad.setAccelStrength(Math.max(0.5f,
-                Math.min(10.0f, prefs.getFloat(KEY_MOUSE_ACCEL, 1.0f))));
-        pad.setAccelEnabled(pointerAccelEnabled);
-        pad.setScrollSpeed(prefs.getFloat(KEY_SCROLL_SPEED,
-                Touchpad.DEFAULT_SCROLL_SPEED));
-        pad.setScrollReversed(prefs.getBoolean(KEY_SCROLL_REVERSE, false));
-        pad.setGestureThresholds(
-                prefs.getFloat(KEY_SCROLL_THRESHOLD,
-                        Touchpad.DEFAULT_SCROLL_THRESHOLD_FACTOR),
-                prefs.getFloat(KEY_MOVE_THRESHOLD,
-                        Touchpad.DEFAULT_MOVE_THRESHOLD_FACTOR));
-        pad.setGestureScale(prefs.getFloat(KEY_GESTURE_SCALE,
-                Touchpad.DEFAULT_GESTURE_SCALE));
-        pad.setMultiFingerGesturesDisabled(
-                prefs.getBoolean(KEY_DISABLE_MULTI_FINGER_GESTURES, false));
-    }
-
-    /**
-     * Keep both instances' coordinate spaces current. The on-screen touchpad reads
-     * the view itself, so its input space is the output; a physical pad's is its own
-     * motion range, looked up once per device.
-     */
-    private void updateTouchpadBounds(MotionEvent capturedEvent) {
-        int width = pointerViewWidth();
-        int height = pointerViewHeight();
-        if (screenTouchpad != null) {
-            screenTouchpad.setInputBounds(0f, 0f, width, height);
-            screenTouchpad.setOutputSize(width, height);
-        }
-        pointerController.updateCapturedTouchpadBounds(capturedEvent, width, height);
-    }
-
     /** Called from the native event thread when the producer sets a consumer var. */
     public void nativeSetConsumerVar(int var, int value) {
         pointerController.onConsumerVar(var, value);
@@ -1124,7 +969,7 @@ public class MainActivity extends Activity
         immersiveHudTouch = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                 .getBoolean(ImmersiveMode.KEY_HUD_TOUCH, ImmersiveMode.DEFAULT_HUD_TOUCH);
 
-        tabletBridge.registerDeviceListener(this, lifecycleHandler);
+        inputBridge.tabletBridge.registerDeviceListener(this, lifecycleHandler);
 
         requestMediaAudioFocus();
 
@@ -1180,8 +1025,8 @@ public class MainActivity extends Activity
         }
 
         // ===== 重新读取触摸板设置 =====
-        isTouchpadMode = settingsStore.isTouchpadMode();
-        applyTouchpadPrefs(settingsStore.raw());
+        inputBridge.setTouchpadMode(settingsStore.isTouchpadMode());
+        inputBridge.applyTouchpadPrefs(settingsStore.raw());
         // A manual Back-key release lasts until the next click or lifecycle
         // transition. Returning from Settings starts a fresh capture session.
         pointerController.clearSuppressed();
@@ -1208,8 +1053,8 @@ public class MainActivity extends Activity
         mResumed = false;
         automaticImmersive.cancel();
         lifecycleHandler.removeCallbacks(automaticImmersiveEntry);
-        tabletBridge.cancelAll(SystemClock.uptimeMillis());
-        tabletBridge.unregisterDeviceListener();
+        inputBridge.tabletBridge.cancelAll(SystemClock.uptimeMillis());
+        inputBridge.tabletBridge.unregisterDeviceListener();
         lifecycleHandler.removeCallbacks(delayedFocusStop);
         lifecycleHandler.removeCallbacks(delayedSurfaceStop);
         // A session must never outlive the foreground: leaving the input devices
@@ -1266,8 +1111,8 @@ public class MainActivity extends Activity
         automaticImmersive.cancel();
         lifecycleHandler.removeCallbacks(automaticImmersiveEntry);
         abandonMediaAudioFocus();
-        tabletBridge.cancelAll(SystemClock.uptimeMillis());
-        tabletBridge.unregisterDeviceListener();
+        inputBridge.tabletBridge.cancelAll(SystemClock.uptimeMillis());
+        inputBridge.tabletBridge.unregisterDeviceListener();
         if (immersive != null) immersive.stop();
         OplusRefreshRateLease.release(this);
         // Before the pipeline stops: a key this window forwarded and never saw
@@ -1395,7 +1240,7 @@ public class MainActivity extends Activity
         scheduleAutomaticImmersiveEntry();
 
         // ===== 更新屏幕尺寸并重置平滑状态 =====
-        updateTouchpadBounds(null);
+        inputBridge.updateTouchpadBounds(null);
         if (mRoot != null) {
             mRoot.post(pointerController::syncPointerCapture);
             if (sessionController != null) {
@@ -1433,7 +1278,7 @@ public class MainActivity extends Activity
                     applyImeInset(insets);
                 else
                     relayout();
-                updateTouchpadBounds(null);
+                inputBridge.updateTouchpadBounds(null);
                 if (mHudOverlay != null)
                     mHudOverlay.rebuildActiveLayout();
                 if (virtualKeyboardView != null)
@@ -1701,17 +1546,17 @@ public class MainActivity extends Activity
     @Override
     public void onEvdevTabletSample(int helperDevice, EvdevTabletState.Sample sample,
                                    float viewX, float viewY) {
-        tabletBridge.onEvdevTabletSample(helperDevice, sample, viewX, viewY);
+        inputBridge.tabletBridge.onEvdevTabletSample(helperDevice, sample, viewX, viewY);
     }
 
     @Override
     public void cancelEvdevTabletDevice(int helperDevice, long timeMsec) {
-        tabletBridge.cancelEvdevTabletDevice(helperDevice, timeMsec);
+        inputBridge.tabletBridge.cancelEvdevTabletDevice(helperDevice, timeMsec);
     }
 
     @Override
     public void cancelEvdevTabletTools(long timeMsec) {
-        tabletBridge.cancelEvdevTabletTools(timeMsec);
+        inputBridge.tabletBridge.cancelEvdevTabletTools(timeMsec);
     }
 
     private boolean isOverlayControlAt(float x, float y) {
@@ -1726,7 +1571,7 @@ public class MainActivity extends Activity
     public void onTouchscreenGrabChanged(boolean grabbed) {
         if (touchscreenGrabbed == grabbed)
             return;
-        tabletBridge.cancelAll(SystemClock.uptimeMillis());
+        inputBridge.tabletBridge.cancelAll(SystemClock.uptimeMillis());
         // The Android contact ids and the helper's slots belong to different
         // streams. End the old stream before accepting any of the new one.
         releaseScreenTouches();
@@ -1734,24 +1579,13 @@ public class MainActivity extends Activity
     }
 
     private void releaseScreenTouches() {
-        // The grab flapped: both streams start over, so no pointer id from the
-        // previous one may keep a HUD control latched.
         grabbedTouchRouter.cancelOverlayTouches();
-        forwardedTouches.releaseAll();
-        if (screenTouchpad != null)
-            screenTouchpad.cancel();
+        inputBridge.releaseScreenTouches();
     }
 
-    /**
-     * A {@link Touchpad} for a grabbed physical pad. Its recognized motion is the
-     * cursor here (emitMotion), unlike Android's captured pad, whose movement
-     * comes from the driver's own relative axes; and its taps are the only click
-     * source, since the tap-to-click Android would have done is bypassed.
-     */
     @Override
     public Touchpad newGrabbedPad() {
-        Touchpad pad = new Touchpad(this, new TouchpadOutput(true), true);
-        applyTouchpadPrefs(getSharedPreferences(PREFS_NAME, MODE_PRIVATE), pad);
+        Touchpad pad = inputBridge.newGrabbedPad(this, getSharedPreferences(PREFS_NAME, MODE_PRIVATE));
         pad.setOutputSize(pointerViewWidth(), pointerViewHeight());
         return pad;
     }
@@ -1787,7 +1621,7 @@ public class MainActivity extends Activity
 
     @Override
     public void onImmersiveChanged(boolean active) {
-        tabletBridge.cancelAll(SystemClock.uptimeMillis());
+        inputBridge.tabletBridge.cancelAll(SystemClock.uptimeMillis());
         immersiveActive = active;
         if (active) {
             automaticImmersive.cancel();
@@ -1815,79 +1649,13 @@ public class MainActivity extends Activity
     // ================================================================
     @Override
     public boolean onTouchEvent(MotionEvent event) {
-        if (touchscreenGrabbed && event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN))
-            return true; // Android may still dispatch the tail queued before EVIOCGRAB.
-        tabletBridge.handleTabletMotionEvent(event);
-        boolean mouseEvent = isMouseEvent(event);
-        if (mouseEvent && event.getActionMasked() == MotionEvent.ACTION_DOWN
-                && pointerController.pointerCaptureWanted() && mRoot != null
-                && !mRoot.hasPointerCapture()) {
-            // A Back-key release leaves the pointer free long enough for the user
-            // to move/click normally; the next click starts a new capture session.
-            pointerController.requestPointerCaptureAfterClick();
-        }
-
-        // ===== 触摸板模式优先处理（仅针对非鼠标触摸事件） =====
-        if (isTouchpadMode && !mouseEvent) {
-            // Bounds are refreshed here as well as in surfaceChanged: the IME inset
-            // resizes the surface without going through it on every path.
-            updateTouchpadBounds(null);
-            tabletBridge.dispatchTouchpadWithoutTablet(event);
-            return true;
-        }
-
-        if (mouseEvent) {
-            int cls = event.getClassification();
-            if (cls == CLASSIFICATION_TWO_FINGER_SWIPE)
-                return handleTouchpadScroll(event);
-            if (cls == CLASSIFICATION_MULTI_FINGER_SWIPE || cls == CLASSIFICATION_PINCH)
-                return disableMultiFingerGestures || handleTouchEvent(event);
-            return handleMouseEvent(event);
-        }
-        return handleTouchEvent(event);
+        return inputBridge.handleTouchEventFromActivity(event, touchscreenGrabbed);
     }
 
     @Override
     public boolean onGenericMotionEvent(MotionEvent event) {
-        if (TabletBridge.containsTabletPointer(event)) {
-            tabletBridge.handleTabletMotionEvent(event);
+        if (inputBridge.handleGenericMotionEventFromActivity(event)) {
             return true;
-        }
-        if (isMouseEvent(event)) {
-            int action = event.getActionMasked();
-            if (action == MotionEvent.ACTION_BUTTON_PRESS
-                    && pointerController.pointerCaptureWanted() && mRoot != null
-                    && !mRoot.hasPointerCapture()) {
-                pointerController.requestPointerCaptureAfterClick();
-            }
-            if (action == MotionEvent.ACTION_HOVER_MOVE) {
-                float[] nativeCoords = convertToNativeCoords(event.getX(), event.getY());
-                pointerController.setPointerPosition(event.getX(), event.getY());
-                Native n = getNative();
-                if (n != null) {
-                    n.sendMouseMotion(nativeCoords[0], nativeCoords[1],
-                                      event.getAxisValue(MotionEvent.AXIS_RELATIVE_X),
-                                      event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y));
-                }
-                return true;
-            }
-            if (action == MotionEvent.ACTION_SCROLL) {
-                float vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL);
-                float hScroll = event.getAxisValue(MotionEvent.AXIS_HSCROLL);
-                Native n = getNative();
-                if (n != null) {
-                    if (vScroll != 0)
-                        n.sendMouseScroll(0, -vScroll * 10);
-                    if (hScroll != 0)
-                        n.sendMouseScroll(1, hScroll * 10);
-                }
-                return true;
-            }
-            if (action == MotionEvent.ACTION_BUTTON_PRESS
-                    || action == MotionEvent.ACTION_BUTTON_RELEASE) {
-                updateMouseButtonStateFromEvent(event);
-                return true;
-            }
         }
         return super.onGenericMotionEvent(event);
     }
@@ -1902,10 +1670,6 @@ public class MainActivity extends Activity
         return keyDispatcher.onKeyDown(keyCode, event);
     }
 
-    // Some OEM ROMs (notably Xiaomi/HyperOS) dispatch Back via onBackPressed()
-    // instead of onKeyDown(). Release an active pointer capture here; otherwise
-    // keep swallowing Back (same approach as Termux-X11) so the Activity does not
-    // unexpectedly finish via gesture navigation.
     @Override
     public void onBackPressed() {
         keyDispatcher.onBackPressed();
@@ -1920,33 +1684,6 @@ public class MainActivity extends Activity
         return keyDispatcher.onKeyUp(keyCode, event);
     }
 
-    private static final int CLASSIFICATION_TWO_FINGER_SWIPE = 3;
-    private static final int CLASSIFICATION_MULTI_FINGER_SWIPE = 4;
-    private static final int CLASSIFICATION_PINCH = 5;
-
-    private int savedBS = 0;
-
-    private static final int[][] BUTTON_MAP = {
-        {MotionEvent.BUTTON_PRIMARY,   0x110}, // BTN_LEFT
-        {MotionEvent.BUTTON_SECONDARY, 0x111}, // BTN_RIGHT
-        {MotionEvent.BUTTON_TERTIARY,  0x112}, // BTN_MIDDLE
-        {MotionEvent.BUTTON_BACK,      0x113}, // BTN_SIDE
-        {MotionEvent.BUTTON_FORWARD,   0x114}, // BTN_EXTRA
-    };
-
-    private void updateMouseButtonState(int currentBS) {
-        Native n = getNative();
-        for (int[] btn : BUTTON_MAP) {
-            boolean wasDown = (savedBS & btn[0]) != 0;
-            boolean isDown  = (currentBS & btn[0]) != 0;
-            if (wasDown != isDown && n != null)
-                n.sendMouseButton(btn[1], isDown);
-        }
-        savedBS = currentBS;
-    }
-
-    // ACTION_BUTTON_RELEASE may report a stale buttonState on some touchpad
-    // drivers. Use the explicit action button as a correction when available.
     /** Effective button bitmask, correcting PRESS/RELEASE actions against getButtonState. */
     static int effectiveButtonState(MotionEvent event) {
         int buttonState = event.getButtonState();
@@ -1958,227 +1695,7 @@ public class MainActivity extends Activity
         return buttonState;
     }
 
-    private void updateMouseButtonStateFromEvent(MotionEvent event) {
-        updateMouseButtonState(effectiveButtonState(event));
-    }
-
-    /**
-     * Touchpad button state with clickpad left/right resolution. Reached only for
-     * SOURCE_TOUCHPAD events in capture mode. A single-button pad reports every
-     * press as BUTTON_PRIMARY, so on PRESS the Touchpad picks the pressing finger
-     * (the slowest contact) and returns left/right from its position; that choice
-     * is latched in {@link #lastTouchpadBtnPressed}. On RELEASE the latch is
-     * dropped regardless of where the finger now rests, so a finger drifting
-     * across the midline cannot strand a held button.
-     */
-    private void updateTouchpadButtonStateFromEvent(MotionEvent event) {
-        int action = event.getActionMasked();
-        int bs = event.getButtonState();
-        if (action == MotionEvent.ACTION_BUTTON_PRESS) {
-            int wire = pointerController.clickpadButton(event);
-            lastTouchpadBtnPressed = (wire == 0x111) // BTN_RIGHT
-                    ? MotionEvent.BUTTON_SECONDARY : MotionEvent.BUTTON_PRIMARY;
-            bs &= ~(MotionEvent.BUTTON_PRIMARY | MotionEvent.BUTTON_SECONDARY);
-            bs |= lastTouchpadBtnPressed;
-        } else if (action == MotionEvent.ACTION_BUTTON_RELEASE) {
-            // Release exactly what we pressed: the latch, not the current position.
-            bs &= ~(MotionEvent.BUTTON_PRIMARY | MotionEvent.BUTTON_SECONDARY);
-            lastTouchpadBtnPressed = 0;
-        } else if (lastTouchpadBtnPressed != 0) {
-            // While held, keep the latched button instead of the hardware's
-            // generic primary so the compositor sees a consistent left/right.
-            bs &= ~(MotionEvent.BUTTON_PRIMARY | MotionEvent.BUTTON_SECONDARY);
-            bs |= lastTouchpadBtnPressed;
-        }
-        updateMouseButtonState(bs);
-    }
-
-    private void releaseAllMouseButtons() {
-        if (savedBS == 0)
-            return;
-        Native n = getNative();
-        for (int[] btn : BUTTON_MAP) {
-            if ((savedBS & btn[0]) != 0 && n != null)
-                n.sendMouseButton(btn[1], false);
-        }
-        savedBS = 0;
-    }
-
-    /**
-     * Releases keys this window forwarded, for callers that end interception
-     * without a lifecycle transition to hang it off.
-     *
-     * <p>The accessibility service can stop -- the switch turned off, the
-     * activity going away, the system reclaiming it -- between a key's press and
-     * its release. Nothing else lifts a key in that window, so the desktop holds
-     * it down until the user presses that same key again.
-     */
     public void releaseForwardedKeys() {
         releaseAllForwardedKeys();
     }
-
-    private boolean isMouseEvent(MotionEvent event) {
-        int source = event.getSource();
-        if (event.getPointerCount() == 0)
-            return false;
-        int toolType = event.getToolType(Math.min(event.getActionIndex(),
-                event.getPointerCount() - 1));
-        // Pens are sent through the tablet protocol before this mouse/touch split.
-        if (toolType == MotionEvent.TOOL_TYPE_STYLUS
-                || toolType == MotionEvent.TOOL_TYPE_ERASER)
-            return false;
-        if ((source & InputDevice.SOURCE_TOUCHSCREEN) == InputDevice.SOURCE_TOUCHSCREEN)
-            return false;
-        if ((source & InputDevice.SOURCE_MOUSE) != InputDevice.SOURCE_MOUSE)
-            return false;
-        return toolType == MotionEvent.TOOL_TYPE_MOUSE
-            || toolType == MotionEvent.TOOL_TYPE_FINGER;
-    }
-
-    private boolean isMouseKeyEvent(KeyEvent event) {
-        return event.isFromSource(InputDevice.SOURCE_MOUSE)
-                || event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE);
-    }
-
-    private boolean handleMouseEvent(MotionEvent event) {
-        float dx = 0f;
-        float dy = 0f;
-        float[] nativeCoords = convertToNativeCoords(event.getX(), event.getY());
-        if (event.getHistorySize() > 0) {
-            int last = event.getHistorySize() - 1;
-            dx = (event.getX() - event.getHistoricalX(0, last)) * nativeScaleX();
-            dy = (event.getY() - event.getHistoricalY(0, last)) * nativeScaleY();
-        }
-        if (Float.isFinite(event.getX()) && Float.isFinite(event.getY())) {
-            pointerController.setPointerPosition(event.getX(), event.getY());
-        }
-        Native n = getNative();
-        if (n != null) {
-            n.sendMouseMotion(nativeCoords[0], nativeCoords[1], dx, dy);
-        }
-
-        updateMouseButtonStateFromEvent(event);
-        return true;
-    }
-
-    private float touchpadScrollScale() {
-        float nativeScale;
-        boolean stretch = sessionController == null || sessionController.isAutoStretch();
-        int customH = sessionController != null ? sessionController.getCustomScreenHeight() : 0;
-        if (stretch) {
-            nativeScale = (customH > 0 && viewHeight > 0)
-                    ? (float) customH / viewHeight : 0.5f;
-        } else {
-            nativeScale = (surfaceScale > 0f) ? (1.0f / surfaceScale) : 0.5f;
-        }
-        float dir = touchpadScrollReversed ? -1.0f : 1.0f;
-        return nativeScale * touchpadScrollSpeed * 0.4f * dir;
-    }
-
-    private boolean handleTouchpadScroll(MotionEvent event) {
-        Native n = getNative();
-        if (n == null) return true;
-        int action = event.getActionMasked();
-        if (action == MotionEvent.ACTION_MOVE) {
-            float scrollX = 0f;
-            float scrollY = 0f;
-            int historySize = event.getHistorySize();
-            for (int i = 0; i < historySize; i++) {
-                scrollX += event.getHistoricalAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE, i);
-                scrollY += event.getHistoricalAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE, i);
-            }
-            scrollX += event.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE);
-            scrollY += event.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE);
-            float scale = touchpadScrollScale();
-            if (scrollY != 0f)
-                n.sendMouseScroll(0, scrollY * scale);
-            if (scrollX != 0f)
-                n.sendMouseScroll(1, scrollX * scale);
-        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-            n.sendMouseScroll(0, 0f);
-            n.sendMouseScroll(1, 0f);
-        }
-        return true;
-    }
-
-    private boolean handleTouchEvent(MotionEvent event) {
-        int action = event.getActionMasked();
-        int pointerIdx = event.getActionIndex();
-        int pointerId = event.getPointerId(pointerIdx);
-    
-        switch (action) {
-            case MotionEvent.ACTION_DOWN:
-                forwardedTouches.releaseAll();
-                if (TabletBridge.isTabletTool(event.getToolType(pointerIdx)))
-                    return true;
-                // fall through
-            case MotionEvent.ACTION_POINTER_DOWN:
-                if (TabletBridge.isTabletTool(event.getToolType(pointerIdx)))
-                    return true;
-                float[] downCoords = convertToNativeCoords(event.getX(pointerIdx), event.getY(pointerIdx));
-                forwardedTouches.send(0, pointerId, downCoords[0], downCoords[1]);
-                forwardedTouches.frame();
-                return true;
-            
-            case MotionEvent.ACTION_UP:
-            case MotionEvent.ACTION_POINTER_UP:
-                if (TabletBridge.isTabletTool(event.getToolType(pointerIdx)))
-                    return true;
-                float[] upCoords = convertToNativeCoords(event.getX(pointerIdx), event.getY(pointerIdx));
-                forwardedTouches.send(1, pointerId, upCoords[0], upCoords[1]);
-                if (action == MotionEvent.ACTION_UP)
-                    forwardedTouches.releaseAll();
-                forwardedTouches.frame();
-                return true;
-            
-            case MotionEvent.ACTION_MOVE:
-                for (int i = 0; i < event.getPointerCount(); i++) {
-                    if (TabletBridge.isTabletTool(event.getToolType(i)))
-                        continue;
-                    float[] moveCoords = convertToNativeCoords(event.getX(i), event.getY(i));
-                    forwardedTouches.send(2, event.getPointerId(i), moveCoords[0], moveCoords[1]);
-                }
-                forwardedTouches.frame();
-                return true;
-            
-            case MotionEvent.ACTION_CANCEL:
-                forwardedTouches.releaseAll();
-                return true;
-        }
-        return false;
-    }
-    
-    private float nativeScaleX() {
-        boolean stretch = sessionController == null || sessionController.isAutoStretch();
-        int customW = sessionController != null ? sessionController.getCustomScreenWidth() : 0;
-        if (!stretch)
-            return 1.0f / surfaceScale;
-        return (customW > 0 && viewWidth > 0)
-                ? (float) customW / viewWidth : 1.0f;
-    }
-
-    private float nativeScaleY() {
-        boolean stretch = sessionController == null || sessionController.isAutoStretch();
-        int customH = sessionController != null ? sessionController.getCustomScreenHeight() : 0;
-        if (!stretch)
-            return 1.0f / surfaceScale;
-        return (customH > 0 && viewHeight > 0)
-                ? (float) customH / viewHeight : 1.0f;
-    }
-
-    private float[] convertToNativeCoords(float x, float y) {
-        boolean stretch = sessionController == null || sessionController.isAutoStretch();
-        int customW = sessionController != null ? sessionController.getCustomScreenWidth() : 0;
-        if (!stretch && customW > 0 && surfaceScale == 1f
-                && mRoot != null && mRoot.getWidth() > 0 && mRoot.getWidth() != customW) {
-            relayout();
-        }
-        float scaleX = nativeScaleX();
-        float scaleY = nativeScaleY();
-        if (stretch) {
-            return new float[]{x * scaleX, y * scaleY};
-        }
-        return new float[]{(x - surfaceOffsetX) * scaleX, (y - surfaceOffsetY) * scaleY};
-    }
-    
 }

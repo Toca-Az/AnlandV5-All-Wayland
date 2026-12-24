@@ -1326,10 +1326,10 @@ public class SettingsActivity extends Activity {
                 intent.putExtra(Intent.EXTRA_TITLE, "anland-hud-layout-" + (slot + 1) + ".json");
                 startActivityForResult(intent, REQ_EXPORT_HUD_LAYOUT);
             } catch (android.content.ActivityNotFoundException e) {
-                Toast.makeText(this, R.string.toast_no_picker, Toast.LENGTH_SHORT).show();
+                EditorialUi.showToast(this, R.string.toast_no_picker);
             } catch (Exception e) {
                 Log.w(TAG, "HUD export preparation failed", e);
-                Toast.makeText(this, R.string.hud_export_failed, Toast.LENGTH_SHORT).show();
+                EditorialUi.showToast(this, R.string.hud_export_failed);
             }
         });
     }
@@ -1342,7 +1342,7 @@ public class SettingsActivity extends Activity {
         try {
             startActivityForResult(intent, REQ_IMPORT_HUD_LAYOUT);
         } catch (android.content.ActivityNotFoundException e) {
-            Toast.makeText(this, R.string.toast_no_picker, Toast.LENGTH_SHORT).show();
+            EditorialUi.showToast(this, R.string.toast_no_picker);
         }
     }
 
@@ -1351,10 +1351,10 @@ public class SettingsActivity extends Activity {
             if (out == null) throw new java.io.IOException("no output stream");
             out.write(text.getBytes(StandardCharsets.UTF_8));
             out.flush();
-            Toast.makeText(this, R.string.hud_export_done, Toast.LENGTH_SHORT).show();
+            EditorialUi.showToast(this, R.string.hud_export_done);
         } catch (Exception e) {
             Log.w(TAG, "writeTextToUri failed", e);
-            Toast.makeText(this, R.string.hud_export_failed, Toast.LENGTH_SHORT).show();
+            EditorialUi.showToast(this, R.string.hud_export_failed);
         }
     }
 
@@ -1368,10 +1368,10 @@ public class SettingsActivity extends Activity {
                     .putString(AppSettingsStore.KEY_HUD_LAYOUT_PROFILE, profile.toJSON().toString())
                     .putBoolean(AppSettingsStore.KEY_USE_HUD_OVERLAY, true)
                     .apply();
-            Toast.makeText(this, R.string.hud_import_done, Toast.LENGTH_SHORT).show();
+            EditorialUi.showToast(this, R.string.hud_import_done);
         } catch (Exception e) {
             Log.w(TAG, "Invalid HUD layout import", e);
-            Toast.makeText(this, R.string.hud_import_failed, Toast.LENGTH_SHORT).show();
+            EditorialUi.showToast(this, R.string.hud_import_failed);
         }
     }
 
@@ -1388,7 +1388,7 @@ public class SettingsActivity extends Activity {
         if (uri == null) return;
         if (requestCode == REQ_EXPORT_HUD_LAYOUT) {
             if (pendingHudExport == null) {
-                Toast.makeText(this, R.string.hud_export_failed, Toast.LENGTH_SHORT).show();
+                EditorialUi.showToast(this, R.string.hud_export_failed);
             } else {
                 writeTextToUri(uri, pendingHudExport);
                 pendingHudExport = null;
@@ -1396,7 +1396,7 @@ public class SettingsActivity extends Activity {
         } else if (requestCode == REQ_IMPORT_HUD_LAYOUT) {
             String text = readTextFromUri(uri);
             if (text == null) {
-                Toast.makeText(this, R.string.toast_read_failed, Toast.LENGTH_SHORT).show();
+                EditorialUi.showToast(this, R.string.toast_read_failed);
                 return;
             }
             try {
@@ -1408,7 +1408,7 @@ public class SettingsActivity extends Activity {
                     chooseHudImportDestination(document, 0);
                 }
             } catch (Exception e) {
-                Toast.makeText(this, R.string.hud_import_failed, Toast.LENGTH_SHORT).show();
+                EditorialUi.showToast(this, R.string.hud_import_failed);
             }
         }
     }

@@ -135,22 +135,18 @@ final class KeyInputDispatcher {
     void pushClipboardToRemote() {
         Clipboard clipboard = host.getClipboard();
         if (clipboard != null && clipboard.forcePushClipboard()) {
-            Toast.makeText(host.getContext(),
-                    R.string.hud_clip_pushed, Toast.LENGTH_SHORT).show();
+            EditorialUi.showToast(host.getContext(), R.string.hud_clip_pushed);
         } else {
-            Toast.makeText(host.getContext(),
-                    R.string.hud_clip_empty, Toast.LENGTH_SHORT).show();
+            EditorialUi.showToast(host.getContext(), R.string.hud_clip_empty);
         }
     }
 
     void pullClipboardFromRemote() {
         Clipboard clipboard = host.getClipboard();
         if (clipboard != null && clipboard.applyRemoteClipboard()) {
-            Toast.makeText(host.getContext(),
-                    R.string.hud_clip_pulled, Toast.LENGTH_SHORT).show();
+            EditorialUi.showToast(host.getContext(), R.string.hud_clip_pulled);
         } else {
-            Toast.makeText(host.getContext(),
-                    R.string.hud_clip_remote_empty, Toast.LENGTH_SHORT).show();
+            EditorialUi.showToast(host.getContext(), R.string.hud_clip_remote_empty);
         }
     }
 
@@ -164,9 +160,8 @@ final class KeyInputDispatcher {
             hud.requestExit();
         }
         host.applyHudVisibility();
-        Toast.makeText(host.getContext(),
-                next ? R.string.hud_toggled_on : R.string.hud_toggled_off,
-                Toast.LENGTH_SHORT).show();
+        EditorialUi.showToast(host.getContext(),
+                next ? R.string.hud_toggled_on : R.string.hud_toggled_off);
     }
 
     private void executeLocalShortcut(int action) {

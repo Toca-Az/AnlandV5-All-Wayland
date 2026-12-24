@@ -1,9 +1,12 @@
 package com.anland.consumer;
 
+import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.graphics.Typeface;
 import android.view.ContextThemeWrapper;
+import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -17,6 +20,7 @@ import android.widget.SeekBar;
 import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.util.function.IntConsumer;
 
@@ -314,5 +318,114 @@ public final class EditorialUi {
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawableResource(R.drawable.bg_editorial_popup);
         }
+    }
+
+    private static final String EDITORIAL_TOAST_TAG = "anland_editorial_toast";
+
+    public static void showToast(Context ctx, int stringRes) {
+        if (ctx == null) return;
+        showToast(ctx, ctx.getString(stringRes));
+    }
+
+    public static void showToast(Context ctx, CharSequence message) {
+        if (ctx == null || message == null) return;
+        Activity activity = findActivity(ctx);
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()
+                || activity.getWindow() == null
+                || !(activity.getWindow().getDecorView() instanceof ViewGroup)) {
+            Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ViewGroup decor = (ViewGroup) activity.getWindow().getDecorView();
+        decor.post(() -> {
+            if (activity.isFinishing() || activity.isDestroyed()) return;
+            View existing = decor.findViewWithTag(EDITORIAL_TOAST_TAG);
+            if (existing != null) {
+                existing.animate().cancel();
+                decor.removeView(existing);
+            }
+
+            LinearLayout banner = new LinearLayout(activity);
+            banner.setTag(EDITORIAL_TOAST_TAG);
+            banner.setOrientation(LinearLayout.VERTICAL);
+            banner.setBackgroundResource(R.drawable.bg_editorial_popup);
+            banner.setElevation(0f);
+            banner.setClickable(false);
+            banner.setFocusable(false);
+
+            int maxW = Math.min(dp(activity, 440),
+                    activity.getResources().getDisplayMetrics().widthPixels - dp(activity, 48));
+
+            // Top 2dp violet masthead rule
+            View topRule = new View(activity);
+            topRule.setBackgroundColor(activity.getColor(R.color.violet));
+            banner.addView(topRule, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 2)));
+
+            // Compact editorial kicker strip (#F5F2F8)
+            LinearLayout header = new LinearLayout(activity);
+            header.setOrientation(LinearLayout.HORIZONTAL);
+            header.setGravity(Gravity.CENTER_VERTICAL);
+            header.setBackgroundColor(activity.getColor(R.color.paper_nested));
+            header.setPadding(dp(activity, 12), dp(activity, 5), dp(activity, 12), dp(activity, 5));
+
+            TextView kicker = new TextView(activity);
+            kicker.setText("ANLAND // NOTICE");
+            kicker.setTextColor(activity.getColor(R.color.violet));
+            kicker.setTextSize(9.5f);
+            kicker.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            kicker.setLetterSpacing(0.08f);
+            header.addView(kicker, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView bullet = new TextView(activity);
+            bullet.setText("■");
+            bullet.setTextColor(activity.getColor(R.color.smoke));
+            bullet.setTextSize(8.5f);
+            bullet.setPadding(dp(activity, 12), 0, 0, 0);
+            header.addView(bullet, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            banner.addView(header, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            // 1dp hairline divider
+            View hairline = new View(activity);
+            hairline.setBackgroundColor(activity.getColor(R.color.rule));
+            banner.addView(hairline, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(activity, 1))));
+
+            // Message body (#FFFFFF)
+            TextView text = new TextView(activity);
+            text.setText(message);
+            text.setTextColor(activity.getColor(R.color.ink));
+            text.setTextSize(13f);
+            text.setLineSpacing(dp(activity, 2), 1f);
+            text.setPadding(dp(activity, 12), dp(activity, 9), dp(activity, 14), dp(activity, 10));
+            text.setMaxWidth(maxW);
+            text.setMinWidth(Math.min(dp(activity, 220), maxW));
+            banner.addView(text, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            lp.bottomMargin = dp(activity, 40);
+            banner.setAlpha(0f);
+            decor.addView(banner, lp);
+
+            banner.animate().alpha(1f).setDuration(100).withEndAction(() ->
+                    banner.postDelayed(() -> banner.animate().alpha(0f).setDuration(180).withEndAction(() -> {
+                        if (banner.getParent() == decor) decor.removeView(banner);
+                    }).start(), 1800L)).start();
+        });
+    }
+
+    private static Activity findActivity(Context ctx) {
+        while (ctx instanceof ContextWrapper) {
+            if (ctx instanceof Activity) return (Activity) ctx;
+            ctx = ((ContextWrapper) ctx).getBaseContext();
+        }
+        return null;
     }
 }

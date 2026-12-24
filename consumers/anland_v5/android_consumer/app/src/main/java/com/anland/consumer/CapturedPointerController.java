@@ -225,8 +225,7 @@ final class CapturedPointerController {
     }
 
     private void showPointerCaptureReleasedToast() {
-        Toast.makeText(host.getContext(), R.string.pointer_capture_released,
-                Toast.LENGTH_SHORT).show();
+        EditorialUi.showToast(host.getContext(), R.string.pointer_capture_released);
     }
 
     void ensurePointerPosition() {
