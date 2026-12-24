@@ -334,24 +334,11 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
         initViews();
     }
 
-    private static final String PREF_KEY_FLAT_PEWTER_MIGRATED = "hud_clean_slate_migrated_v2";
-
     public void loadProfile() {
         String json = mPrefs.getString(PREF_KEY_PROFILE, null);
         mProfile = HudLayoutProfile.fromJSON(json);
         if (mProfile == null) {
             mProfile = new HudLayoutProfile();
-        }
-        if (!mPrefs.getBoolean(PREF_KEY_FLAT_PEWTER_MIGRATED, false)) {
-            mProfile.applyFlatPewterTheme();
-            try {
-                mPrefs.edit()
-                        .putString(PREF_KEY_PROFILE, mProfile.toJSON().toString())
-                        .putBoolean(PREF_KEY_FLAT_PEWTER_MIGRATED, true)
-                        .apply();
-            } catch (Exception ignored) {
-                mPrefs.edit().putBoolean(PREF_KEY_FLAT_PEWTER_MIGRATED, true).apply();
-            }
         }
         mHudHidden = mPrefs.getBoolean(PREF_KEY_HUD_HIDDEN, false);
         mLayoutSlot = Math.max(0, Math.min(2, mPrefs.getInt(PREF_KEY_LAYOUT_SLOT, 0)));

@@ -118,15 +118,12 @@ public final class HudTouchpadView extends View {
 
         // 1. Flat Neutral Slate Surface
         mPaint.setStyle(Paint.Style.FILL);
-        int baseBg = mModel.bgColor != 0 ? mModel.bgColor : 0xBA3B3F4A;
         int variant = mModel.styleVariant; // 0=Precision Matte, 1=Laptop Trackpad, 2=Glass Outline
 
         if (variant == 2) {
             mPaint.setColor(0x00000000);
         } else {
-            int origAlpha = (baseBg >>> 24);
-            int finalAlpha = Math.round(mModel.opacity * origAlpha);
-            mPaint.setColor((baseBg & 0x00FFFFFF) | (finalAlpha << 24));
+            mPaint.setColor(mModel.resolveFillColor(false));
         }
         canvas.drawRoundRect(mBounds, corner, corner, mPaint);
 
@@ -134,7 +131,7 @@ public final class HudTouchpadView extends View {
         if (mModel.borderStrokeWidthDp > 0) {
             mPaint.setStyle(Paint.Style.STROKE);
             mPaint.setStrokeWidth(Math.max(1, Math.round(mModel.borderStrokeWidthDp * density)));
-            mPaint.setColor(mIsTouching ? 0xFFB87BFF : mModel.borderColor);
+            mPaint.setColor(mIsTouching ? HudButton.DEFAULT_TOUCH_ACCENT_COLOR : mModel.resolveBorderColor());
             canvas.drawRoundRect(mBounds, corner, corner, mPaint);
         }
 

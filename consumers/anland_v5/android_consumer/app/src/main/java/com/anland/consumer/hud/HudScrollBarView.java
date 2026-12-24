@@ -84,24 +84,21 @@ public final class HudScrollBarView extends View {
 
         // 1. Flat Background Track
         mPaint.setStyle(Paint.Style.FILL);
-        int baseBg = mModel.bgColor != 0 ? mModel.bgColor : 0xBA3B3F4A;
-        int origAlpha = (baseBg >>> 24);
-        int finalAlpha = Math.round(mModel.opacity * origAlpha);
-        mPaint.setColor((baseBg & 0x00FFFFFF) | (finalAlpha << 24));
+        mPaint.setColor(mModel.resolveFillColor(false));
         canvas.drawRoundRect(mBounds, corner, corner, mPaint);
 
         // 2. Outer Border
         if (mModel.borderStrokeWidthDp > 0) {
             mPaint.setStyle(Paint.Style.STROKE);
             mPaint.setStrokeWidth(Math.max(1, Math.round(mModel.borderStrokeWidthDp * density)));
-            mPaint.setColor(mIsTouching ? 0xFFB87BFF : mModel.borderColor);
+            mPaint.setColor(mIsTouching ? HudButton.DEFAULT_TOUCH_ACCENT_COLOR : mModel.resolveBorderColor());
             canvas.drawRoundRect(mBounds, corner, corner, mPaint);
         }
 
         // 3. Arrow indicators and flat sliding thumb
-        int activeAccent = mModel.activeColor != 0 ? mModel.activeColor : 0xFF7B2CBF;
+        int activeAccent = mModel.resolveActiveColor();
         mPaint.setStyle(Paint.Style.FILL);
-        mPaint.setColor(mIsTouching ? 0xFFB87BFF : 0xCCFFFFFF);
+        mPaint.setColor(mIsTouching ? HudButton.DEFAULT_TOUCH_ACCENT_COLOR : 0xCCFFFFFF);
 
         if (!isHoriz) {
             // ===== VERTICAL =====
@@ -136,7 +133,7 @@ public final class HudScrollBarView extends View {
             float thumbY = (h - thumbH) * 0.5f + mThumbOffset;
 
             mThumbBounds.set(4f * density, thumbY, 4f * density + thumbW, thumbY + thumbH);
-            mPaint.setColor(mIsTouching ? activeAccent : 0x99DCE0E8);
+            mPaint.setColor(mIsTouching ? activeAccent : HudButton.DEFAULT_BORDER_COLOR);
             float thumbCorner = corner > 0 ? Math.min(corner, thumbW * 0.5f) : 0f;
             canvas.drawRoundRect(mThumbBounds, thumbCorner, thumbCorner, mPaint);
 
@@ -183,7 +180,7 @@ public final class HudScrollBarView extends View {
             float thumbX = (w - thumbW) * 0.5f + mThumbOffset;
 
             mThumbBounds.set(thumbX, 4f * density, thumbX + thumbW, 4f * density + thumbH);
-            mPaint.setColor(mIsTouching ? activeAccent : 0x99DCE0E8);
+            mPaint.setColor(mIsTouching ? activeAccent : HudButton.DEFAULT_BORDER_COLOR);
             float thumbCorner = corner > 0 ? Math.min(corner, thumbH * 0.5f) : 0f;
             canvas.drawRoundRect(mThumbBounds, thumbCorner, thumbCorner, mPaint);
 

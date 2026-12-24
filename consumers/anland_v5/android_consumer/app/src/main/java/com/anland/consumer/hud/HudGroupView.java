@@ -207,7 +207,7 @@ public final class HudGroupView extends FrameLayout {
         // hiding the desktop behind it.
         float corner = mModel.cornerRadiusDp * getResources().getDisplayMetrics().density;
         mRect.set(1, 1, getWidth() - 1, getHeight() - 1);
-        mFillPaint.setColor(mModel.bgColor);
+        mFillPaint.setColor(mModel.resolveBgColor());
         int alpha = Math.round(Math.min(0.35f, Math.max(0.12f, mModel.opacity)) * 255);
         if (mDropTarget) alpha = Math.min(255, alpha + 70);
         mFillPaint.setAlpha(alpha);
@@ -235,7 +235,7 @@ public final class HudGroupView extends FrameLayout {
         if (mDropTarget) {
             mBorderPaint.setPathEffect(null);
             mBorderPaint.setStrokeWidth(stroke);
-            mBorderPaint.setColor(0xFF7B2CBF);
+            mBorderPaint.setColor(HudButton.DEFAULT_ACTIVE_COLOR);
         } else if (mInEditMode) {
             mBorderPaint.setPathEffect(new DashPathEffect(new float[]{dp(6), dp(4)}, 0));
             mBorderPaint.setStrokeWidth(stroke);

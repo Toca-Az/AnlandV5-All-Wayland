@@ -188,10 +188,7 @@ public final class HudFreeformButtonView extends View {
 
         // Fill
         mPaint.setStyle(Paint.Style.FILL);
-        int baseColor = mIsPressed ? mModel.activeColor : mModel.bgColor;
-        int origAlpha = (baseColor >>> 24);
-        int finalAlpha = Math.round(mModel.opacity * origAlpha);
-        mPaint.setColor((baseColor & 0x00FFFFFF) | (finalAlpha << 24));
+        mPaint.setColor(mModel.resolveFillColor(mIsPressed));
         float corner = mModel.cornerRadiusDp * density;
 
         computeRadii(mModel.cornerShape, corner, mRadii);
@@ -203,18 +200,18 @@ public final class HudFreeformButtonView extends View {
         if (mModel.borderStrokeWidthDp > 0) {
             mPaint.setStyle(Paint.Style.STROKE);
             mPaint.setStrokeWidth(Math.max(1, Math.round(mModel.borderStrokeWidthDp * density)));
-            mPaint.setColor(mIsPressed ? 0xFFB87BFF : mModel.borderColor);
+            mPaint.setColor(mIsPressed ? HudButton.DEFAULT_TOUCH_ACCENT_COLOR : mModel.resolveBorderColor());
             canvas.drawPath(mPath, mPaint);
         }
 
         // Text or Icon
         if (mModel.iconId != null && !HudVectorIcons.ICON_NONE.equals(mModel.iconId) && !mModel.iconId.isEmpty()) {
-            mPaint.setColor(mIsPressed ? 0xFFFFFFFF : mModel.textColor);
+            mPaint.setColor(mIsPressed ? 0xFFFFFFFF : mModel.resolveTextColor());
             float iconSize = Math.min(w, h) * 0.46f;
             HudVectorIcons.drawIcon(canvas, mModel.iconId, w * 0.5f, h * 0.5f, iconSize, mPaint);
         } else {
             // Text with auto font scaling and alignment
-            mTextPaint.setColor(mIsPressed ? 0xFFFFFFFF : mModel.textColor);
+            mTextPaint.setColor(mIsPressed ? 0xFFFFFFFF : mModel.resolveTextColor());
             String label = mModel.label != null ? mModel.label : "BTN";
             float maxTextWidth = w - 16 * density;
             float textSize = Math.min(w, h) * 0.35f;

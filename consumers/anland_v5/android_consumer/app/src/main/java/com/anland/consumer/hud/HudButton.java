@@ -63,11 +63,17 @@ public final class HudButton {
     public float opacity = 0.85f;
 
     // Styling colors (ARGB hex) — Clean Neutral Slate (Zero-Mud)
-    public int bgColor = 0xBA3B3F4A; // Clean cool mid-tone slate translucent
-    public int textColor = 0xFFF8FAFC;
-    public int activeColor = 0xFF7B2CBF; // Vivid Economist Violet active state
+    public static final int DEFAULT_BG_COLOR = 0xBA3B3F4A;          // Clean cool mid-tone slate translucent
+    public static final int DEFAULT_TEXT_COLOR = 0xFFF8FAFC;
+    public static final int DEFAULT_ACTIVE_COLOR = 0xFF7B2CBF;      // Vivid Economist Violet active state
+    public static final int DEFAULT_BORDER_COLOR = 0x99DCE0E8;      // Crisp light silver hairline
+    public static final int DEFAULT_TOUCH_ACCENT_COLOR = 0xFFB87BFF;// Soft violet touch highlight
+
+    public int bgColor = DEFAULT_BG_COLOR;
+    public int textColor = DEFAULT_TEXT_COLOR;
+    public int activeColor = DEFAULT_ACTIVE_COLOR;
     public int borderStrokeWidthDp = 1;  // 0 = none, 1..10 dp
-    public int borderColor = 0x99DCE0E8; // Crisp light silver hairline
+    public int borderColor = DEFAULT_BORDER_COLOR;
     public String iconId = null;         // Pure vector icon identifier (e.g. "save", "copy", "up"...)
     public int styleVariant = 0;         // Widget-specific visual variant (0=default/minimal, 1=classic/matte, 2=outline/glass)
 
@@ -236,11 +242,11 @@ public final class HudButton {
         b.cornerShape = obj.optInt("corner_shape", CORNER_ALL);
         b.cornerRadiusDp = obj.optInt("corner_radius_dp", 0);
         b.opacity = (float) obj.optDouble("opacity", 0.85);
-        b.bgColor = obj.optInt("bg_color", 0xBA3B3F4A);
-        b.textColor = obj.optInt("text_color", 0xFFF8FAFC);
-        b.activeColor = obj.optInt("active_color", 0xFF7B2CBF);
+        b.bgColor = obj.optInt("bg_color", DEFAULT_BG_COLOR);
+        b.textColor = obj.optInt("text_color", DEFAULT_TEXT_COLOR);
+        b.activeColor = obj.optInt("active_color", DEFAULT_ACTIVE_COLOR);
         b.borderStrokeWidthDp = obj.optInt("border_stroke_width_dp", 1);
-        b.borderColor = obj.optInt("border_color", 0x99DCE0E8);
+        b.borderColor = obj.optInt("border_color", DEFAULT_BORDER_COLOR);
         if (obj.has("icon_id")) b.iconId = obj.optString("icon_id", null);
         b.styleVariant = obj.optInt("style_variant", 0);
         b.textAlign = obj.optInt("text_align", ALIGN_CENTER);
@@ -293,25 +299,31 @@ public final class HudButton {
         return b;
     }
 
-    /** Restyle an existing button (and any group children) to the Flat Pewter theme without altering geometry or bindings. */
-    public static void applyFlatPewterStyle(HudButton b) {
-        if (b == null) return;
-        if (!WIDGET_DPAD.equals(b.widgetType) && !WIDGET_TRACKPOINT.equals(b.widgetType)) {
-            b.cornerRadiusDp = 0;
-        }
-        if (b.opacity <= 0.15f) {
-            b.opacity = 0.85f;
-        }
-        b.bgColor = 0xBA3B3F4A;
-        b.textColor = 0xFFF8FAFC;
-        b.activeColor = 0xFF7B2CBF;
-        b.borderStrokeWidthDp = 1;
-        b.borderColor = 0x99DCE0E8;
-        if (b.children != null) {
-            for (HudButton child : b.children) {
-                applyFlatPewterStyle(child);
-            }
-        }
+    public int resolveBgColor() {
+        return bgColor != 0 ? bgColor : DEFAULT_BG_COLOR;
+    }
+
+    public int resolveTextColor() {
+        return textColor != 0 ? textColor : DEFAULT_TEXT_COLOR;
+    }
+
+    public int resolveActiveColor() {
+        return activeColor != 0 ? activeColor : DEFAULT_ACTIVE_COLOR;
+    }
+
+    public int resolveBorderColor() {
+        return borderColor != 0 ? borderColor : DEFAULT_BORDER_COLOR;
+    }
+
+    public int resolveFillColor(boolean active) {
+        return withOpacity(active ? resolveActiveColor() : resolveBgColor(), opacity);
+    }
+
+    /** Scale an ARGB color's alpha channel by {@code opacity} (0..1). */
+    public static int withOpacity(int argb, float opacity) {
+        int origAlpha = (argb >>> 24);
+        int finalAlpha = Math.round(opacity * origAlpha);
+        return (argb & 0x00FFFFFF) | (finalAlpha << 24);
     }
 
     /** True for the on-screen KB key: tapping it toggles the virtual keyboard. */

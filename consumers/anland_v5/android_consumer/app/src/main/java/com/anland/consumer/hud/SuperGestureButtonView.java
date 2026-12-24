@@ -77,21 +77,19 @@ public final class SuperGestureButtonView extends View {
 
         // Background
         mPaint.setStyle(Paint.Style.FILL);
-        int targetCol = mIsPressed ? 0xFF5B1987 : mModel.bgColor;
-        int origAlpha = (targetCol >>> 24);
-        int finalAlpha = Math.round(mModel.opacity * origAlpha);
-        mPaint.setColor((targetCol & 0x00FFFFFF) | (finalAlpha << 24));
+        int targetCol = mIsPressed ? 0xFF5B1987 : mModel.resolveBgColor();
+        mPaint.setColor(HudButton.withOpacity(targetCol, mModel.opacity));
         float corner = mModel.cornerRadiusDp * density;
         canvas.drawRoundRect(mBounds, corner, corner, mPaint);
 
         // Border Stroke
         mPaint.setStyle(Paint.Style.STROKE);
         mPaint.setStrokeWidth(Math.max(1, Math.round(1f * density)));
-        mPaint.setColor(mIsPressed ? 0xFF5B1987 : mModel.borderColor);
+        mPaint.setColor(mIsPressed ? 0xFF5B1987 : mModel.resolveBorderColor());
         canvas.drawRoundRect(mBounds, corner, corner, mPaint);
 
         // Main Center Text with safe auto font scaling away from chevrons
-        mTextPaint.setColor(mIsPressed ? 0xFFFFFFFF : mModel.textColor);
+        mTextPaint.setColor(mIsPressed ? 0xFFFFFFFF : mModel.resolveTextColor());
         String label = mModel.label != null ? mModel.label : "SUPER";
         float maxTextWidth = Math.max(10 * density, w - 30 * density);
         float textSize = Math.min(w * 0.20f, Math.min(h * 0.24f, 14 * density));

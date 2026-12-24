@@ -92,8 +92,7 @@ public final class HudDpadView extends View {
         float cy = h * 0.5f;
         float minDim = Math.min(w, h);
         float radius = minDim * 0.5f - 2f * density;
-        int activeAccent = mModel.activeColor != 0 ? mModel.activeColor : 0xFF7B2CBF;
-        int baseBg = mModel.bgColor != 0 ? mModel.bgColor : 0xBA3B3F4A;
+        int activeAccent = mModel.resolveActiveColor();
 
         // 1. Outer Circular Bezel / Dish
         mPaint.setStyle(Paint.Style.FILL);
@@ -103,9 +102,7 @@ public final class HudDpadView extends View {
             // Outlined Floating (Minimalist Transparent)
             mPaint.setColor(0x00000000);
         } else {
-            int origAlpha = (baseBg >>> 24);
-            int finalAlpha = Math.round(mModel.opacity * origAlpha);
-            mPaint.setColor((baseBg & 0x00FFFFFF) | (finalAlpha << 24));
+            mPaint.setColor(mModel.resolveFillColor(false));
         }
         canvas.drawCircle(cx, cy, radius, mPaint);
 
@@ -113,7 +110,7 @@ public final class HudDpadView extends View {
         if (mModel.borderStrokeWidthDp > 0) {
             mPaint.setStyle(Paint.Style.STROKE);
             mPaint.setStrokeWidth(Math.max(1, Math.round(mModel.borderStrokeWidthDp * density)));
-            mPaint.setColor(mIsPressed ? 0xFFB87BFF : mModel.borderColor);
+            mPaint.setColor(mIsPressed ? HudButton.DEFAULT_TOUCH_ACCENT_COLOR : mModel.resolveBorderColor());
             canvas.drawCircle(cx, cy, radius, mPaint);
         }
 

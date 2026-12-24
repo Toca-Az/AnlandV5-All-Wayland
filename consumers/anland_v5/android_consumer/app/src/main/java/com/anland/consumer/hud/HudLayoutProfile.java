@@ -308,30 +308,4 @@ public final class HudLayoutProfile {
         }
     }
 
-    /** Apply Flat Pewter UI styling across all layouts in this profile, preserving positions, sizes, and actions. */
-    public void applyFlatPewterTheme() {
-        applyToLayout(portraitLayout);
-        applyToLayout(landscapeLayout);
-        applyToLayout(keyboardPortraitLayout);
-        applyToLayout(keyboardLandscapeLayout);
-        for (HudLayout[] slotLayouts : extraLayouts) {
-            for (HudLayout l : slotLayouts) {
-                applyToLayout(l);
-            }
-        }
-    }
-
-    private static void applyToLayout(HudLayout layout) {
-        if (layout == null) return;
-        if (layout.floatingButtons != null) {
-            for (HudButton b : layout.floatingButtons) {
-                HudButton.applyFlatPewterStyle(b);
-            }
-        }
-        if (layout.dockItems != null) {
-            for (HudButton b : layout.dockItems) {
-                HudButton.applyFlatPewterStyle(b);
-            }
-        }
-    }
 }
