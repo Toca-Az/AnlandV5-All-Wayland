@@ -245,8 +245,6 @@ public class MainActivity extends Activity
     private float mDensity = 1f;
     // Layout JSON the current bar was built from; used to detect edits on resume.
 
-    public static MainActivity sInstance;
-
     // ADDED: VirtualKeyboardView instance
     private VirtualKeyboardView virtualKeyboardView;
 
@@ -400,9 +398,6 @@ public class MainActivity extends Activity
         if (hasFocus) {
             lifecycleHandler.removeCallbacks(delayedFocusStop);
             scheduleAutomaticImmersiveEntry();
-            // Become the accessibility-key target and the focused instance, so real
-            // camera frames route to this window (others get blank frames).
-            sInstance = this;
             if (mNative != null) mNative.setFocused(true);
             // Automatic immersive entry can happen from onResume() before the
             // window has received its first focus callback. Sync the policy
@@ -783,8 +778,6 @@ public class MainActivity extends Activity
             finishAndRemoveTask();
             return;
         }
-
-        sInstance = this;
 
         // Bind to DisplaySessionService (ForegroundService) which owns wc_core across
         // Activity lifecycle transitions and Recents swipe-aways.
