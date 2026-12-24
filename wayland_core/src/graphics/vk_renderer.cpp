@@ -1,1615 +1,459 @@
-#include "../core/core_state.hpp"
-
-#ifdef __ANDROID__
-#define VK_USE_PLATFORM_ANDROID_KHR
-#include <android/data_space.h>
-#include <android/hardware_buffer.h>
-#include <android/log.h>
-#include <android/native_window.h>
-#include <android/surface_control.h>
-#define WC_ENABLE_VULKAN 1
-#elif defined(WC_HAVE_HOST_VULKAN) && __has_include(<vulkan/vulkan.h>)
-#define WC_ENABLE_VULKAN 1
-#else
-#define WC_ENABLE_VULKAN 0
-#endif
+#include "vk_renderer_internal.hpp"
 
 #if WC_ENABLE_VULKAN
-#include <vulkan/vulkan.h>
-
-#include <algorithm>
-#include <array>
-#include <atomic>
-#include <condition_variable>
-#include <cstdarg>
-#include <cstdint>
-#include <cstdio>
-#include <cstring>
-#include <mutex>
-#include <new>
-#include <sys/ioctl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <thread>
-#include <unistd.h>
-#include <utility>
-#include <vector>
-
-#if __has_include(<linux/dma-buf.h>)
-#include <linux/dma-buf.h>
-#define WC_HAVE_LINUX_DMABUF_SYNC 1
-#else
-#define WC_HAVE_LINUX_DMABUF_SYNC 0
-#endif
-
-#ifdef __ANDROID__
-struct native_handle {
-    int version;
-    int numFds;
-    int numInts;
-};
-extern "C" const native_handle* AHardwareBuffer_getNativeHandle(
-    const AHardwareBuffer* buffer);
-#endif
 
 namespace wc {
 
-namespace {
-
-constexpr bool kEnableVkFileLog = false;
-
-void vk_log(const char* fmt, ...) noexcept {
-    if (!kEnableVkFileLog) {
-        return;
-    }
-    const char* env_path = std::getenv("WC_VK_LOG_PATH");
-    const char* log_path = (env_path != nullptr && env_path[0] != '\0')
-        ? env_path
-        : "/data/local/tmp/awl/vk_debug.log";
-    FILE* f = std::fopen(log_path, "a");
-    if (f != nullptr) {
-        va_list ap;
-        va_start(ap, fmt);
-        std::vfprintf(f, fmt, ap);
-        va_end(ap);
-        std::fputc('\n', f);
-        std::fclose(f);
-    }
-}
-
-UniqueFd export_dmabuf_read_sync_file(int dmabuf_fd) noexcept {
-    UniqueFd sync_fd{};
-#if WC_HAVE_LINUX_DMABUF_SYNC && defined(DMA_BUF_IOCTL_EXPORT_SYNC_FILE)
-    if (dmabuf_fd >= 0) {
-        struct dma_buf_export_sync_file exp_sync{};
-        exp_sync.flags = DMA_BUF_SYNC_READ;
-        exp_sync.fd = -1;
-        if (::ioctl(dmabuf_fd, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &exp_sync) == 0 &&
-            exp_sync.fd >= 0) {
-            sync_fd.reset(exp_sync.fd);
-        }
-    }
-#else
-    (void)dmabuf_fd;
-#endif
-    return sync_fd;
-}
-
-VkImageMemoryBarrier make_image_barrier(VkImage image,
-                                        VkAccessFlags src_access,
-                                        VkAccessFlags dst_access,
-                                        VkImageLayout old_layout,
-                                        VkImageLayout new_layout) noexcept {
-    VkImageMemoryBarrier b{};
-    b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    b.srcAccessMask = src_access;
-    b.dstAccessMask = dst_access;
-    b.oldLayout = old_layout;
-    b.newLayout = new_layout;
-    b.image = image;
-    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    return b;
-}
-
-void cmd_image_barrier(VkCommandBuffer cmd,
-                       VkPipelineStageFlags src_stage,
-                       VkPipelineStageFlags dst_stage,
-                       VkImage image,
-                       VkAccessFlags src_access,
-                       VkAccessFlags dst_access,
-                       VkImageLayout old_layout,
-                       VkImageLayout new_layout) noexcept {
-    VkImageMemoryBarrier b = make_image_barrier(
-        image, src_access, dst_access, old_layout, new_layout);
-    vkCmdPipelineBarrier(cmd, src_stage, dst_stage, 0,
-                         0, nullptr, 0, nullptr, 1, &b);
-}
-
-void cmd_blit_image(VkCommandBuffer cmd,
-                    VkImage src_image,
-                    uint32_t src_w,
-                    uint32_t src_h,
-                    VkImage dst_image,
-                    uint32_t dst_w,
-                    uint32_t dst_h,
-                    bool y_invert) noexcept {
-    VkImageBlit blit{};
-    blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    blit.srcOffsets[0] = {0, 0, 0};
-    blit.srcOffsets[1] = {static_cast<int32_t>(src_w), static_cast<int32_t>(src_h), 1};
-    blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    if (y_invert) {
-        blit.dstOffsets[0] = {0, static_cast<int32_t>(dst_h), 0};
-        blit.dstOffsets[1] = {static_cast<int32_t>(dst_w), 0, 1};
-    } else {
-        blit.dstOffsets[0] = {0, 0, 0};
-        blit.dstOffsets[1] = {static_cast<int32_t>(dst_w), static_cast<int32_t>(dst_h), 1};
-    }
-    vkCmdBlitImage(cmd,
-                   src_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                   dst_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                   1, &blit, VK_FILTER_LINEAR);
-}
-
-constexpr size_t kImageCacheCapacity = 32;
-constexpr size_t kExportPoolCapacity = 16;
-constexpr size_t kAhbPoolCapacity = 16;
-constexpr size_t kUidBindingCapacity = 64;
-constexpr size_t kMaxFramesInFlight = 2;
-constexpr uint64_t kMaxExportBytes = 128ULL * 1024ULL * 1024ULL;
-
-enum class CacheEntryKind : uint8_t {
-    kNone = 0,
-    kPoolBuffer = 1,
-    kImportedImage = 2,
-    kMmapFallback = 3,
-    kImportedBuffer = 4,
-};
-
-struct ExportedBufferSlot {
-    bool occupied{false};
-    dev_t st_dev{0};
-    ino_t st_ino{0};
-    uint64_t last_used{0};
-    VkDeviceSize size{0};
-    VkBuffer buffer{VK_NULL_HANDLE};
-    VkDeviceMemory memory{VK_NULL_HANDLE};
-};
-
-struct VkImageCacheEntry {
-    uint64_t uid{0};
-    uint64_t last_used{0};
-    CacheEntryKind kind{CacheEntryKind::kNone};
-    size_t pool_index{0};
-    VkBuffer buffer{VK_NULL_HANDLE};
-    VkDeviceMemory buffer_memory{VK_NULL_HANDLE};
-    VkImage image{VK_NULL_HANDLE};
-    VkDeviceMemory memory{VK_NULL_HANDLE};
-    VkFormat format{VK_FORMAT_R8G8B8A8_UNORM};
-    uint32_t width{0};
-    uint32_t height{0};
-    void* mmap_ptr{nullptr};
-    size_t mmap_size{0};
-    bool occupied{false};
-};
-
-struct CompletedScanoutItem {
-    uint64_t ticket_id{0};
-    UniqueFd release_fence{};
-};
-
-struct ScanoutCompletionBridge {
-    std::atomic<uint32_t> refs{1};
-    std::mutex mtx{};
-    bool alive{true};
-    WakeupEventFd* wakeup{nullptr};
-    std::vector<CompletedScanoutItem> completed{};
-
-    void retain() noexcept {
-        refs.fetch_add(1U, std::memory_order_relaxed);
-    }
-
-    void release() noexcept {
-        if (refs.fetch_sub(1U, std::memory_order_acq_rel) == 1U) {
-            delete this;
-        }
-    }
-};
-
-struct ScanoutHoldNode {
-    uint64_t ticket_id{0};
-    uint64_t buffer_uid{0};
-    size_t ahb_slot_index{SIZE_MAX};
-#ifdef __ANDROID__
-    AHardwareBuffer* ahb{nullptr};
-#endif
-    wl_resource* buffer_res{nullptr};
-    wl_resource* release_res{nullptr};
-    wl_listener buffer_destroy_listener{};
-    wl_listener release_destroy_listener{};
-    bool buffer_listener_active{false};
-    bool release_listener_active{false};
-
-    static void on_buffer_destroy(wl_listener* listener, void* /*data*/) noexcept {
-        ScanoutHoldNode* self = wl_container_of(listener, self, buffer_destroy_listener);
-        if (self != nullptr) {
-            wl_list_remove(&self->buffer_destroy_listener.link);
-            self->buffer_listener_active = false;
-            self->buffer_res = nullptr;
-        }
-    }
-
-    static void on_release_destroy(wl_listener* listener, void* /*data*/) noexcept {
-        ScanoutHoldNode* self = wl_container_of(listener, self, release_destroy_listener);
-        if (self != nullptr) {
-            wl_list_remove(&self->release_destroy_listener.link);
-            self->release_listener_active = false;
-            self->release_res = nullptr;
-        }
-    }
-
-    void attach_resources(wl_resource* buf_r, wl_resource* rel_r) noexcept {
-        buffer_res = buf_r;
-        release_res = rel_r;
-        if (buffer_res != nullptr) {
-            buffer_destroy_listener.notify = on_buffer_destroy;
-            wl_resource_add_destroy_listener(buffer_res, &buffer_destroy_listener);
-            buffer_listener_active = true;
-        }
-        if (release_res != nullptr) {
-            release_destroy_listener.notify = on_release_destroy;
-            wl_resource_add_destroy_listener(release_res, &release_destroy_listener);
-            release_listener_active = true;
-        }
-    }
-
-    void detach_listeners() noexcept {
-        if (buffer_listener_active) {
-            wl_list_remove(&buffer_destroy_listener.link);
-            buffer_listener_active = false;
-        }
-        if (release_listener_active) {
-            wl_list_remove(&release_destroy_listener.link);
-            release_listener_active = false;
-        }
-    }
-};
-
-struct VkRenderJob {
-    uint64_t ticket_id{0};
-    uint64_t buffer_uid{0};
-    uint32_t width{0};
-    uint32_t height{0};
-    uint32_t format{0};
-    uint64_t modifier{0};
-    uint32_t offset{0};
-    uint32_t stride{0};
-    bool y_invert{false};
-    UniqueFd dmabuf_fd{};
-    UniqueFd acquire_fence{};
-};
-
-#ifdef __ANDROID__
-struct AhbExportSlot {
-    bool occupied{false};
-    bool had_wl_binding{false};
-    dev_t st_dev{0};
-    ino_t st_ino{0};
-    uint64_t size{0};
-    uint64_t last_used{0};
-    uint32_t width{0};
-    uint32_t height{0};
-    uint32_t alloc_height{0};
-    uint32_t stride_px{0};
-    uint32_t stride_bytes{0};
-    uint32_t ahb_format{0};
-    uint32_t wl_refs{0};
-    uint32_t sf_refs{0};
-    AHardwareBuffer* ahb{nullptr};
-};
-
-struct UidAhbBinding {
-    bool occupied{false};
-    uint64_t uid{0};
-    size_t slot_index{0};
-};
-
-struct TxnCompleteCtx {
-    ScanoutCompletionBridge* bridge{nullptr};
-    AHardwareBuffer* retiring_ahb{nullptr};
-    uint64_t ticket_id{0};
-};
-
-void on_sf_transaction_complete(void* context, ASurfaceTransactionStats* stats) noexcept {
-    auto* ctx = static_cast<TxnCompleteCtx*>(context);
-    if (ctx == nullptr) {
-        return;
-    }
-    int rel_fd = -1;
-    if (stats != nullptr && ctx->ticket_id != 0ULL) {
-        ASurfaceControl** scs = nullptr;
-        size_t sc_count = 0;
-        ASurfaceTransactionStats_getASurfaceControls(stats, &scs, &sc_count);
-        if (scs != nullptr) {
-            for (size_t i = 0; i < sc_count; ++i) {
-                if (scs[i] != nullptr) {
-                    int fd = ASurfaceTransactionStats_getPreviousReleaseFenceFd(stats, scs[i]);
-                    if (fd >= 0) {
-                        if (rel_fd < 0) {
-                            rel_fd = fd;
-                        } else {
-                            ::close(fd);
-                        }
-                    }
-                }
-            }
-            ASurfaceTransactionStats_releaseASurfaceControls(scs);
-        }
-    }
-    UniqueFd owned_rel(rel_fd);
-    if (ctx->retiring_ahb != nullptr) {
-        AHardwareBuffer_release(ctx->retiring_ahb);
-        ctx->retiring_ahb = nullptr;
-    }
-    if (ctx->bridge != nullptr) {
-        if (ctx->ticket_id != 0ULL) {
-            std::lock_guard<std::mutex> lock(ctx->bridge->mtx);
-            if (ctx->bridge->alive) {
-                CompletedScanoutItem item{};
-                item.ticket_id = ctx->ticket_id;
-                item.release_fence = std::move(owned_rel);
-                ctx->bridge->completed.push_back(std::move(item));
-                if (ctx->bridge->wakeup != nullptr) {
-                    ctx->bridge->wakeup->notify();
-                }
-            }
-        }
-        ctx->bridge->release();
-        ctx->bridge = nullptr;
-    }
-    delete ctx;
-}
-
-constexpr uint32_t kAhbFormatBgra8888 = 5U;  // AOSP HAL_PIXEL_FORMAT_BGRA_8888
-
-bool is_direct_format_match(uint32_t drm_fmt, uint32_t ahb_fmt, bool& out_is_hdr10) noexcept {
-    out_is_hdr10 = false;
-    if (ahb_fmt == AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM ||
-        ahb_fmt == AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM) {
-        // DRM_FORMAT_ABGR8888 / DRM_FORMAT_XBGR8888 (R,G,B,A/X in little-endian memory)
-        return drm_fmt == 0x34324241u || drm_fmt == 0x34324258u;
-    }
-    if (ahb_fmt == kAhbFormatBgra8888) {
-        // DRM_FORMAT_ARGB8888 / DRM_FORMAT_XRGB8888 (B,G,R,A/X in little-endian memory)
-        return drm_fmt == 0x34325241u || drm_fmt == 0x34325258u;
-    }
-    if (ahb_fmt == AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM) {
-        // DRM_FORMAT_ABGR2101010 / DRM_FORMAT_XBGR2101010
-        if (drm_fmt == 0x30334241u || drm_fmt == 0x30334258u) {
-            out_is_hdr10 = true;
-            return true;
-        }
-    }
-    return false;
-}
-#endif  // __ANDROID__
-
-VkFormat drm_to_vk_format(uint32_t drm_fmt) noexcept {
-    switch (drm_fmt) {
-        case 0x34324241u:  // DRM_FORMAT_ABGR8888 (RGBA in memory)
-        case 0x34324258u:  // DRM_FORMAT_XBGR8888 (RGBX in memory)
-            return VK_FORMAT_R8G8B8A8_UNORM;
-        case 0x34325241u:  // DRM_FORMAT_ARGB8888 (BGRA in memory)
-        case 0x34325258u:  // DRM_FORMAT_XRGB8888 (BGRX in memory)
-            return VK_FORMAT_B8G8R8A8_UNORM;
-        case 0x30334241u:  // DRM_FORMAT_ABGR2101010
-        case 0x30334258u:  // DRM_FORMAT_XBGR2101010
-            return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
-        case 0x30335241u:  // DRM_FORMAT_ARGB2101010
-        case 0x30335258u:  // DRM_FORMAT_XRGB2101010
-            return VK_FORMAT_A2R10G10B10_UNORM_PACK32;
-        default:
-            return VK_FORMAT_UNDEFINED;
-    }
-}
-
-uint32_t find_memory_type(const VkPhysicalDeviceMemoryProperties& mem_props,
-                          uint32_t type_filter,
-                          VkMemoryPropertyFlags properties) noexcept {
-    for (uint32_t i = 0; i < mem_props.memoryTypeCount; ++i) {
-        if ((type_filter & (1u << i)) != 0u &&
-            (mem_props.memoryTypes[i].propertyFlags & properties) == properties) {
-            return i;
-        }
-    }
-    return UINT32_MAX;
-}
-
-void dmabuf_sync_read(int fd, bool start) noexcept {
-#if WC_HAVE_LINUX_DMABUF_SYNC
-    struct dma_buf_sync sync_arg{};
-    sync_arg.flags = (start ? DMA_BUF_SYNC_START : DMA_BUF_SYNC_END) | DMA_BUF_SYNC_READ;
-    (void)::ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync_arg);
-#else
-    (void)fd;
-    (void)start;
-#endif
-}
-
-}  // namespace
-
-struct VkRenderer::Impl {
-    VkInstance instance{VK_NULL_HANDLE};
-    VkPhysicalDevice physical_device{VK_NULL_HANDLE};
-    VkDevice device{VK_NULL_HANDLE};
-    VkQueue queue{VK_NULL_HANDLE};
-    uint32_t queue_family{0};
-    VkPhysicalDeviceMemoryProperties mem_props{};
-
-    ANativeWindow* current_window{nullptr};
-    ASurfaceControl* parent_sc{nullptr};
-    VkSurfaceKHR surface{VK_NULL_HANDLE};
-    VkSwapchainKHR swapchain{VK_NULL_HANDLE};
-    VkFormat swapchain_format{VK_FORMAT_R8G8B8A8_UNORM};
-    VkColorSpaceKHR swapchain_colorspace{VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
-    std::vector<VkImage> swapchain_images{};
-    uint32_t swapchain_width{0};
-    uint32_t swapchain_height{0};
-    uint32_t desired_width{0};
-    uint32_t desired_height{0};
-    uint32_t dst_width{0};
-    uint32_t dst_height{0};
-    uint32_t desired_refresh_mhz{60000};
-    bool hdr_enabled{false};
-    bool swapchain_dirty{false};
-
-    VkCommandPool cmd_pool{VK_NULL_HANDLE};
-    std::array<VkCommandBuffer, kMaxFramesInFlight> cmd_bufs{};
-    std::array<VkFence, kMaxFramesInFlight> fences{};
-    std::array<VkSemaphore, kMaxFramesInFlight> img_avail_sems{};
-    std::array<VkSemaphore, kMaxFramesInFlight> export_sems{};
-    std::array<VkSemaphore, kMaxFramesInFlight> acquire_sems{};
-    std::vector<VkSemaphore> render_done_sems{};
-    size_t frame_idx{0};
-
-    VkBuffer staging_buf{VK_NULL_HANDLE};
-    VkDeviceMemory staging_mem{VK_NULL_HANDLE};
-    VkDeviceSize staging_size{0};
-
-    bool has_swapchain_colorspace{false};
-    bool has_ext_mem_fd{false};
-    bool has_dmabuf_ext{false};
-    bool has_ext_sem_fd{false};
-    bool sem_exportable{false};
-    bool sem_importable{false};
-    PFN_vkGetMemoryFdKHR get_memory_fd{nullptr};
-    PFN_vkGetSemaphoreFdKHR get_semaphore_fd{nullptr};
-    PFN_vkImportSemaphoreFdKHR import_semaphore_fd{nullptr};
-
-    uint32_t vk_frames{0};
-    uint32_t shm_frames{0};
-    uint32_t sc_frames{0};
-
-    std::array<VkImageCacheEntry, kImageCacheCapacity> cache{};
-    std::array<ExportedBufferSlot, kExportPoolCapacity> export_pool{};
-    uint64_t use_counter{0};
-
-    ScanoutCompletionBridge* sc_bridge{nullptr};
-    uint64_t next_ticket_id{0};
-    std::vector<ScanoutHoldNode*> retiring_nodes{};
-
-    std::mutex vk_job_mtx{};
-    std::condition_variable vk_job_cv{};
-    std::mutex vk_exec_mtx{};
-    bool vk_worker_started{false};
-    bool vk_worker_stop{false};
-    bool has_pending_vk_job{false};
-    VkRenderJob pending_vk_job{};
-    std::thread vk_worker_thread{};
-
-#ifdef __ANDROID__
-    ASurfaceControl* sc_layer{nullptr};
-    bool sc_visible{false};
-    bool sc_geo_valid{false};
-    uint32_t sc_last_src_w{0};
-    uint32_t sc_last_src_h{0};
-    uint32_t sc_last_dst_w{0};
-    uint32_t sc_last_dst_h{0};
-    uint32_t sc_last_refresh_mhz{0};
-    int32_t sc_last_transform{ANATIVEWINDOW_TRANSFORM_IDENTITY};
-    ADataSpace sc_last_dataspace{ADATASPACE_UNKNOWN};
-
-    ScanoutHoldNode* latched_node{nullptr};
-    std::array<AhbExportSlot, kAhbPoolCapacity> ahb_pool{};
-    std::array<UidAhbBinding, kUidBindingCapacity> uid_bindings{};
-    uint32_t preferred_sdr_ahb_fmt{0};
-
-    void destroy_ahb_slot(AhbExportSlot& slot) noexcept {
-        if (!slot.occupied) {
-            return;
-        }
-        if (slot.ahb != nullptr) {
-            AHardwareBuffer_release(slot.ahb);
-            slot.ahb = nullptr;
-        }
-        slot = AhbExportSlot{};
-    }
-
-    bool find_ahb_slot_by_stat(const struct stat& st, size_t& out_index) const noexcept {
-        for (size_t i = 0; i < ahb_pool.size(); ++i) {
-            const auto& slot = ahb_pool[i];
-            if (slot.occupied && slot.st_dev == st.st_dev && slot.st_ino == st.st_ino) {
-                out_index = i;
-                return true;
-            }
-        }
-        return false;
-    }
-
-    void park_latched_for_retirement(ASurfaceTransaction* txn) noexcept {
-        if (latched_node == nullptr) {
-            return;
-        }
-        ScanoutHoldNode* prev = latched_node;
-        latched_node = nullptr;
-
-        if (txn != nullptr && sc_bridge != nullptr) {
-            auto* ctx = new (std::nothrow) TxnCompleteCtx();
-            if (ctx != nullptr) {
-                const uint64_t tid = ++next_ticket_id;
-                prev->ticket_id = tid;
-                sc_bridge->retain();
-                ctx->bridge = sc_bridge;
-                ctx->retiring_ahb = prev->ahb;
-                prev->ahb = nullptr;
-                ctx->ticket_id = tid;
-                retiring_nodes.push_back(prev);
-                ASurfaceTransaction_setOnComplete(txn, ctx, on_sf_transaction_complete);
-                return;
-            }
-        }
-
-        // Fallback if allocation failed or no transaction available
-        if (prev->ahb != nullptr) {
-            AHardwareBuffer_release(prev->ahb);
-            prev->ahb = nullptr;
-        }
-        if (prev->ahb_slot_index < ahb_pool.size() &&
-            ahb_pool[prev->ahb_slot_index].sf_refs > 0U) {
-            --ahb_pool[prev->ahb_slot_index].sf_refs;
-        }
-        prev->detach_listeners();
-        delete prev;
-    }
-
-    void retire_scanout_layer() noexcept {
-        if (sc_layer != nullptr) {
-            ASurfaceTransaction* txn = ASurfaceTransaction_create();
-            if (txn != nullptr) {
-                ASurfaceTransaction_setVisibility(
-                    txn, sc_layer, ASURFACE_TRANSACTION_VISIBILITY_HIDE);
-                ASurfaceTransaction_reparent(txn, sc_layer, nullptr);
-                park_latched_for_retirement(txn);
-                ASurfaceTransaction_apply(txn);
-                ASurfaceTransaction_delete(txn);
-            } else {
-                park_latched_for_retirement(nullptr);
-            }
-            ASurfaceControl_release(sc_layer);
-            sc_layer = nullptr;
-        } else {
-            park_latched_for_retirement(nullptr);
-        }
-        sc_visible = false;
-        sc_geo_valid = false;
-        sc_last_src_w = 0;
-        sc_last_src_h = 0;
-        sc_last_dst_w = 0;
-        sc_last_dst_h = 0;
-        sc_last_refresh_mhz = 0;
-        sc_last_transform = ANATIVEWINDOW_TRANSFORM_IDENTITY;
-        sc_last_dataspace = ADATASPACE_UNKNOWN;
-    }
-
-    bool ensure_scanout_layer() noexcept {
-        if (sc_layer != nullptr) {
-            return true;
-        }
-        if (parent_sc != nullptr) {
-            sc_layer = ASurfaceControl_create(parent_sc, "wc-zero-copy");
-        } else if (current_window != nullptr) {
-            sc_layer = ASurfaceControl_createFromWindow(current_window, "wc-zero-copy");
-        }
-        if (sc_layer == nullptr) {
-            return false;
-        }
-        sc_visible = false;
-        sc_geo_valid = false;
-        sc_last_src_w = 0;
-        sc_last_src_h = 0;
-        sc_last_dst_w = 0;
-        sc_last_dst_h = 0;
-        sc_last_refresh_mhz = 0;
-        sc_last_transform = ANATIVEWINDOW_TRANSFORM_IDENTITY;
-        sc_last_dataspace = ADATASPACE_UNKNOWN;
-        return true;
-    }
-
-    bool export_ahb_dmabuf(uint64_t min_bytes,
-                           UniqueFd& out_fd,
-                           uint64_t& out_actual_bytes) noexcept {
-        if (desired_width == 0U || desired_height == 0U) {
-            return false;
-        }
-        size_t chosen = SIZE_MAX;
-        uint64_t oldest = UINT64_MAX;
-        for (size_t i = 0; i < ahb_pool.size(); ++i) {
-            if (!ahb_pool[i].occupied) {
-                chosen = i;
-                break;
-            }
-            if (ahb_pool[i].wl_refs == 0U && ahb_pool[i].sf_refs == 0U &&
-                ahb_pool[i].last_used < oldest) {
-                oldest = ahb_pool[i].last_used;
-                chosen = i;
-            }
-        }
-        if (chosen == SIZE_MAX) {
-            return false;
-        }
-
-        constexpr uint64_t kFullLinearUsage =
-            AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN |
-            AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
-            AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER |
-            AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY;
-        constexpr uint64_t kScanoutLinearUsage =
-            AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN |
-            AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
-            AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY;
-
-        AHardwareBuffer_Desc req_desc{};
-        req_desc.width = desired_width;
-        req_desc.height = desired_height;
-        req_desc.layers = 1U;
-        if (hdr_enabled) {
-            req_desc.format = AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM;
-            req_desc.usage = kFullLinearUsage;
-        } else {
-            // Mesa EGL and Turnip Vulkan Wayland WSI both select ARGB8888/XRGB8888
-            // (BGRA in memory) by default when advertised; probe BGRA_8888 via
-            // public AHardwareBuffer_isSupported first, falling back to RGBA_8888.
-            const uint32_t want_fmt = (preferred_sdr_ahb_fmt != 0U)
-                                          ? preferred_sdr_ahb_fmt
-                                          : kAhbFormatBgra8888;
-            req_desc.format = want_fmt;
-            req_desc.usage = kFullLinearUsage;
-            if (!AHardwareBuffer_isSupported(&req_desc)) {
-                req_desc.usage = kScanoutLinearUsage;
-            }
-            if (!AHardwareBuffer_isSupported(&req_desc)) {
-                req_desc.format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
-                req_desc.usage = kFullLinearUsage;
-            }
-        }
-
-        auto alloc_and_extract = [](const AHardwareBuffer_Desc& desc,
-                                    AHardwareBuffer*& out_ahb,
-                                    AHardwareBuffer_Desc& out_desc,
-                                    UniqueFd& out_dmabuf_fd,
-                                    struct stat& out_st) noexcept -> bool {
-            out_ahb = nullptr;
-            out_dmabuf_fd.reset();
-            if (AHardwareBuffer_allocate(&desc, &out_ahb) != 0 || out_ahb == nullptr) {
-                return false;
-            }
-            AHardwareBuffer_describe(out_ahb, &out_desc);
-            if (out_desc.stride == 0U) {
-                AHardwareBuffer_release(out_ahb);
-                out_ahb = nullptr;
-                return false;
-            }
-            const native_handle* nh = AHardwareBuffer_getNativeHandle(out_ahb);
-            if (nh == nullptr || nh->numFds < 1) {
-                AHardwareBuffer_release(out_ahb);
-                out_ahb = nullptr;
-                return false;
-            }
-            const auto* nh_fds = reinterpret_cast<const int*>(nh + 1);
-            if (nh_fds[0] < 0) {
-                AHardwareBuffer_release(out_ahb);
-                out_ahb = nullptr;
-                return false;
-            }
-            UniqueFd dup_fd(::fcntl(nh_fds[0], F_DUPFD_CLOEXEC, 0));
-            if (!dup_fd.valid() || ::fstat(dup_fd.get(), &out_st) != 0 || out_st.st_size <= 0) {
-                AHardwareBuffer_release(out_ahb);
-                out_ahb = nullptr;
-                return false;
-            }
-            out_dmabuf_fd = std::move(dup_fd);
-            return true;
-        };
-
-        AHardwareBuffer* ahb = nullptr;
-        AHardwareBuffer_Desc got_desc{};
-        UniqueFd dup_fd{};
-        struct stat st{};
-        if (!alloc_and_extract(req_desc, ahb, got_desc, dup_fd, st)) {
-            return false;
-        }
-
-        uint64_t dmabuf_bytes = static_cast<uint64_t>(st.st_size);
-        if (dmabuf_bytes < min_bytes) {
-            // Freedreno KGSL bo_cache rounds large DMA-HEAP requests up to bucket
-            // boundaries (e.g. 31.05 MiB -> 32 MiB) while rendering the linear
-            // image at offset 0 with width=desired_width, height=desired_height.
-            // Re-allocate with extra trailing rows so dmabuf->size >= min_bytes
-            // while preserving exact width & Gralloc row stride, then source-crop
-            // to (desired_width, desired_height) in ASurfaceTransaction_setGeometry.
-            const uint64_t stride_b = static_cast<uint64_t>(got_desc.stride) * 4ULL;
-            const uint64_t needed_rows = (min_bytes + stride_b - 1ULL) / stride_b;
-            AHardwareBuffer_release(ahb);
-            ahb = nullptr;
-            dup_fd.reset();
-            if (needed_rows <= static_cast<uint64_t>(desired_height) || needed_rows > 16384ULL) {
-                return false;
-            }
-            req_desc.height = static_cast<uint32_t>(needed_rows);
-            if (!alloc_and_extract(req_desc, ahb, got_desc, dup_fd, st)) {
-                return false;
-            }
-            dmabuf_bytes = static_cast<uint64_t>(st.st_size);
-        }
-
-        vk_log("export_ahb_dmabuf: logical=%ux%u alloc_h=%u fmt=0x%x stride_px=%u (%u B) dmabuf_bytes=%llu req=%llu",
-               desired_width, desired_height, got_desc.height, got_desc.format,
-               got_desc.stride, got_desc.stride * 4U,
-               static_cast<unsigned long long>(dmabuf_bytes),
-               static_cast<unsigned long long>(min_bytes));
-        if (dmabuf_bytes < min_bytes) {
-            AHardwareBuffer_release(ahb);
-            return false;
-        }
-
-        if (ahb_pool[chosen].occupied) {
-            destroy_ahb_slot(ahb_pool[chosen]);
-        }
-
-        auto& slot = ahb_pool[chosen];
-        slot.occupied = true;
-        slot.had_wl_binding = false;
-        slot.st_dev = st.st_dev;
-        slot.st_ino = st.st_ino;
-        slot.size = dmabuf_bytes;
-        slot.last_used = ++use_counter;
-        slot.width = desired_width;
-        slot.height = desired_height;
-        slot.alloc_height = got_desc.height;
-        slot.stride_px = got_desc.stride;
-        slot.stride_bytes = got_desc.stride * 4U;
-        slot.ahb_format = got_desc.format;
-        slot.wl_refs = 0U;
-        slot.sf_refs = 0U;
-        slot.ahb = ahb;
-
-        __android_log_print(
-            ANDROID_LOG_INFO, "wayland_core",
-            "exported Linear AHB pool[%zu] %ux%u fmt=0x%x stride_px=%u (%u B) size=%llu (req=%llu)",
-            chosen, slot.width, slot.height, slot.ahb_format,
-            slot.stride_px, slot.stride_bytes,
-            static_cast<unsigned long long>(dmabuf_bytes),
-            static_cast<unsigned long long>(min_bytes));
-
-        out_actual_bytes = dmabuf_bytes;
-        out_fd = std::move(dup_fd);
-        return true;
-    }
-#endif  // __ANDROID__
-
-    void destroy_swapchain_only() noexcept {
-        if (device != VK_NULL_HANDLE) {
-            for (VkSemaphore sem : render_done_sems) {
-                if (sem != VK_NULL_HANDLE) {
-                    if (swapchain != VK_NULL_HANDLE) {
-                        vkDeviceWaitIdle(device);
-                    }
-                    vkDestroySemaphore(device, sem, nullptr);
-                }
-            }
-            render_done_sems.clear();
-            if (swapchain != VK_NULL_HANDLE) {
-                vkDeviceWaitIdle(device);
-                vkDestroySwapchainKHR(device, swapchain, nullptr);
-                swapchain = VK_NULL_HANDLE;
-            }
-        }
-        swapchain_images.clear();
-    }
-
-    void destroy_vk_surface_and_swapchain() noexcept {
-        destroy_swapchain_only();
-        if (instance != VK_NULL_HANDLE && surface != VK_NULL_HANDLE) {
-            vkDestroySurfaceKHR(instance, surface, nullptr);
-            surface = VK_NULL_HANDLE;
-        }
-        swapchain_dirty = false;
-    }
-
-    void release_window_ref() noexcept {
-#ifdef __ANDROID__
-        if (current_window != nullptr) {
-            ANativeWindow_release(current_window);
-        }
-#endif
-        current_window = nullptr;
-    }
-
-    bool build_swapchain(uint32_t req_width, uint32_t req_height) noexcept {
-        if (device == VK_NULL_HANDLE || surface == VK_NULL_HANDLE) {
-            return false;
-        }
-        VkSurfaceCapabilitiesKHR caps{};
-        if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_device, surface, &caps) !=
-            VK_SUCCESS) {
-            return false;
-        }
-        uint32_t img_count = caps.minImageCount + 1u;
-        if (caps.maxImageCount > 0u && img_count > caps.maxImageCount) {
-            img_count = caps.maxImageCount;
-        }
-
-        uint32_t w = req_width > 0u ? req_width : caps.currentExtent.width;
-        uint32_t h = req_height > 0u ? req_height : caps.currentExtent.height;
-        if (caps.currentExtent.width != UINT32_MAX && caps.currentExtent.width > 0u &&
-            req_width == 0u) {
-            w = caps.currentExtent.width;
-            h = caps.currentExtent.height;
-        }
-        w = std::clamp(w, caps.minImageExtent.width, caps.maxImageExtent.width);
-        h = std::clamp(h, caps.minImageExtent.height, caps.maxImageExtent.height);
-        if (w == 0u || h == 0u) {
-            return false;
-        }
-
-        VkFormat chosen_fmt = VK_FORMAT_R8G8B8A8_UNORM;
-        VkColorSpaceKHR chosen_cs = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-#ifdef __ANDROID__
-        if (current_window != nullptr) {
-            const int32_t win_fmt = ANativeWindow_getFormat(current_window);
-            if ((hdr_enabled || win_fmt == AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM) &&
-                has_swapchain_colorspace) {
-                uint32_t fmt_cnt = 0;
-                vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device, surface, &fmt_cnt, nullptr);
-                std::vector<VkSurfaceFormatKHR> surf_fmts(fmt_cnt);
-                if (fmt_cnt > 0u) {
-                    vkGetPhysicalDeviceSurfaceFormatsKHR(
-                        physical_device, surface, &fmt_cnt, surf_fmts.data());
-                }
-                for (const auto& sf : surf_fmts) {
-                    if (sf.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 &&
-                        sf.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT) {
-                        chosen_fmt = sf.format;
-                        chosen_cs = sf.colorSpace;
-                        break;
-                    }
-                }
-            }
-        }
-#endif
-
-        VkCompositeAlphaFlagBitsKHR comp_alpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
-        if ((caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) != 0u) {
-            comp_alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-        }
-
-        VkPresentModeKHR chosen_present_mode = VK_PRESENT_MODE_FIFO_KHR;
-        uint32_t pm_count = 0;
-        if (vkGetPhysicalDeviceSurfacePresentModesKHR(
-                physical_device, surface, &pm_count, nullptr) == VK_SUCCESS &&
-            pm_count > 0u) {
-            std::vector<VkPresentModeKHR> modes(pm_count);
-            if (vkGetPhysicalDeviceSurfacePresentModesKHR(
-                    physical_device, surface, &pm_count, modes.data()) == VK_SUCCESS) {
-                for (VkPresentModeKHR pm : modes) {
-                    if (pm == VK_PRESENT_MODE_MAILBOX_KHR) {
-                        chosen_present_mode = VK_PRESENT_MODE_MAILBOX_KHR;
-                        break;
-                    }
-                }
-            }
-        }
-
-        VkSwapchainKHR old_sc = swapchain;
-        if (old_sc != VK_NULL_HANDLE) {
-            for (VkFence f : fences) {
-                if (f != VK_NULL_HANDLE) {
-                    vkWaitForFences(device, 1, &f, VK_TRUE, UINT64_MAX);
-                }
-            }
-            vkDeviceWaitIdle(device);
-        }
-        VkSwapchainCreateInfoKHR sc_info{};
-        sc_info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
-        sc_info.surface = surface;
-        sc_info.minImageCount = img_count;
-        sc_info.imageFormat = chosen_fmt;
-        sc_info.imageColorSpace = chosen_cs;
-        sc_info.imageExtent = {w, h};
-        sc_info.imageArrayLayers = 1;
-        sc_info.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-        sc_info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        sc_info.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
-        sc_info.compositeAlpha = comp_alpha;
-        sc_info.presentMode = chosen_present_mode;
-        sc_info.clipped = VK_TRUE;
-        sc_info.oldSwapchain = old_sc;
-
-        VkSwapchainKHR new_sc = VK_NULL_HANDLE;
-        VkResult sc_res = vkCreateSwapchainKHR(device, &sc_info, nullptr, &new_sc);
-        if (sc_res != VK_SUCCESS) {
-            vk_log("vkCreateSwapchainKHR failed: %d", static_cast<int>(sc_res));
-#ifdef __ANDROID__
-            __android_log_print(ANDROID_LOG_WARN, "wayland_core",
-                                "vkCreateSwapchainKHR failed: %d", static_cast<int>(sc_res));
-#endif
-            return false;
-        }
-
-        if (old_sc != VK_NULL_HANDLE) {
-            vkDestroySwapchainKHR(device, old_sc, nullptr);
-        }
-        swapchain = new_sc;
-        swapchain_format = chosen_fmt;
-        swapchain_colorspace = chosen_cs;
-        swapchain_width = w;
-        swapchain_height = h;
-        swapchain_dirty = false;
-
-        uint32_t actual_count = 0;
-        vkGetSwapchainImagesKHR(device, swapchain, &actual_count, nullptr);
-        swapchain_images.resize(actual_count);
-        vkGetSwapchainImagesKHR(device, swapchain, &actual_count, swapchain_images.data());
-
+void VkRenderer::Impl::destroy_swapchain_only() noexcept {
+    if (device != VK_NULL_HANDLE) {
         for (VkSemaphore sem : render_done_sems) {
             if (sem != VK_NULL_HANDLE) {
+                if (swapchain != VK_NULL_HANDLE) {
+                    vkDeviceWaitIdle(device);
+                }
                 vkDestroySemaphore(device, sem, nullptr);
             }
         }
-        render_done_sems.assign(actual_count, VK_NULL_HANDLE);
-        VkSemaphoreCreateInfo sem_info{};
-        sem_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-        for (uint32_t i = 0; i < actual_count; ++i) {
-            if (vkCreateSemaphore(device, &sem_info, nullptr, &render_done_sems[i]) != VK_SUCCESS) {
-                return false;
-            }
+        render_done_sems.clear();
+        if (swapchain != VK_NULL_HANDLE) {
+            vkDeviceWaitIdle(device);
+            vkDestroySwapchainKHR(device, swapchain, nullptr);
+            swapchain = VK_NULL_HANDLE;
         }
-        vk_log("build_swapchain OK %ux%u fmt=%d imgs=%u",
-               swapchain_width, swapchain_height, static_cast<int>(chosen_fmt), actual_count);
+    }
+    swapchain_images.clear();
+}
+
+void VkRenderer::Impl::destroy_vk_surface_and_swapchain() noexcept {
+    destroy_swapchain_only();
+    if (instance != VK_NULL_HANDLE && surface != VK_NULL_HANDLE) {
+        vkDestroySurfaceKHR(instance, surface, nullptr);
+        surface = VK_NULL_HANDLE;
+    }
+    swapchain_dirty = false;
+}
+
+void VkRenderer::Impl::release_window_ref() noexcept {
 #ifdef __ANDROID__
-        __android_log_print(ANDROID_LOG_INFO, "wayland_core",
-                            "vk fallback build_swapchain OK %ux%u fmt=%d cs=%d imgs=%u",
-                            swapchain_width, swapchain_height,
-                            static_cast<int>(chosen_fmt), static_cast<int>(chosen_cs),
-                            actual_count);
+    if (current_window != nullptr) {
+        ANativeWindow_release(current_window);
+    }
 #endif
-        return true;
+    current_window = nullptr;
+}
+
+bool VkRenderer::Impl::build_swapchain(uint32_t req_width, uint32_t req_height) noexcept {
+    if (device == VK_NULL_HANDLE || surface == VK_NULL_HANDLE) {
+        return false;
+    }
+    VkSurfaceCapabilitiesKHR caps{};
+    if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_device, surface, &caps) !=
+        VK_SUCCESS) {
+        return false;
+    }
+    uint32_t img_count = caps.minImageCount + 1u;
+    if (caps.maxImageCount > 0u && img_count > caps.maxImageCount) {
+        img_count = caps.maxImageCount;
     }
 
-    bool ensure_swapchain_ready() noexcept {
-        if (device == VK_NULL_HANDLE || current_window == nullptr) {
-            return false;
-        }
-        if (surface == VK_NULL_HANDLE) {
-#ifdef __ANDROID__
-            VkAndroidSurfaceCreateInfoKHR surf_info{};
-            surf_info.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
-            surf_info.window = current_window;
-            VkResult surf_res = vkCreateAndroidSurfaceKHR(
-                instance, &surf_info, nullptr, &surface);
-            if (surf_res != VK_SUCCESS) {
-                vk_log("vkCreateAndroidSurfaceKHR failed: %d", static_cast<int>(surf_res));
-                __android_log_print(ANDROID_LOG_WARN, "wayland_core",
-                                    "vkCreateAndroidSurfaceKHR failed: %d",
-                                    static_cast<int>(surf_res));
-                return false;
-            }
-#else
-            return false;
-#endif
-        }
-        if (swapchain == VK_NULL_HANDLE || swapchain_dirty) {
-            return build_swapchain(desired_width, desired_height);
-        }
-        return true;
+    uint32_t w = req_width > 0u ? req_width : caps.currentExtent.width;
+    uint32_t h = req_height > 0u ? req_height : caps.currentExtent.height;
+    if (caps.currentExtent.width != UINT32_MAX && caps.currentExtent.width > 0u &&
+        req_width == 0u) {
+        w = caps.currentExtent.width;
+        h = caps.currentExtent.height;
     }
-
-    void destroy_staging_buffer() noexcept {
-        if (staging_buf != VK_NULL_HANDLE) {
-            vkDestroyBuffer(device, staging_buf, nullptr);
-            staging_buf = VK_NULL_HANDLE;
-        }
-        if (staging_mem != VK_NULL_HANDLE) {
-            vkFreeMemory(device, staging_mem, nullptr);
-            staging_mem = VK_NULL_HANDLE;
-        }
-        staging_size = 0;
-    }
-
-    bool ensure_staging_buffer(VkDeviceSize needed) noexcept {
-        if (staging_buf != VK_NULL_HANDLE && staging_mem != VK_NULL_HANDLE && staging_size >= needed) {
-            return true;
-        }
-        vkDeviceWaitIdle(device);
-        destroy_staging_buffer();
-
-        VkBufferCreateInfo buf_info{};
-        buf_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        buf_info.size = needed;
-        buf_info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-        buf_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        if (vkCreateBuffer(device, &buf_info, nullptr, &staging_buf) != VK_SUCCESS) {
-            return false;
-        }
-
-        VkMemoryRequirements mem_req{};
-        vkGetBufferMemoryRequirements(device, staging_buf, &mem_req);
-        uint32_t mem_type = find_memory_type(
-            mem_props, mem_req.memoryTypeBits,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        if (mem_type == UINT32_MAX) {
-            vkDestroyBuffer(device, staging_buf, nullptr);
-            staging_buf = VK_NULL_HANDLE;
-            return false;
-        }
-
-        VkMemoryAllocateInfo alloc_info{};
-        alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        alloc_info.allocationSize = mem_req.size;
-        alloc_info.memoryTypeIndex = mem_type;
-        if (vkAllocateMemory(device, &alloc_info, nullptr, &staging_mem) != VK_SUCCESS) {
-            vkDestroyBuffer(device, staging_buf, nullptr);
-            staging_buf = VK_NULL_HANDLE;
-            return false;
-        }
-        if (vkBindBufferMemory(device, staging_buf, staging_mem, 0) != VK_SUCCESS) {
-            vkFreeMemory(device, staging_mem, nullptr);
-            staging_mem = VK_NULL_HANDLE;
-            vkDestroyBuffer(device, staging_buf, nullptr);
-            staging_buf = VK_NULL_HANDLE;
-            return false;
-        }
-        staging_size = needed;
-        return true;
-    }
-
-    bool create_device_local_image(uint32_t w,
-                                   uint32_t h,
-                                   VkFormat fmt,
-                                   VkImage& out_img,
-                                   VkDeviceMemory& out_mem) noexcept {
-        out_img = VK_NULL_HANDLE;
-        out_mem = VK_NULL_HANDLE;
-        VkImageCreateInfo img_info{};
-        img_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-        img_info.imageType = VK_IMAGE_TYPE_2D;
-        img_info.format = fmt;
-        img_info.extent = {w, h, 1};
-        img_info.mipLevels = 1;
-        img_info.arrayLayers = 1;
-        img_info.samples = VK_SAMPLE_COUNT_1_BIT;
-        img_info.tiling = VK_IMAGE_TILING_OPTIMAL;
-        img_info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-        img_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        img_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-
-        if (vkCreateImage(device, &img_info, nullptr, &out_img) != VK_SUCCESS) {
-            return false;
-        }
-        VkMemoryRequirements mr{};
-        vkGetImageMemoryRequirements(device, out_img, &mr);
-        uint32_t mt = find_memory_type(mem_props, mr.memoryTypeBits,
-                                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (mt == UINT32_MAX) {
-            mt = find_memory_type(mem_props, mr.memoryTypeBits, 0);
-        }
-        if (mt == UINT32_MAX) {
-            vkDestroyImage(device, out_img, nullptr);
-            out_img = VK_NULL_HANDLE;
-            return false;
-        }
-        VkMemoryAllocateInfo mai{};
-        mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        mai.allocationSize = mr.size;
-        mai.memoryTypeIndex = mt;
-        if (vkAllocateMemory(device, &mai, nullptr, &out_mem) != VK_SUCCESS) {
-            vkDestroyImage(device, out_img, nullptr);
-            out_img = VK_NULL_HANDLE;
-            return false;
-        }
-        if (vkBindImageMemory(device, out_img, out_mem, 0) != VK_SUCCESS) {
-            vkFreeMemory(device, out_mem, nullptr);
-            vkDestroyImage(device, out_img, nullptr);
-            out_mem = VK_NULL_HANDLE;
-            out_img = VK_NULL_HANDLE;
-            return false;
-        }
-        return true;
-    }
-
-    bool is_pool_slot_referenced(size_t pool_idx) const noexcept {
-        for (const auto& entry : cache) {
-            if (entry.occupied && entry.kind == CacheEntryKind::kPoolBuffer &&
-                entry.pool_index == pool_idx) {
-                return true;
-            }
-        }
+    w = std::clamp(w, caps.minImageExtent.width, caps.maxImageExtent.width);
+    h = std::clamp(h, caps.minImageExtent.height, caps.maxImageExtent.height);
+    if (w == 0u || h == 0u) {
         return false;
     }
 
-    void destroy_export_slot(ExportedBufferSlot& slot) noexcept {
-        if (!slot.occupied) {
-            return;
-        }
-        if (slot.buffer != VK_NULL_HANDLE) {
-            vkDestroyBuffer(device, slot.buffer, nullptr);
-            slot.buffer = VK_NULL_HANDLE;
-        }
-        if (slot.memory != VK_NULL_HANDLE) {
-            vkFreeMemory(device, slot.memory, nullptr);
-            slot.memory = VK_NULL_HANDLE;
-        }
-        slot.occupied = false;
-        slot.st_dev = 0;
-        slot.st_ino = 0;
-        slot.last_used = 0;
-        slot.size = 0;
-    }
-
-    void destroy_cache_entry(VkImageCacheEntry& entry, bool release_unreferenced_pool) noexcept {
-        if (!entry.occupied) {
-            return;
-        }
-        const CacheEntryKind prev_kind = entry.kind;
-        const size_t prev_pool_idx = entry.pool_index;
-
-        if (entry.mmap_ptr != nullptr && entry.mmap_size > 0u) {
-            (void)::munmap(entry.mmap_ptr, entry.mmap_size);
-        }
-        entry.mmap_ptr = nullptr;
-        entry.mmap_size = 0;
-
-        if (entry.buffer != VK_NULL_HANDLE) {
-            vkDestroyBuffer(device, entry.buffer, nullptr);
-            entry.buffer = VK_NULL_HANDLE;
-        }
-        if (entry.buffer_memory != VK_NULL_HANDLE) {
-            vkFreeMemory(device, entry.buffer_memory, nullptr);
-            entry.buffer_memory = VK_NULL_HANDLE;
-        }
-        if (entry.image != VK_NULL_HANDLE) {
-            vkDestroyImage(device, entry.image, nullptr);
-            entry.image = VK_NULL_HANDLE;
-        }
-        if (entry.memory != VK_NULL_HANDLE) {
-            vkFreeMemory(device, entry.memory, nullptr);
-            entry.memory = VK_NULL_HANDLE;
-        }
-        entry.occupied = false;
-        entry.uid = 0;
-        entry.kind = CacheEntryKind::kNone;
-        entry.pool_index = 0;
-
-        if (release_unreferenced_pool && prev_kind == CacheEntryKind::kPoolBuffer &&
-            prev_pool_idx < export_pool.size() && !is_pool_slot_referenced(prev_pool_idx)) {
-            destroy_export_slot(export_pool[prev_pool_idx]);
-        }
-    }
-
-    void wait_in_flight_fences() noexcept {
-        if (device == VK_NULL_HANDLE) {
-            return;
-        }
-        std::array<VkFence, kMaxFramesInFlight> active{};
-        uint32_t count = 0;
-        for (VkFence f : fences) {
-            if (f != VK_NULL_HANDLE) {
-                active[count++] = f;
-            }
-        }
-        if (count > 0U) {
-            vkWaitForFences(device, count, active.data(), VK_TRUE, UINT64_MAX);
-        }
-    }
-
-    VkImageCacheEntry* alloc_victim_entry() noexcept {
-        VkImageCacheEntry* victim = &cache[0];
-        for (auto& entry : cache) {
-            if (!entry.occupied) {
-                return &entry;
-            }
-            if (entry.last_used < victim->last_used) {
-                victim = &entry;
-            }
-        }
-        wait_in_flight_fences();
-        destroy_cache_entry(*victim, true);
-        return victim;
-    }
-
-    VkImageCacheEntry* get_or_import_entry(const DmabufDesc& buf) noexcept {
-        for (auto& entry : cache) {
-            if (entry.occupied && entry.uid == buf.uid) {
-                entry.last_used = ++use_counter;
-                if (entry.kind == CacheEntryKind::kPoolBuffer &&
-                    entry.pool_index < export_pool.size()) {
-                    export_pool[entry.pool_index].last_used = entry.last_used;
-                }
-                return &entry;
-            }
-        }
-        if (buf.num_planes == 0u || !buf.planes[0].fd.valid() || device == VK_NULL_HANDLE ||
-            buf.width == 0u || buf.height == 0u || buf.planes[0].stride < buf.width * 4u) {
-            return nullptr;
-        }
-
-        const VkFormat src_fmt = drm_to_vk_format(buf.format);
-        if (src_fmt == VK_FORMAT_UNDEFINED) {
-            return nullptr;
-        }
-        const VkDeviceSize required_span =
-            static_cast<VkDeviceSize>(buf.planes[0].offset) +
-            static_cast<VkDeviceSize>(buf.planes[0].stride) * (buf.height - 1u) +
-            static_cast<VkDeviceSize>(buf.width) * 4u;
-
-        bool is_from_ahb_pool = false;
-        struct stat st{};
-        const bool have_stat = (::fstat(buf.planes[0].fd.get(), &st) == 0);
+    VkFormat chosen_fmt = VK_FORMAT_R8G8B8A8_UNORM;
+    VkColorSpaceKHR chosen_cs = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
 #ifdef __ANDROID__
-        if (have_stat) {
-            size_t ahb_idx = 0;
-            is_from_ahb_pool = find_ahb_slot_by_stat(st, ahb_idx);
-        }
-#endif
-
-        // Tier 1: Match zero-copy Adreno OPAQUE_FD buffer exported from our VkBuffer pool
-        if (have_stat && !is_from_ahb_pool) {
-            for (size_t i = 0; i < export_pool.size(); ++i) {
-                auto& slot = export_pool[i];
-                if (slot.occupied && slot.st_dev == st.st_dev && slot.st_ino == st.st_ino &&
-                    required_span <= slot.size) {
-                    VkImage tmp_img = VK_NULL_HANDLE;
-                    VkDeviceMemory tmp_mem = VK_NULL_HANDLE;
-                    if (!create_device_local_image(buf.width, buf.height, src_fmt, tmp_img, tmp_mem)) {
-                        return nullptr;
-                    }
-                    VkImageCacheEntry* victim = alloc_victim_entry();
-                    victim->uid = buf.uid;
-                    victim->last_used = ++use_counter;
-                    victim->kind = CacheEntryKind::kPoolBuffer;
-                    victim->pool_index = i;
-                    victim->image = tmp_img;
-                    victim->memory = tmp_mem;
-                    victim->format = src_fmt;
-                    victim->width = buf.width;
-                    victim->height = buf.height;
-                    victim->occupied = true;
-                    slot.last_used = victim->last_used;
-#ifdef __ANDROID__
-                    __android_log_print(ANDROID_LOG_INFO, "wayland_core",
-                                        "dmabuf uid=%llu matched VkBuffer pool[%zu] (%ux%u fmt=0x%x stride=%u)",
-                                        static_cast<unsigned long long>(buf.uid), i,
-                                        buf.width, buf.height, buf.format, buf.planes[0].stride);
-#endif
-                    return victim;
-                }
+    if (current_window != nullptr) {
+        const int32_t win_fmt = ANativeWindow_getFormat(current_window);
+        if ((hdr_enabled || win_fmt == AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM) &&
+            has_swapchain_colorspace) {
+            uint32_t fmt_cnt = 0;
+            vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device, surface, &fmt_cnt, nullptr);
+            std::vector<VkSurfaceFormatKHR> surf_fmts(fmt_cnt);
+            if (fmt_cnt > 0u) {
+                vkGetPhysicalDeviceSurfaceFormatsKHR(
+                    physical_device, surface, &fmt_cnt, surf_fmts.data());
             }
-        }
-
-        // Tier 2A: Zero-CPU-copy DMA-BUF VkBuffer import (requires VK_EXT_external_memory_dma_buf;
-        // passing a dma-buf fd as OPAQUE_FD_BIT is UB and corrupts Adreno/KGSL state).
-        if (has_dmabuf_ext && (buf.planes[0].stride % 4u) == 0u) {
-            UniqueFd dup_fd = buf.planes[0].fd.dup_cloexec();
-            if (dup_fd.valid()) {
-                const VkExternalMemoryHandleTypeFlagBits handle_type =
-                    VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
-
-                VkExternalMemoryBufferCreateInfo ext_buf_info{};
-                ext_buf_info.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
-                ext_buf_info.handleTypes = static_cast<VkExternalMemoryHandleTypeFlags>(handle_type);
-
-                VkBufferCreateInfo buf_info{};
-                buf_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-                buf_info.pNext = &ext_buf_info;
-                buf_info.size = required_span;
-                buf_info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-                buf_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-
-                VkBuffer imp_buf = VK_NULL_HANDLE;
-                if (vkCreateBuffer(device, &buf_info, nullptr, &imp_buf) == VK_SUCCESS) {
-                    VkMemoryRequirements mem_req{};
-                    vkGetBufferMemoryRequirements(device, imp_buf, &mem_req);
-                    uint32_t mem_type = find_memory_type(mem_props, mem_req.memoryTypeBits,
-                                                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-                    if (mem_type == UINT32_MAX) {
-                        mem_type = find_memory_type(mem_props, mem_req.memoryTypeBits, 0);
-                    }
-                    if (mem_type != UINT32_MAX) {
-                        int raw_fd = dup_fd.release();
-                        VkImportMemoryFdInfoKHR import_info{};
-                        import_info.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR;
-                        import_info.handleType = handle_type;
-                        import_info.fd = raw_fd;
-
-                        VkMemoryDedicatedAllocateInfo ded_info{};
-                        ded_info.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
-                        ded_info.pNext = &import_info;
-                        ded_info.buffer = imp_buf;
-
-                        VkMemoryAllocateInfo alloc_info{};
-                        alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-                        alloc_info.pNext = &ded_info;
-                        alloc_info.allocationSize = std::max(required_span, mem_req.size);
-                        alloc_info.memoryTypeIndex = mem_type;
-
-                        VkDeviceMemory buf_mem = VK_NULL_HANDLE;
-                        if (vkAllocateMemory(device, &alloc_info, nullptr, &buf_mem) == VK_SUCCESS) {
-                            if (vkBindBufferMemory(device, imp_buf, buf_mem, 0) == VK_SUCCESS) {
-                                VkImageCacheEntry* victim = alloc_victim_entry();
-                                victim->uid = buf.uid;
-                                victim->last_used = ++use_counter;
-                                victim->kind = CacheEntryKind::kImportedBuffer;
-                                victim->buffer = imp_buf;
-                                victim->buffer_memory = buf_mem;
-                                victim->format = src_fmt;
-                                victim->width = buf.width;
-                                victim->height = buf.height;
-                                victim->occupied = true;
-#ifdef __ANDROID__
-                                __android_log_print(
-                                    ANDROID_LOG_INFO, "wayland_core",
-                                    "dmabuf uid=%llu zero-copy VkBuffer import (%ux%u fmt=0x%x stride=%u ahb=%d)",
-                                    static_cast<unsigned long long>(buf.uid),
-                                    buf.width, buf.height, buf.format, buf.planes[0].stride,
-                                    is_from_ahb_pool ? 1 : 0);
-#endif
-                                return victim;
-                            }
-                            vkFreeMemory(device, buf_mem, nullptr);
-                        } else {
-                            ::close(raw_fd);
-                        }
-                    }
-                    vkDestroyBuffer(device, imp_buf, nullptr);
-                }
-            }
-        }
-
-        // Tier 2B: Direct Vulkan external memory image import (requires VK_EXT_external_memory_dma_buf)
-        if (!is_from_ahb_pool && has_dmabuf_ext &&
-            buf.planes[0].offset == 0u && buf.planes[0].stride == buf.width * 4u) {
-            UniqueFd dup_fd = buf.planes[0].fd.dup_cloexec();
-            if (dup_fd.valid()) {
-                const VkExternalMemoryHandleTypeFlagBits handle_type =
-                    VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
-
-                VkExternalMemoryImageCreateInfo ext_img_info{};
-                ext_img_info.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
-                ext_img_info.handleTypes = static_cast<VkExternalMemoryHandleTypeFlags>(handle_type);
-
-                VkImageCreateInfo img_info{};
-                img_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-                img_info.pNext = &ext_img_info;
-                img_info.imageType = VK_IMAGE_TYPE_2D;
-                img_info.format = src_fmt;
-                img_info.extent = {buf.width, buf.height, 1};
-                img_info.mipLevels = 1;
-                img_info.arrayLayers = 1;
-                img_info.samples = VK_SAMPLE_COUNT_1_BIT;
-                img_info.tiling = VK_IMAGE_TILING_LINEAR;
-                img_info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-                img_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-                img_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-
-                VkImage image = VK_NULL_HANDLE;
-                if (vkCreateImage(device, &img_info, nullptr, &image) == VK_SUCCESS) {
-                    VkMemoryRequirements mem_req{};
-                    vkGetImageMemoryRequirements(device, image, &mem_req);
-                    uint32_t mem_type = find_memory_type(mem_props, mem_req.memoryTypeBits,
-                                                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-                    if (mem_type == UINT32_MAX) {
-                        mem_type = find_memory_type(mem_props, mem_req.memoryTypeBits, 0);
-                    }
-                    if (mem_type != UINT32_MAX) {
-                        int raw_fd = dup_fd.release();
-                        VkImportMemoryFdInfoKHR import_info{};
-                        import_info.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR;
-                        import_info.handleType = handle_type;
-                        import_info.fd = raw_fd;
-
-                        VkMemoryDedicatedAllocateInfo ded_info{};
-                        ded_info.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
-                        ded_info.pNext = &import_info;
-                        ded_info.image = image;
-
-                        VkMemoryAllocateInfo alloc_info{};
-                        alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-                        alloc_info.pNext = &ded_info;
-                        alloc_info.allocationSize = mem_req.size;
-                        alloc_info.memoryTypeIndex = mem_type;
-
-                        VkDeviceMemory memory = VK_NULL_HANDLE;
-                        if (vkAllocateMemory(device, &alloc_info, nullptr, &memory) == VK_SUCCESS) {
-                            if (vkBindImageMemory(device, image, memory, 0) == VK_SUCCESS) {
-                                VkImageCacheEntry* victim = alloc_victim_entry();
-                                victim->uid = buf.uid;
-                                victim->last_used = ++use_counter;
-                                victim->kind = CacheEntryKind::kImportedImage;
-                                victim->image = image;
-                                victim->memory = memory;
-                                victim->format = src_fmt;
-                                victim->width = buf.width;
-                                victim->height = buf.height;
-                                victim->occupied = true;
-                                return victim;
-                            }
-                            vkFreeMemory(device, memory, nullptr);
-                        } else {
-                            ::close(raw_fd);
-                        }
-                    }
-                    vkDestroyImage(device, image, nullptr);
-                }
-            }
-        }
-
-        // Tier 3: Universal persistent mmap + DMA_BUF_IOCTL_SYNC + GPU format/scale blit fallback
-        const size_t map_len = static_cast<size_t>(required_span);
-        void* ptr = ::mmap(nullptr, map_len, PROT_READ, MAP_SHARED, buf.planes[0].fd.get(), 0);
-        if (ptr == MAP_FAILED || ptr == nullptr) {
-#ifdef __ANDROID__
-            __android_log_print(ANDROID_LOG_WARN, "wayland_core",
-                                "dmabuf fallback mmap failed for uid=%llu (%ux%u)",
-                                static_cast<unsigned long long>(buf.uid), buf.width, buf.height);
-#endif
-            return nullptr;
-        }
-        VkImage tmp_img = VK_NULL_HANDLE;
-        VkDeviceMemory tmp_mem = VK_NULL_HANDLE;
-        if (!create_device_local_image(buf.width, buf.height, src_fmt, tmp_img, tmp_mem)) {
-            (void)::munmap(ptr, map_len);
-            return nullptr;
-        }
-        VkImageCacheEntry* victim = alloc_victim_entry();
-        victim->uid = buf.uid;
-        victim->last_used = ++use_counter;
-        victim->kind = CacheEntryKind::kMmapFallback;
-        victim->image = tmp_img;
-        victim->memory = tmp_mem;
-        victim->format = src_fmt;
-        victim->width = buf.width;
-        victim->height = buf.height;
-        victim->mmap_ptr = ptr;
-        victim->mmap_size = map_len;
-        victim->occupied = true;
-#ifdef __ANDROID__
-        __android_log_print(ANDROID_LOG_INFO, "wayland_core",
-                            "dmabuf uid=%llu using fallback persistent-mmap GPU blit (%ux%u fmt=0x%x stride=%u)",
-                            static_cast<unsigned long long>(buf.uid),
-                            buf.width, buf.height, buf.format, buf.planes[0].stride);
-#endif
-        return victim;
-    }
-
-    void export_release_fence_if_supported(size_t idx, UniqueFd& out_release_fence) noexcept {
-        if (!sem_exportable || get_semaphore_fd == nullptr ||
-            idx >= export_sems.size() || export_sems[idx] == VK_NULL_HANDLE) {
-            return;
-        }
-        VkSemaphoreGetFdInfoKHR sg_info{};
-        sg_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR;
-        sg_info.semaphore = export_sems[idx];
-        sg_info.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
-        int sync_fd = -1;
-        if (get_semaphore_fd(device, &sg_info, &sync_fd) == VK_SUCCESS && sync_fd >= 0) {
-            out_release_fence.reset(sync_fd);
-        }
-    }
-
-    void push_completed_ticket(uint64_t ticket_id, UniqueFd rel_fence) noexcept {
-        if (sc_bridge == nullptr || ticket_id == 0ULL) {
-            return;
-        }
-        std::lock_guard<std::mutex> lock(sc_bridge->mtx);
-        if (sc_bridge->alive) {
-            CompletedScanoutItem item{};
-            item.ticket_id = ticket_id;
-            item.release_fence = std::move(rel_fence);
-            sc_bridge->completed.push_back(std::move(item));
-            if (sc_bridge->wakeup != nullptr) {
-                sc_bridge->wakeup->notify();
-            }
-        }
-    }
-
-    void discard_pending_vk_job() noexcept {
-        uint64_t dropped_ticket = 0ULL;
-        {
-            std::lock_guard<std::mutex> lock(vk_job_mtx);
-            if (has_pending_vk_job) {
-                dropped_ticket = pending_vk_job.ticket_id;
-                pending_vk_job = VkRenderJob{};
-                has_pending_vk_job = false;
-            }
-        }
-        if (dropped_ticket != 0ULL) {
-            push_completed_ticket(dropped_ticket, UniqueFd{});
-        }
-    }
-
-    void ensure_vk_worker_started() noexcept {
-        if (vk_worker_started) {
-            return;
-        }
-        vk_worker_stop = false;
-        vk_worker_started = true;
-        vk_worker_thread = std::thread([this]() noexcept { vk_worker_main(); });
-    }
-
-    void stop_vk_worker() noexcept {
-        discard_pending_vk_job();
-        {
-            std::lock_guard<std::mutex> lock(vk_job_mtx);
-            vk_worker_stop = true;
-        }
-        vk_job_cv.notify_all();
-        if (vk_worker_thread.joinable()) {
-            vk_worker_thread.join();
-        }
-        vk_worker_started = false;
-    }
-
-    bool render_frame_dmabuf(const DmabufDesc& buf,
-                             UniqueFd acquire_fence,
-                             UniqueFd& out_release_fence) noexcept;
-
-    void vk_worker_main() noexcept {
-        for (;;) {
-            VkRenderJob job{};
-            {
-                std::unique_lock<std::mutex> lock(vk_job_mtx);
-                vk_job_cv.wait(lock, [this]() noexcept {
-                    return vk_worker_stop || has_pending_vk_job;
-                });
-                if (vk_worker_stop && !has_pending_vk_job) {
+            for (const auto& sf : surf_fmts) {
+                if (sf.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 &&
+                    sf.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT) {
+                    chosen_fmt = sf.format;
+                    chosen_cs = sf.colorSpace;
                     break;
                 }
-                job = std::move(pending_vk_job);
-                pending_vk_job = VkRenderJob{};
-                has_pending_vk_job = false;
             }
-
-            DmabufDesc desc{};
-            desc.uid = job.buffer_uid;
-            desc.width = job.width;
-            desc.height = job.height;
-            desc.format = job.format;
-            desc.modifier = job.modifier;
-            desc.num_planes = 1U;
-            desc.y_invert = job.y_invert;
-            desc.planes[0].fd = std::move(job.dmabuf_fd);
-            desc.planes[0].offset = job.offset;
-            desc.planes[0].stride = job.stride;
-
-            UniqueFd out_rel{};
-            {
-                std::lock_guard<std::mutex> exec_lock(vk_exec_mtx);
-                (void)render_frame_dmabuf(desc, std::move(job.acquire_fence), out_rel);
-            }
-            push_completed_ticket(job.ticket_id, std::move(out_rel));
         }
     }
-};
+#endif
+
+    VkCompositeAlphaFlagBitsKHR comp_alpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+    if ((caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) != 0u) {
+        comp_alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    }
+
+    VkPresentModeKHR chosen_present_mode = VK_PRESENT_MODE_FIFO_KHR;
+    uint32_t pm_count = 0;
+    if (vkGetPhysicalDeviceSurfacePresentModesKHR(
+            physical_device, surface, &pm_count, nullptr) == VK_SUCCESS &&
+        pm_count > 0u) {
+        std::vector<VkPresentModeKHR> modes(pm_count);
+        if (vkGetPhysicalDeviceSurfacePresentModesKHR(
+                physical_device, surface, &pm_count, modes.data()) == VK_SUCCESS) {
+            for (VkPresentModeKHR pm : modes) {
+                if (pm == VK_PRESENT_MODE_MAILBOX_KHR) {
+                    chosen_present_mode = VK_PRESENT_MODE_MAILBOX_KHR;
+                    break;
+                }
+            }
+        }
+    }
+
+    VkSwapchainKHR old_sc = swapchain;
+    if (old_sc != VK_NULL_HANDLE) {
+        for (VkFence f : fences) {
+            if (f != VK_NULL_HANDLE) {
+                vkWaitForFences(device, 1, &f, VK_TRUE, UINT64_MAX);
+            }
+        }
+        vkDeviceWaitIdle(device);
+    }
+    VkSwapchainCreateInfoKHR sc_info{};
+    sc_info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
+    sc_info.surface = surface;
+    sc_info.minImageCount = img_count;
+    sc_info.imageFormat = chosen_fmt;
+    sc_info.imageColorSpace = chosen_cs;
+    sc_info.imageExtent = {w, h};
+    sc_info.imageArrayLayers = 1;
+    sc_info.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    sc_info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    sc_info.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    sc_info.compositeAlpha = comp_alpha;
+    sc_info.presentMode = chosen_present_mode;
+    sc_info.clipped = VK_TRUE;
+    sc_info.oldSwapchain = old_sc;
+
+    VkSwapchainKHR new_sc = VK_NULL_HANDLE;
+    VkResult sc_res = vkCreateSwapchainKHR(device, &sc_info, nullptr, &new_sc);
+    if (sc_res != VK_SUCCESS) {
+        vk_log("vkCreateSwapchainKHR failed: %d", static_cast<int>(sc_res));
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_WARN, "wayland_core",
+                            "vkCreateSwapchainKHR failed: %d", static_cast<int>(sc_res));
+#endif
+        return false;
+    }
+
+    if (old_sc != VK_NULL_HANDLE) {
+        vkDestroySwapchainKHR(device, old_sc, nullptr);
+    }
+    swapchain = new_sc;
+    swapchain_format = chosen_fmt;
+    swapchain_colorspace = chosen_cs;
+    swapchain_width = w;
+    swapchain_height = h;
+    swapchain_dirty = false;
+
+    uint32_t actual_count = 0;
+    vkGetSwapchainImagesKHR(device, swapchain, &actual_count, nullptr);
+    swapchain_images.resize(actual_count);
+    vkGetSwapchainImagesKHR(device, swapchain, &actual_count, swapchain_images.data());
+
+    for (VkSemaphore sem : render_done_sems) {
+        if (sem != VK_NULL_HANDLE) {
+            vkDestroySemaphore(device, sem, nullptr);
+        }
+    }
+    render_done_sems.assign(actual_count, VK_NULL_HANDLE);
+    VkSemaphoreCreateInfo sem_info{};
+    sem_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    for (uint32_t i = 0; i < actual_count; ++i) {
+        if (vkCreateSemaphore(device, &sem_info, nullptr, &render_done_sems[i]) != VK_SUCCESS) {
+            return false;
+        }
+    }
+    vk_log("build_swapchain OK %ux%u fmt=%d imgs=%u",
+           swapchain_width, swapchain_height, static_cast<int>(chosen_fmt), actual_count);
+#ifdef __ANDROID__
+    __android_log_print(ANDROID_LOG_INFO, "wayland_core",
+                        "vk fallback build_swapchain OK %ux%u fmt=%d cs=%d imgs=%u",
+                        swapchain_width, swapchain_height,
+                        static_cast<int>(chosen_fmt), static_cast<int>(chosen_cs),
+                        actual_count);
+#endif
+    return true;
+}
+
+bool VkRenderer::Impl::ensure_swapchain_ready() noexcept {
+    if (device == VK_NULL_HANDLE || current_window == nullptr) {
+        return false;
+    }
+    if (surface == VK_NULL_HANDLE) {
+#ifdef __ANDROID__
+        VkAndroidSurfaceCreateInfoKHR surf_info{};
+        surf_info.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
+        surf_info.window = current_window;
+        VkResult surf_res = vkCreateAndroidSurfaceKHR(
+            instance, &surf_info, nullptr, &surface);
+        if (surf_res != VK_SUCCESS) {
+            vk_log("vkCreateAndroidSurfaceKHR failed: %d", static_cast<int>(surf_res));
+            __android_log_print(ANDROID_LOG_WARN, "wayland_core",
+                                "vkCreateAndroidSurfaceKHR failed: %d",
+                                static_cast<int>(surf_res));
+            return false;
+        }
+#else
+        return false;
+#endif
+    }
+    if (swapchain == VK_NULL_HANDLE || swapchain_dirty) {
+        return build_swapchain(desired_width, desired_height);
+    }
+    return true;
+}
+
+void VkRenderer::Impl::destroy_staging_buffer() noexcept {
+    if (staging_buf != VK_NULL_HANDLE) {
+        vkDestroyBuffer(device, staging_buf, nullptr);
+        staging_buf = VK_NULL_HANDLE;
+    }
+    if (staging_mem != VK_NULL_HANDLE) {
+        vkFreeMemory(device, staging_mem, nullptr);
+        staging_mem = VK_NULL_HANDLE;
+    }
+    staging_size = 0;
+}
+
+bool VkRenderer::Impl::ensure_staging_buffer(VkDeviceSize needed) noexcept {
+    if (staging_buf != VK_NULL_HANDLE && staging_mem != VK_NULL_HANDLE && staging_size >= needed) {
+        return true;
+    }
+    vkDeviceWaitIdle(device);
+    destroy_staging_buffer();
+
+    VkBufferCreateInfo buf_info{};
+    buf_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    buf_info.size = needed;
+    buf_info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    buf_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateBuffer(device, &buf_info, nullptr, &staging_buf) != VK_SUCCESS) {
+        return false;
+    }
+
+    VkMemoryRequirements mem_req{};
+    vkGetBufferMemoryRequirements(device, staging_buf, &mem_req);
+    uint32_t mem_type = find_memory_type(
+        mem_props, mem_req.memoryTypeBits,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (mem_type == UINT32_MAX) {
+        vkDestroyBuffer(device, staging_buf, nullptr);
+        staging_buf = VK_NULL_HANDLE;
+        return false;
+    }
+
+    VkMemoryAllocateInfo alloc_info{};
+    alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    alloc_info.allocationSize = mem_req.size;
+    alloc_info.memoryTypeIndex = mem_type;
+    if (vkAllocateMemory(device, &alloc_info, nullptr, &staging_mem) != VK_SUCCESS) {
+        vkDestroyBuffer(device, staging_buf, nullptr);
+        staging_buf = VK_NULL_HANDLE;
+        return false;
+    }
+    if (vkBindBufferMemory(device, staging_buf, staging_mem, 0) != VK_SUCCESS) {
+        vkFreeMemory(device, staging_mem, nullptr);
+        staging_mem = VK_NULL_HANDLE;
+        vkDestroyBuffer(device, staging_buf, nullptr);
+        staging_buf = VK_NULL_HANDLE;
+        return false;
+    }
+    staging_size = needed;
+    return true;
+}
+
+bool VkRenderer::Impl::create_device_local_image(uint32_t w,
+                               uint32_t h,
+                               VkFormat fmt,
+                               VkImage& out_img,
+                               VkDeviceMemory& out_mem) noexcept {
+    out_img = VK_NULL_HANDLE;
+    out_mem = VK_NULL_HANDLE;
+    VkImageCreateInfo img_info{};
+    img_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    img_info.imageType = VK_IMAGE_TYPE_2D;
+    img_info.format = fmt;
+    img_info.extent = {w, h, 1};
+    img_info.mipLevels = 1;
+    img_info.arrayLayers = 1;
+    img_info.samples = VK_SAMPLE_COUNT_1_BIT;
+    img_info.tiling = VK_IMAGE_TILING_OPTIMAL;
+    img_info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    img_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    img_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+    if (vkCreateImage(device, &img_info, nullptr, &out_img) != VK_SUCCESS) {
+        return false;
+    }
+    VkMemoryRequirements mr{};
+    vkGetImageMemoryRequirements(device, out_img, &mr);
+    uint32_t mt = find_memory_type(mem_props, mr.memoryTypeBits,
+                                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (mt == UINT32_MAX) {
+        mt = find_memory_type(mem_props, mr.memoryTypeBits, 0);
+    }
+    if (mt == UINT32_MAX) {
+        vkDestroyImage(device, out_img, nullptr);
+        out_img = VK_NULL_HANDLE;
+        return false;
+    }
+    VkMemoryAllocateInfo mai{};
+    mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    mai.allocationSize = mr.size;
+    mai.memoryTypeIndex = mt;
+    if (vkAllocateMemory(device, &mai, nullptr, &out_mem) != VK_SUCCESS) {
+        vkDestroyImage(device, out_img, nullptr);
+        out_img = VK_NULL_HANDLE;
+        return false;
+    }
+    if (vkBindImageMemory(device, out_img, out_mem, 0) != VK_SUCCESS) {
+        vkFreeMemory(device, out_mem, nullptr);
+        vkDestroyImage(device, out_img, nullptr);
+        out_mem = VK_NULL_HANDLE;
+        out_img = VK_NULL_HANDLE;
+        return false;
+    }
+    return true;
+}
+void VkRenderer::Impl::wait_in_flight_fences() noexcept {
+    if (device == VK_NULL_HANDLE) {
+        return;
+    }
+    std::array<VkFence, kMaxFramesInFlight> active{};
+    uint32_t count = 0;
+    for (VkFence f : fences) {
+        if (f != VK_NULL_HANDLE) {
+            active[count++] = f;
+        }
+    }
+    if (count > 0U) {
+        vkWaitForFences(device, count, active.data(), VK_TRUE, UINT64_MAX);
+    }
+}
+
+void VkRenderer::Impl::export_release_fence_if_supported(size_t idx, UniqueFd& out_release_fence) noexcept {
+    if (!sem_exportable || get_semaphore_fd == nullptr ||
+        idx >= export_sems.size() || export_sems[idx] == VK_NULL_HANDLE) {
+        return;
+    }
+    VkSemaphoreGetFdInfoKHR sg_info{};
+    sg_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR;
+    sg_info.semaphore = export_sems[idx];
+    sg_info.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+    int sync_fd = -1;
+    if (get_semaphore_fd(device, &sg_info, &sync_fd) == VK_SUCCESS && sync_fd >= 0) {
+        out_release_fence.reset(sync_fd);
+    }
+}
+
+void VkRenderer::Impl::push_completed_ticket(uint64_t ticket_id, UniqueFd rel_fence) noexcept {
+    if (sc_bridge == nullptr || ticket_id == 0ULL) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(sc_bridge->mtx);
+    if (sc_bridge->alive) {
+        CompletedScanoutItem item{};
+        item.ticket_id = ticket_id;
+        item.release_fence = std::move(rel_fence);
+        sc_bridge->completed.push_back(std::move(item));
+        if (sc_bridge->wakeup != nullptr) {
+            sc_bridge->wakeup->notify();
+        }
+    }
+}
+
+void VkRenderer::Impl::discard_pending_vk_job() noexcept {
+    uint64_t dropped_ticket = 0ULL;
+    {
+        std::lock_guard<std::mutex> lock(vk_job_mtx);
+        if (has_pending_vk_job) {
+            dropped_ticket = pending_vk_job.ticket_id;
+            pending_vk_job = VkRenderJob{};
+            has_pending_vk_job = false;
+        }
+    }
+    if (dropped_ticket != 0ULL) {
+        push_completed_ticket(dropped_ticket, UniqueFd{});
+    }
+}
+
+void VkRenderer::Impl::ensure_vk_worker_started() noexcept {
+    if (vk_worker_started) {
+        return;
+    }
+    vk_worker_stop = false;
+    vk_worker_started = true;
+    vk_worker_thread = std::thread([this]() noexcept { vk_worker_main(); });
+}
+
+void VkRenderer::Impl::stop_vk_worker() noexcept {
+    discard_pending_vk_job();
+    {
+        std::lock_guard<std::mutex> lock(vk_job_mtx);
+        vk_worker_stop = true;
+    }
+    vk_job_cv.notify_all();
+    if (vk_worker_thread.joinable()) {
+        vk_worker_thread.join();
+    }
+    vk_worker_started = false;
+}
+
+
+void VkRenderer::Impl::vk_worker_main() noexcept {
+    for (;;) {
+        VkRenderJob job{};
+        {
+            std::unique_lock<std::mutex> lock(vk_job_mtx);
+            vk_job_cv.wait(lock, [this]() noexcept {
+                return vk_worker_stop || has_pending_vk_job;
+            });
+            if (vk_worker_stop && !has_pending_vk_job) {
+                break;
+            }
+            job = std::move(pending_vk_job);
+            pending_vk_job = VkRenderJob{};
+            has_pending_vk_job = false;
+        }
+
+        DmabufDesc desc{};
+        desc.uid = job.buffer_uid;
+        desc.width = job.width;
+        desc.height = job.height;
+        desc.format = job.format;
+        desc.modifier = job.modifier;
+        desc.num_planes = 1U;
+        desc.y_invert = job.y_invert;
+        desc.planes[0].fd = std::move(job.dmabuf_fd);
+        desc.planes[0].offset = job.offset;
+        desc.planes[0].stride = job.stride;
+
+        UniqueFd out_rel{};
+        {
+            std::lock_guard<std::mutex> exec_lock(vk_exec_mtx);
+            (void)render_frame_dmabuf(desc, std::move(job.acquire_fence), out_rel);
+        }
+        push_completed_ticket(job.ticket_id, std::move(out_rel));
+    }
+}
 
 VkRenderer::~VkRenderer() noexcept {
     if (impl_ != nullptr) {
@@ -1965,601 +809,6 @@ bool VkRenderer::is_ready() const noexcept {
 bool VkRenderer::has_window() const noexcept {
     return impl_ != nullptr &&
            (impl_->current_window != nullptr || impl_->parent_sc != nullptr);
-}
-
-bool VkRenderer::can_export_dmabuf() const noexcept {
-    if (impl_ == nullptr) {
-        return false;
-    }
-#ifdef __ANDROID__
-    return true;
-#else
-    return impl_->device != VK_NULL_HANDLE &&
-           impl_->has_ext_mem_fd && impl_->get_memory_fd != nullptr;
-#endif
-}
-
-bool VkRenderer::export_shared_dmabuf(uint64_t min_bytes,
-                                       UniqueFd& out_fd,
-                                       uint64_t& out_actual_bytes) noexcept {
-    out_fd.reset();
-    out_actual_bytes = 0;
-    if (impl_ == nullptr || min_bytes == 0u || min_bytes > kMaxExportBytes) {
-        return false;
-    }
-
-#ifdef __ANDROID__
-    if (impl_->desired_width > 0U && impl_->desired_height > 0U) {
-        const uint64_t tight_bytes =
-            static_cast<uint64_t>(impl_->desired_width) *
-            static_cast<uint64_t>(impl_->desired_height) *
-            static_cast<uint64_t>(4U);
-        const uint64_t max_frame_bytes = std::min<uint64_t>(
-            kMaxExportBytes,
-            std::max<uint64_t>(tight_bytes * 2U,
-                               tight_bytes + static_cast<uint64_t>(16U * 1024U * 1024U)));
-        if (min_bytes >= tight_bytes && min_bytes <= max_frame_bytes) {
-            if (impl_->export_ahb_dmabuf(min_bytes, out_fd, out_actual_bytes)) {
-                return true;
-            }
-        }
-    }
-#endif
-
-    if (impl_->device == VK_NULL_HANDLE || !impl_->has_ext_mem_fd ||
-        impl_->get_memory_fd == nullptr) {
-        return false;
-    }
-
-    // Find or reclaim a Vulkan OPAQUE_FD export pool slot for non-AHB allocations
-    size_t chosen_slot = SIZE_MAX;
-    uint64_t oldest_tick = UINT64_MAX;
-    for (size_t i = 0; i < impl_->export_pool.size(); ++i) {
-        if (!impl_->export_pool[i].occupied) {
-            chosen_slot = i;
-            break;
-        }
-        if (!impl_->is_pool_slot_referenced(i) && impl_->export_pool[i].last_used < oldest_tick) {
-            oldest_tick = impl_->export_pool[i].last_used;
-            chosen_slot = i;
-        }
-    }
-    if (chosen_slot == SIZE_MAX) {
-        return false;
-    }
-    if (impl_->export_pool[chosen_slot].occupied) {
-        std::lock_guard<std::mutex> exec_lock(impl_->vk_exec_mtx);
-        impl_->wait_in_flight_fences();
-        impl_->destroy_export_slot(impl_->export_pool[chosen_slot]);
-    }
-
-    const VkDeviceSize aligned_req =
-        (static_cast<VkDeviceSize>(min_bytes) + 4095ULL) & ~static_cast<VkDeviceSize>(4095ULL);
-
-    VkExternalMemoryBufferCreateInfo ext_buf_info{};
-    ext_buf_info.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
-    ext_buf_info.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
-
-    VkBufferCreateInfo bci{};
-    bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    bci.pNext = &ext_buf_info;
-    bci.size = aligned_req;
-    bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-
-    VkBuffer shared_buf = VK_NULL_HANDLE;
-    if (vkCreateBuffer(impl_->device, &bci, nullptr, &shared_buf) != VK_SUCCESS) {
-        return false;
-    }
-
-    VkMemoryRequirements bmr{};
-    vkGetBufferMemoryRequirements(impl_->device, shared_buf, &bmr);
-    const VkDeviceSize alloc_sz = std::max(aligned_req, bmr.size);
-
-    uint32_t mt = find_memory_type(
-        impl_->mem_props, bmr.memoryTypeBits,
-        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (mt == UINT32_MAX) {
-        mt = find_memory_type(impl_->mem_props, bmr.memoryTypeBits,
-                              VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    }
-    if (mt == UINT32_MAX) {
-        mt = find_memory_type(impl_->mem_props, bmr.memoryTypeBits, 0);
-    }
-    if (mt == UINT32_MAX) {
-        vkDestroyBuffer(impl_->device, shared_buf, nullptr);
-        return false;
-    }
-
-    VkExportMemoryAllocateInfo exp_ai{};
-    exp_ai.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO;
-    exp_ai.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
-
-    VkMemoryDedicatedAllocateInfo ded_ai{};
-    ded_ai.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
-    ded_ai.pNext = &exp_ai;
-    ded_ai.buffer = shared_buf;
-
-    VkMemoryAllocateInfo mai{};
-    mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    mai.pNext = &ded_ai;
-    mai.allocationSize = alloc_sz;
-    mai.memoryTypeIndex = mt;
-
-    VkDeviceMemory shared_mem = VK_NULL_HANDLE;
-    if (vkAllocateMemory(impl_->device, &mai, nullptr, &shared_mem) != VK_SUCCESS) {
-        vkDestroyBuffer(impl_->device, shared_buf, nullptr);
-        return false;
-    }
-    if (vkBindBufferMemory(impl_->device, shared_buf, shared_mem, 0) != VK_SUCCESS) {
-        vkFreeMemory(impl_->device, shared_mem, nullptr);
-        vkDestroyBuffer(impl_->device, shared_buf, nullptr);
-        return false;
-    }
-
-    VkMemoryGetFdInfoKHR get_fd_info{};
-    get_fd_info.sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR;
-    get_fd_info.memory = shared_mem;
-    get_fd_info.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
-
-    int raw_fd = -1;
-    if (impl_->get_memory_fd(impl_->device, &get_fd_info, &raw_fd) != VK_SUCCESS || raw_fd < 0) {
-        vkFreeMemory(impl_->device, shared_mem, nullptr);
-        vkDestroyBuffer(impl_->device, shared_buf, nullptr);
-        return false;
-    }
-    UniqueFd owned_fd(raw_fd);
-
-    struct stat st{};
-    if (::fstat(owned_fd.get(), &st) != 0) {
-        vkFreeMemory(impl_->device, shared_mem, nullptr);
-        vkDestroyBuffer(impl_->device, shared_buf, nullptr);
-        return false;
-    }
-
-    auto& slot = impl_->export_pool[chosen_slot];
-    slot.occupied = true;
-    slot.st_dev = st.st_dev;
-    slot.st_ino = st.st_ino;
-    slot.last_used = ++impl_->use_counter;
-    slot.size = alloc_sz;
-    slot.buffer = shared_buf;
-    slot.memory = shared_mem;
-
-    out_actual_bytes = static_cast<uint64_t>(alloc_sz);
-    out_fd = std::move(owned_fd);
-    return true;
-}
-
-std::vector<FormatModifier> VkRenderer::query_dmabuf_formats() const noexcept {
-    constexpr uint64_t kModLinear = 0ULL;
-    constexpr uint64_t kModInvalid = 0x00ffffffffffffffULL;
-#ifdef __ANDROID__
-    // Advertise 8-bit RGBA/RGBX and BGRA/BGRX in SDR mode (Turnip Vulkan Wayland
-    // WSI mandates ARGB8888/XRGB8888 for surface support); include 10-bit
-    // ABGR2101010/XBGR2101010 in HDR10 mode matching R10G10B10A2_UNORM.
-    std::vector<FormatModifier> out;
-    if (impl_ != nullptr && impl_->hdr_enabled) {
-        out.push_back(FormatModifier{0x30334241u, kModLinear});
-        out.push_back(FormatModifier{0x30334241u, kModInvalid});
-        out.push_back(FormatModifier{0x30334258u, kModLinear});
-        out.push_back(FormatModifier{0x30334258u, kModInvalid});
-    }
-    constexpr uint32_t kSdrFormats[] = {
-        0x34324241u,  // ABGR8888
-        0x34324258u,  // XBGR8888
-        0x34325241u,  // ARGB8888
-        0x34325258u,  // XRGB8888
-    };
-    for (uint32_t fmt : kSdrFormats) {
-        out.push_back(FormatModifier{fmt, kModLinear});
-        out.push_back(FormatModifier{fmt, kModInvalid});
-    }
-    return out;
-#else
-    constexpr uint32_t kFormats[] = {
-        0x34324241u,  // ABGR8888
-        0x34324258u,  // XBGR8888
-        0x34325241u,  // ARGB8888
-        0x34325258u,  // XRGB8888
-        0x30334241u,  // ABGR2101010
-        0x30334258u,  // XBGR2101010
-        0x30335241u,  // ARGB2101010
-        0x30335258u,  // XRGB2101010
-    };
-    std::vector<FormatModifier> out;
-    out.reserve(sizeof(kFormats) / sizeof(kFormats[0]) * 2u);
-    for (uint32_t fmt : kFormats) {
-        out.push_back(FormatModifier{fmt, kModLinear});
-        out.push_back(FormatModifier{fmt, kModInvalid});
-    }
-    return out;
-#endif
-}
-
-wc_status_t VkRenderer::set_window(ANativeWindow* window,
-                                    uint32_t width,
-                                    uint32_t height) noexcept {
-    bool inferred_hdr = false;
-#ifdef __ANDROID__
-    if (window != nullptr) {
-        inferred_hdr =
-            (ANativeWindow_getFormat(window) == AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM);
-    }
-#endif
-    return set_surface_control(nullptr, window, width, height, width, height, 0U, inferred_hdr);
-}
-
-wc_status_t VkRenderer::set_surface_control(ASurfaceControl* surface_control,
-                                             ANativeWindow* window,
-                                             uint32_t width,
-                                             uint32_t height,
-                                             uint32_t dst_width,
-                                             uint32_t dst_height,
-                                             uint32_t refresh_mhz,
-                                             bool hdr_enabled) noexcept {
-    vk_log("set_surface_control(sc=%p, win=%p, %ux%u -> %ux%u, hz=%u, hdr=%d)",
-           static_cast<void*>(surface_control), static_cast<void*>(window),
-           width, height, dst_width, dst_height, refresh_mhz, hdr_enabled ? 1 : 0);
-    if (impl_ == nullptr || impl_->device == VK_NULL_HANDLE) {
-        return (surface_control == nullptr && window == nullptr) ? WC_OK : WC_ERR_EGL;
-    }
-
-    impl_->discard_pending_vk_job();
-    std::lock_guard<std::mutex> exec_lock(impl_->vk_exec_mtx);
-#ifdef __ANDROID__
-    impl_->retire_scanout_layer();
-#endif
-    impl_->destroy_vk_surface_and_swapchain();
-    impl_->release_window_ref();
-    impl_->parent_sc = nullptr;
-
-    if (surface_control == nullptr && window == nullptr) {
-        return WC_OK;
-    }
-
-#ifdef __ANDROID__
-    if (window != nullptr) {
-        ANativeWindow_acquire(window);
-    }
-#endif
-    impl_->current_window = window;
-    impl_->parent_sc = surface_control;
-    if (width > 0U && height > 0U) {
-        impl_->desired_width = width;
-        impl_->desired_height = height;
-    }
-    impl_->dst_width = (dst_width > 0U) ? dst_width : impl_->desired_width;
-    impl_->dst_height = (dst_height > 0U) ? dst_height : impl_->desired_height;
-    if (refresh_mhz > 0U) {
-        impl_->desired_refresh_mhz = refresh_mhz;
-    }
-    impl_->hdr_enabled = hdr_enabled;
-
-#ifdef __ANDROID__
-    __android_log_print(
-        ANDROID_LOG_INFO, "wayland_core",
-        "set_surface_control OK sc=%p win=%p buf=%ux%u dst=%ux%u hz=%u hdr=%d",
-        static_cast<void*>(surface_control), static_cast<void*>(window),
-        impl_->desired_width, impl_->desired_height,
-        impl_->dst_width, impl_->dst_height,
-        impl_->desired_refresh_mhz, hdr_enabled ? 1 : 0);
-    return WC_OK;
-#else
-    return impl_->ensure_swapchain_ready() ? WC_OK : WC_ERR_EGL;
-#endif
-}
-
-void VkRenderer::notify_output_resize(uint32_t width,
-                                       uint32_t height,
-                                       uint32_t refresh_mhz) noexcept {
-    if (impl_ == nullptr || width == 0u || height == 0u) {
-        return;
-    }
-    impl_->desired_width = width;
-    impl_->desired_height = height;
-    if (impl_->dst_width == 0U || impl_->dst_height == 0U) {
-        impl_->dst_width = width;
-        impl_->dst_height = height;
-    }
-    if (refresh_mhz > 0U) {
-        impl_->desired_refresh_mhz = refresh_mhz;
-    }
-#ifdef __ANDROID__
-    impl_->sc_geo_valid = false;
-#endif
-    if (impl_->swapchain != VK_NULL_HANDLE &&
-        (impl_->swapchain_width != width || impl_->swapchain_height != height)) {
-        impl_->swapchain_dirty = true;
-    }
-}
-
-void VkRenderer::set_output_viewport(uint32_t dst_width,
-                                      uint32_t dst_height) noexcept {
-    if (impl_ == nullptr || dst_width == 0U || dst_height == 0U) {
-        return;
-    }
-    impl_->dst_width = dst_width;
-    impl_->dst_height = dst_height;
-#ifdef __ANDROID__
-    impl_->sc_geo_valid = false;
-#endif
-}
-
-void VkRenderer::register_dmabuf_uid(uint64_t uid, int dmabuf_fd) noexcept {
-#ifdef __ANDROID__
-    if (impl_ == nullptr || uid == 0ULL || dmabuf_fd < 0) {
-        return;
-    }
-    struct stat st{};
-    if (::fstat(dmabuf_fd, &st) != 0) {
-        return;
-    }
-    size_t slot_idx = 0;
-    if (!impl_->find_ahb_slot_by_stat(st, slot_idx)) {
-        return;
-    }
-    for (auto& binding : impl_->uid_bindings) {
-        if (!binding.occupied) {
-            binding.occupied = true;
-            binding.uid = uid;
-            binding.slot_index = slot_idx;
-            impl_->ahb_pool[slot_idx].wl_refs += 1U;
-            impl_->ahb_pool[slot_idx].had_wl_binding = true;
-            impl_->ahb_pool[slot_idx].last_used = ++impl_->use_counter;
-            return;
-        }
-    }
-#else
-    (void)uid;
-    (void)dmabuf_fd;
-#endif
-}
-
-bool VkRenderer::try_direct_scanout(PendingCommit& commit) noexcept {
-#ifdef __ANDROID__
-    if (impl_ == nullptr || !commit.has_dmabuf) {
-        return false;
-    }
-    if (impl_->parent_sc == nullptr && impl_->current_window == nullptr) {
-        return false;
-    }
-    const DmabufDesc& buf = commit.dmabuf;
-    vk_log("try_direct_scanout: uid=%llu %ux%u fmt=0x%x mod=0x%llx planes=%u off=%u stride=%u y_inv=%d",
-           static_cast<unsigned long long>(buf.uid),
-           buf.width, buf.height, buf.format,
-           static_cast<unsigned long long>(buf.modifier),
-           buf.num_planes, buf.planes[0].offset, buf.planes[0].stride,
-           buf.y_invert ? 1 : 0);
-    if (buf.num_planes != 1U || !buf.planes[0].fd.valid() ||
-        buf.planes[0].offset != 0U ||
-        buf.width == 0U || buf.height == 0U) {
-        return false;
-    }
-
-    // Fast path: check uid_bindings first, fallback to fstat inode lookup
-    size_t slot_idx = SIZE_MAX;
-    for (const auto& binding : impl_->uid_bindings) {
-        if (binding.occupied && binding.uid == buf.uid &&
-            binding.slot_index < impl_->ahb_pool.size() &&
-            impl_->ahb_pool[binding.slot_index].occupied) {
-            slot_idx = binding.slot_index;
-            break;
-        }
-    }
-    if (slot_idx == SIZE_MAX) {
-        struct stat st{};
-        if (::fstat(buf.planes[0].fd.get(), &st) != 0 ||
-            !impl_->find_ahb_slot_by_stat(st, slot_idx)) {
-            return false;
-        }
-    }
-
-    auto& slot = impl_->ahb_pool[slot_idx];
-    if (slot.ahb == nullptr ||
-        buf.width != slot.width ||
-        buf.height == 0U ||
-        buf.height > slot.alloc_height ||
-        buf.planes[0].stride != slot.stride_bytes) {
-        if ((impl_->vk_frames % 120U) == 0U) {
-            __android_log_print(
-                ANDROID_LOG_INFO, "wayland_core",
-                "direct scanout miss uid=%llu: dmabuf(%ux%u stride=%u) vs AHB(%ux%u stride=%u) -> Vulkan fallback",
-                static_cast<unsigned long long>(buf.uid),
-                buf.width, buf.height, buf.planes[0].stride,
-                slot.width, slot.height, slot.stride_bytes);
-        }
-        return false;
-    }
-
-    bool is_hdr10 = false;
-    if (!is_direct_format_match(buf.format, slot.ahb_format, is_hdr10)) {
-        if (!impl_->hdr_enabled) {
-            if (buf.format == 0x34324241u || buf.format == 0x34324258u) {
-                impl_->preferred_sdr_ahb_fmt = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
-            } else if (buf.format == 0x34325241u || buf.format == 0x34325258u) {
-                impl_->preferred_sdr_ahb_fmt = kAhbFormatBgra8888;
-            }
-        }
-        return false;
-    }
-
-    impl_->discard_pending_vk_job();
-    std::lock_guard<std::mutex> exec_lock(impl_->vk_exec_mtx);
-
-    if (!impl_->ensure_scanout_layer()) {
-        return false;
-    }
-
-    // Disconnect lazy Vulkan fallback surface if it was previously active so
-    // BLASTBufferQueue holds 0 buffers and never competes with sc_layer.
-    if (impl_->surface != VK_NULL_HANDLE || impl_->swapchain != VK_NULL_HANDLE) {
-        impl_->destroy_vk_surface_and_swapchain();
-    }
-
-    auto* new_node = new (std::nothrow) ScanoutHoldNode();
-    if (new_node == nullptr) {
-        return false;
-    }
-
-    ASurfaceTransaction* txn = ASurfaceTransaction_create();
-    if (txn == nullptr) {
-        delete new_node;
-        return false;
-    }
-
-    if (!impl_->sc_visible) {
-        ASurfaceTransaction_setZOrder(txn, impl_->sc_layer, 1);
-        ASurfaceTransaction_setVisibility(
-            txn, impl_->sc_layer, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
-        ASurfaceTransaction_setBufferTransparency(
-            txn, impl_->sc_layer, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
-        impl_->sc_visible = true;
-    }
-
-    const ADataSpace target_ds = is_hdr10 ? ADATASPACE_BT2020_PQ : ADATASPACE_SRGB;
-    if (impl_->sc_last_dataspace != target_ds) {
-        ASurfaceTransaction_setBufferDataSpace(txn, impl_->sc_layer, target_ds);
-        impl_->sc_last_dataspace = target_ds;
-    }
-
-    const uint32_t target_dst_w = (impl_->dst_width > 0U) ? impl_->dst_width : buf.width;
-    const uint32_t target_dst_h = (impl_->dst_height > 0U) ? impl_->dst_height : buf.height;
-    const int32_t target_transform =
-        buf.y_invert ? ANATIVEWINDOW_TRANSFORM_MIRROR_VERTICAL : ANATIVEWINDOW_TRANSFORM_IDENTITY;
-    if (!impl_->sc_geo_valid ||
-        impl_->sc_last_src_w != buf.width ||
-        impl_->sc_last_src_h != buf.height ||
-        impl_->sc_last_dst_w != target_dst_w ||
-        impl_->sc_last_dst_h != target_dst_h ||
-        impl_->sc_last_transform != target_transform) {
-        ARect src_rect{0, 0, static_cast<int32_t>(buf.width), static_cast<int32_t>(buf.height)};
-        ARect dst_rect{0, 0, static_cast<int32_t>(target_dst_w), static_cast<int32_t>(target_dst_h)};
-        ASurfaceTransaction_setGeometry(
-            txn, impl_->sc_layer, src_rect, dst_rect, target_transform);
-        impl_->sc_geo_valid = true;
-        impl_->sc_last_src_w = buf.width;
-        impl_->sc_last_src_h = buf.height;
-        impl_->sc_last_dst_w = target_dst_w;
-        impl_->sc_last_dst_h = target_dst_h;
-        impl_->sc_last_transform = target_transform;
-    }
-
-    if (impl_->desired_refresh_mhz > 0U &&
-        impl_->sc_last_refresh_mhz != impl_->desired_refresh_mhz) {
-        const float hz = static_cast<float>(impl_->desired_refresh_mhz) / 1000.0f;
-        ASurfaceTransaction_setFrameRate(
-            txn, impl_->sc_layer, hz, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT);
-        impl_->sc_last_refresh_mhz = impl_->desired_refresh_mhz;
-    }
-
-    ARect dmg_rect{0, 0, static_cast<int32_t>(buf.width), static_cast<int32_t>(buf.height)};
-    if (!commit.full_damage && commit.damage_w > 0 && commit.damage_h > 0) {
-        const int32_t bw = static_cast<int32_t>(buf.width);
-        const int32_t bh = static_cast<int32_t>(buf.height);
-        const int32_t x0 = std::clamp(commit.damage_x, 0, bw);
-        const int32_t y0 = std::clamp(commit.damage_y, 0, bh);
-        const int32_t x1 = std::clamp(commit.damage_x + commit.damage_w, x0, bw);
-        const int32_t y1 = std::clamp(commit.damage_y + commit.damage_h, y0, bh);
-        if (x1 > x0 && y1 > y0) {
-            dmg_rect = ARect{x0, y0, x1, y1};
-        }
-    }
-    ASurfaceTransaction_setDamageRegion(txn, impl_->sc_layer, &dmg_rect, 1U);
-
-    int acquire_fd = commit.acquire_fence.valid() ? commit.acquire_fence.release() : -1;
-    if (acquire_fd < 0 && buf.planes[0].fd.valid()) {
-        acquire_fd = export_dmabuf_read_sync_file(buf.planes[0].fd.get()).release();
-    }
-    ASurfaceTransaction_setBuffer(txn, impl_->sc_layer, slot.ahb, acquire_fd);
-
-    // Park the previous latched buffer so its release fence is harvested in OnComplete
-    impl_->park_latched_for_retirement(txn);
-
-    AHardwareBuffer_acquire(slot.ahb);
-    slot.sf_refs += 1U;
-    slot.last_used = ++impl_->use_counter;
-
-    new_node->buffer_uid = commit.buffer_uid;
-    new_node->ahb_slot_index = slot_idx;
-    new_node->ahb = slot.ahb;
-    new_node->attach_resources(commit.buffer_res, commit.release_res);
-    commit.buffer_res = nullptr;
-    commit.release_res = nullptr;
-    impl_->latched_node = new_node;
-
-    ASurfaceTransaction_apply(txn);
-    ASurfaceTransaction_delete(txn);
-
-    if ((impl_->sc_frames++ % 120U) == 0U) {
-        vk_log("sc direct zero-copy present pool[%zu] %ux%u->%ux%u hdr=%d",
-               slot_idx, buf.width, buf.height, target_dst_w, target_dst_h, is_hdr10 ? 1 : 0);
-        __android_log_print(
-            ANDROID_LOG_INFO, "wayland_core",
-            "sc ZERO-COPY scanout pool[%zu] (%ux%u -> %ux%u stride=%u hdr=%d)",
-            slot_idx, buf.width, buf.height, target_dst_w, target_dst_h,
-            slot.stride_bytes, is_hdr10 ? 1 : 0);
-    }
-    return true;
-#else
-    (void)commit;
-    return false;
-#endif
-}
-
-void VkRenderer::drain_scanout_releases(ExplicitSyncManager* sync_mgr) noexcept {
-    if (impl_ == nullptr || impl_->sc_bridge == nullptr) {
-        return;
-    }
-    std::vector<CompletedScanoutItem> batch{};
-    {
-        std::lock_guard<std::mutex> lock(impl_->sc_bridge->mtx);
-        if (impl_->sc_bridge->completed.empty()) {
-            return;
-        }
-        batch.swap(impl_->sc_bridge->completed);
-    }
-
-    for (auto& item : batch) {
-        ScanoutHoldNode* matched = nullptr;
-        for (auto it = impl_->retiring_nodes.begin(); it != impl_->retiring_nodes.end(); ++it) {
-            if (*it != nullptr && (*it)->ticket_id == item.ticket_id) {
-                matched = *it;
-                impl_->retiring_nodes.erase(it);
-                break;
-            }
-        }
-        if (matched == nullptr) {
-            continue;
-        }
-#ifdef __ANDROID__
-        if (matched->ahb != nullptr) {
-            AHardwareBuffer_release(matched->ahb);
-            matched->ahb = nullptr;
-        }
-        if (matched->ahb_slot_index < impl_->ahb_pool.size()) {
-            auto& slot = impl_->ahb_pool[matched->ahb_slot_index];
-            if (slot.sf_refs > 0U) {
-                --slot.sf_refs;
-            }
-            if (slot.occupied && slot.sf_refs == 0U &&
-                slot.wl_refs == 0U && slot.had_wl_binding) {
-                impl_->destroy_ahb_slot(slot);
-            }
-        }
-#endif
-
-        wl_resource* buf_res = matched->buffer_res;
-        wl_resource* rel_res = matched->release_res;
-        matched->detach_listeners();
-        delete matched;
-
-        if (sync_mgr != nullptr) {
-            sync_mgr->complete_buffer_release(buf_res, rel_res, std::move(item.release_fence));
-        }
-    }
 }
 
 bool VkRenderer::submit_vk_frame(PendingCommit& commit) noexcept {
@@ -3032,81 +1281,6 @@ bool VkRenderer::render_shm_frame(const uint8_t* data,
         vk_log("shm present res=%d (%ux%u fmt=%u)", static_cast<int>(res), copy_w, copy_h, format);
     }
     return res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR || res == VK_ERROR_OUT_OF_DATE_KHR;
-}
-
-void VkRenderer::purge_buffer_uid(uint64_t uid) noexcept {
-    if (impl_ == nullptr || impl_->device == VK_NULL_HANDLE) {
-        return;
-    }
-#ifdef __ANDROID__
-    for (auto& binding : impl_->uid_bindings) {
-        if (binding.occupied && binding.uid == uid) {
-            const size_t slot_idx = binding.slot_index;
-            binding.occupied = false;
-            binding.uid = 0;
-            binding.slot_index = 0;
-            if (slot_idx < impl_->ahb_pool.size()) {
-                auto& slot = impl_->ahb_pool[slot_idx];
-                if (slot.wl_refs > 0U) {
-                    --slot.wl_refs;
-                }
-                if (slot.occupied && slot.wl_refs == 0U && slot.sf_refs == 0U) {
-                    impl_->destroy_ahb_slot(slot);
-                }
-            }
-        }
-    }
-#endif
-    bool found_vk_cache = false;
-    for (const auto& entry : impl_->cache) {
-        if (entry.occupied && entry.uid == uid) {
-            found_vk_cache = true;
-            break;
-        }
-    }
-    if (found_vk_cache) {
-        std::lock_guard<std::mutex> exec_lock(impl_->vk_exec_mtx);
-        impl_->wait_in_flight_fences();
-        for (auto& entry : impl_->cache) {
-            if (entry.occupied && entry.uid == uid) {
-                impl_->destroy_cache_entry(entry, true);
-            }
-        }
-    }
-}
-
-void VkRenderer::purge_all_images() noexcept {
-    if (impl_ == nullptr || impl_->device == VK_NULL_HANDLE) {
-        return;
-    }
-    impl_->discard_pending_vk_job();
-    std::lock_guard<std::mutex> exec_lock(impl_->vk_exec_mtx);
-    vkDeviceWaitIdle(impl_->device);
-    for (auto& entry : impl_->cache) {
-        if (entry.occupied) {
-            impl_->destroy_cache_entry(entry, false);
-        }
-    }
-    for (auto& slot : impl_->export_pool) {
-        if (slot.occupied) {
-            impl_->destroy_export_slot(slot);
-        }
-    }
-#ifdef __ANDROID__
-    for (auto& binding : impl_->uid_bindings) {
-        binding = UidAhbBinding{};
-    }
-    for (auto& slot : impl_->ahb_pool) {
-        if (slot.occupied) {
-            slot.wl_refs = 0U;
-            if (slot.sf_refs == 0U) {
-                impl_->destroy_ahb_slot(slot);
-            } else {
-                slot.had_wl_binding = true;
-            }
-        }
-    }
-#endif
 }
 
 void VkRenderer::on_client_disconnected() noexcept {

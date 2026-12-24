@@ -383,6 +383,8 @@ set(WC_REQUIRED_IMPL_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/wayland/text_input.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/wayland/viewport.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/vk_renderer.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/vk_dmabuf_ahb.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/vk_scanout.cpp"
 )
 
 set(WC_ALL_IMPL_EXIST TRUE)
