@@ -26,9 +26,11 @@ struct XdgShellManager::Impl {
     wl_display* display{nullptr};
     wl_global* compositor_global{nullptr};
     wl_global* wm_base_global{nullptr};
-    DmabufManager* dmabuf{nullptr};
+    const DmabufManager* dmabuf{nullptr};
     ExplicitSyncManager* sync_mgr{nullptr};
-    wc_core* core{nullptr};
+    WakeupEventFd* wakeup{nullptr};
+    XdgShellCallbacks callbacks{};
+    void* callback_ctx{nullptr};
 
     uint32_t width{1920};
     uint32_t height{1080};
@@ -57,19 +59,16 @@ struct XdgShellManager::Impl {
     bool headless_timer_armed{false};
 
     void notify_surface_mapped(wl_resource* surface) noexcept {
-        if (core == nullptr || surface == nullptr) {
-            return;
+        if (surface != nullptr && callbacks.on_surface_mapped != nullptr) {
+            callbacks.on_surface_mapped(callback_ctx, surface);
         }
-        core->seat_mgr.on_surface_mapped(surface);
-        core->tablet_mgr.on_surface_mapped(surface);
-        core->text_input_mgr.on_surface_mapped(surface);
     }
 
 #ifdef __ANDROID__
     std::mutex vsync_mtx{};
     std::condition_variable vsync_cv{};
     bool vsync_init_done{false};
-    bool vsync_stop{false};
+    std::atomic<bool> vsync_stop{false};
     ALooper* vsync_looper{nullptr};
     AChoreographer* choreographer{nullptr};
     std::thread vsync_thread{};
@@ -89,8 +88,8 @@ struct XdgShellManager::Impl {
             : monotonic_msec();
         impl->vsync_ts_msec.store(ts, std::memory_order_relaxed);
         impl->vsync_fired.store(true, std::memory_order_release);
-        if (impl->core != nullptr) {
-            impl->core->wakeup.notify();
+        if (impl->wakeup != nullptr) {
+            impl->wakeup->notify();
         }
     }
 
@@ -98,7 +97,7 @@ struct XdgShellManager::Impl {
         if (vsync_thread.joinable()) {
             return;
         }
-        vsync_stop = false;
+        vsync_stop.store(false, std::memory_order_release);
         vsync_init_done = false;
         vsync_thread = std::thread([this]() noexcept {
             ALooper* looper = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
@@ -118,7 +117,7 @@ struct XdgShellManager::Impl {
                 return;
             }
             for (;;) {
-                if (vsync_stop) {
+                if (vsync_stop.load(std::memory_order_acquire)) {
                     break;
                 }
                 if (vsync_post_requested.exchange(false, std::memory_order_acq_rel) &&
@@ -138,7 +137,7 @@ struct XdgShellManager::Impl {
         ALooper* looper = nullptr;
         {
             std::lock_guard<std::mutex> lock(vsync_mtx);
-            vsync_stop = true;
+            vsync_stop.store(true, std::memory_order_release);
             looper = vsync_looper;
             vsync_looper = nullptr;
             choreographer = nullptr;
@@ -161,12 +160,20 @@ struct XdgShellManager::Impl {
         if (wl_list_empty(&active_callbacks) != 0) {
             return;
         }
-        if (vsync_looper == nullptr || choreographer == nullptr) {
+        ALooper* looper = nullptr;
+        bool ready = false;
+        {
+            std::lock_guard<std::mutex> lock(vsync_mtx);
+            looper = vsync_looper;
+            ready = (looper != nullptr && choreographer != nullptr &&
+                     !vsync_stop.load(std::memory_order_acquire));
+        }
+        if (!ready) {
             flush_active_callbacks(fallback_time_msec);
             return;
         }
         if (!vsync_post_requested.exchange(true, std::memory_order_acq_rel)) {
-            ALooper_wake(vsync_looper);
+            ALooper_wake(looper);
         }
     }
 #endif
@@ -279,11 +286,6 @@ struct XdgShellManager::Impl {
         auto* impl = static_cast<Impl*>(wl_resource_get_user_data(resource));
         if (impl != nullptr && impl->surface_res == resource) {
             impl->detach_pending_buffer_listener();
-            if (impl->core != nullptr) {
-                impl->core->seat_mgr.on_surface_destroyed(resource);
-                impl->core->tablet_mgr.on_surface_destroyed(resource);
-                impl->core->text_input_mgr.on_surface_destroyed(resource);
-            }
             impl->surface_res = nullptr;
             impl->pending_buffer = nullptr;
             impl->has_pending_buffer = false;
@@ -354,8 +356,13 @@ struct XdgShellManager::Impl {
         wl_list_init(&impl->pending_callbacks);
 
         if (!impl->has_pending_buffer || impl->pending_buffer == nullptr) {
-            if (wl_list_empty(&impl->active_callbacks) == 0 && impl->core != nullptr) {
-                impl->core->xdg_mgr.notify_frame_presented(0);
+            if (wl_list_empty(&impl->active_callbacks) == 0) {
+                impl->disarm_headless_timer();
+#ifdef __ANDROID__
+                impl->request_vsync(0);
+#else
+                impl->flush_active_callbacks(0);
+#endif
             }
             return;
         }
@@ -365,40 +372,44 @@ struct XdgShellManager::Impl {
         impl->pending_buffer = nullptr;
         impl->has_pending_buffer = false;
 
-        const DmabufDesc* desc = impl->dmabuf->lookup_buffer(buf_res);
-        if (desc == nullptr) {
+        DmabufDesc dmabuf_copy{};
+        if (impl->dmabuf == nullptr || !impl->dmabuf->copy_buffer_desc(buf_res, dmabuf_copy)) {
             wl_shm_buffer* shm_buf = wl_shm_buffer_get(buf_res);
-            if (shm_buf != nullptr && impl->core != nullptr) {
+            if (shm_buf != nullptr) {
                 uint32_t w = static_cast<uint32_t>(wl_shm_buffer_get_width(shm_buf));
                 uint32_t h = static_cast<uint32_t>(wl_shm_buffer_get_height(shm_buf));
                 uint32_t stride = static_cast<uint32_t>(wl_shm_buffer_get_stride(shm_buf));
                 uint32_t fmt = wl_shm_buffer_get_format(shm_buf);
                 wl_shm_buffer_begin_access(shm_buf);
                 const auto* data = static_cast<const uint8_t*>(wl_shm_buffer_get_data(shm_buf));
-                if (data != nullptr) {
-                    (void)impl->core->renderer.render_shm_frame(data, w, h, stride, fmt);
+                if (data != nullptr && impl->callbacks.on_shm_frame != nullptr) {
+                    (void)impl->callbacks.on_shm_frame(
+                        impl->callback_ctx, data, w, h, stride, fmt);
                 }
                 wl_shm_buffer_end_access(shm_buf);
                 if (!impl->first_frame_sent) {
                     impl->first_frame_sent = true;
                     impl->notify_surface_mapped(resource);
-                    if (impl->core->config.callbacks.on_first_frame != nullptr) {
-                        impl->core->config.callbacks.on_first_frame(
-                            impl->core->config.userdata, w, h);
+                    if (impl->callbacks.on_first_frame != nullptr) {
+                        impl->callbacks.on_first_frame(impl->callback_ctx, w, h);
                     }
                 }
             }
             wl_buffer_send_release(buf_res);
-            if (impl->core != nullptr) {
-                impl->core->xdg_mgr.notify_frame_presented(0);
-            }
+            impl->disarm_headless_timer();
+#ifdef __ANDROID__
+            impl->request_vsync(0);
+#else
+            impl->flush_active_callbacks(0);
+#endif
             return;
         }
 
         PendingCommit commit{};
-        commit.buffer_uid = desc->uid;
+        commit.buffer_uid = dmabuf_copy.uid;
         commit.buffer_res = buf_res;
-        commit.dmabuf = desc;
+        commit.has_dmabuf = true;
+        commit.dmabuf = std::move(dmabuf_copy);
         commit.damage_x = impl->damage_x;
         commit.damage_y = impl->damage_y;
         commit.damage_w = impl->damage_w;
@@ -414,17 +425,20 @@ struct XdgShellManager::Impl {
         if (!impl->first_frame_sent) {
             impl->first_frame_sent = true;
             commit.is_first_mapped_frame = true;
-            if (impl->core != nullptr) {
-                impl->notify_surface_mapped(resource);
-                if (impl->core->config.callbacks.on_first_frame != nullptr) {
-                    impl->core->config.callbacks.on_first_frame(
-                        impl->core->config.userdata, desc->width, desc->height);
-                }
+            impl->notify_surface_mapped(resource);
+            if (impl->callbacks.on_first_frame != nullptr) {
+                impl->callbacks.on_first_frame(
+                    impl->callback_ctx, commit.dmabuf.width, commit.dmabuf.height);
             }
         }
 
-        if (impl->sync_mgr != nullptr) {
-            impl->sync_mgr->submit_frame(std::move(commit));
+        if (impl->callbacks.on_dmabuf_commit != nullptr) {
+            impl->callbacks.on_dmabuf_commit(impl->callback_ctx, std::move(commit));
+        } else if (impl->sync_mgr != nullptr) {
+            impl->sync_mgr->complete_buffer_release(
+                commit.buffer_res, commit.release_res, UniqueFd{});
+        } else if (commit.buffer_res != nullptr) {
+            wl_buffer_send_release(commit.buffer_res);
         }
     }
 
@@ -752,10 +766,11 @@ XdgShellManager::~XdgShellManager() noexcept {
 }
 
 bool XdgShellManager::init(wl_display* display,
-                           wl_global* /*output_global*/,
-                           DmabufManager* dmabuf,
+                           const DmabufManager* dmabuf,
                            ExplicitSyncManager* sync_mgr,
-                           wc_core* core,
+                           WakeupEventFd* wakeup,
+                           XdgShellCallbacks callbacks,
+                           void* ctx,
                            uint32_t width,
                            uint32_t height) noexcept {
     if (display == nullptr || dmabuf == nullptr || sync_mgr == nullptr) {
@@ -768,7 +783,9 @@ bool XdgShellManager::init(wl_display* display,
     impl->display = display;
     impl->dmabuf = dmabuf;
     impl->sync_mgr = sync_mgr;
-    impl->core = core;
+    impl->wakeup = wakeup;
+    impl->callbacks = callbacks;
+    impl->callback_ctx = ctx;
     impl->width = width;
     impl->height = height;
 
@@ -807,7 +824,8 @@ void XdgShellManager::notify_frame_presented(uint32_t time_msec) noexcept {
         return;
     }
     const bool headless =
-        (impl_->core != nullptr && !impl_->core->renderer.has_window());
+        (impl_->callbacks.has_output_window != nullptr &&
+         !impl_->callbacks.has_output_window(impl_->callback_ctx));
     if (headless) {
         if (wl_list_empty(&impl_->active_callbacks) != 0) {
             return;

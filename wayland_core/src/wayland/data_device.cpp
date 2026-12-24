@@ -53,7 +53,8 @@ struct DataDeviceManager::Impl {
 
     wl_display* display{nullptr};
     wl_event_loop* loop{nullptr};
-    wc_core* core{nullptr};
+    ClipboardTextFn on_clipboard_text{nullptr};
+    void* callback_ctx{nullptr};
     wl_global* manager_global{nullptr};
 
     std::vector<wl_resource*> devices{};
@@ -169,10 +170,9 @@ struct DataDeviceManager::Impl {
         if (eof || (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) != 0U) {
             std::string result = std::move(job->buffer);
             self->cancel_active_read();
-            if (self->core != nullptr &&
-                self->core->config.callbacks.on_clipboard_text != nullptr) {
-                self->core->config.callbacks.on_clipboard_text(
-                    self->core->config.userdata, result.data(), result.size());
+            if (self->on_clipboard_text != nullptr) {
+                self->on_clipboard_text(
+                    self->callback_ctx, result.data(), result.size());
             }
         }
         return 0;
@@ -477,8 +477,9 @@ DataDeviceManager::~DataDeviceManager() noexcept {
 
 bool DataDeviceManager::init(wl_display* display,
                              wl_event_loop* loop,
-                             wc_core* core) noexcept {
-    if (display == nullptr || loop == nullptr || core == nullptr) {
+                             ClipboardTextFn on_clipboard_text,
+                             void* ctx) noexcept {
+    if (display == nullptr || loop == nullptr) {
         return false;
     }
     auto* impl = new (std::nothrow) Impl();
@@ -487,7 +488,8 @@ bool DataDeviceManager::init(wl_display* display,
     }
     impl->display = display;
     impl->loop = loop;
-    impl->core = core;
+    impl->on_clipboard_text = on_clipboard_text;
+    impl->callback_ctx = ctx;
     impl->manager_global = wl_global_create(
         display, &wl_data_device_manager_interface, 3, impl, Impl::bind_manager);
     if (impl->manager_global == nullptr) {

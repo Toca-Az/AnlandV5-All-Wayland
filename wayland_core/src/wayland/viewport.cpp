@@ -12,7 +12,6 @@ namespace wc {
 
 struct ViewportManager::Impl {
     wl_display* display{nullptr};
-    wc_core* core{nullptr};
     wl_global* viewporter_global{nullptr};
     wl_global* frac_scale_global{nullptr};
 
@@ -145,8 +144,8 @@ ViewportManager::~ViewportManager() noexcept {
     }
 }
 
-bool ViewportManager::init(wl_display* display, wc_core* core) noexcept {
-    if (display == nullptr || core == nullptr) {
+bool ViewportManager::init(wl_display* display) noexcept {
+    if (display == nullptr) {
         return false;
     }
     auto* impl = new (std::nothrow) Impl();
@@ -154,7 +153,6 @@ bool ViewportManager::init(wl_display* display, wc_core* core) noexcept {
         return false;
     }
     impl->display = display;
-    impl->core = core;
     impl->viewporter_global = wl_global_create(
         display, &wp_viewporter_interface, 1, impl, Impl::bind_viewporter);
     impl->frac_scale_global = wl_global_create(

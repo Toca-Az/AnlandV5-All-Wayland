@@ -414,6 +414,11 @@ if(WC_ALL_IMPL_EXIST AND WC_ALL_PROTOCOLS_READY)
             "${WC_GENERATED_PROTO_DIR}"
     )
     target_compile_options(wayland_core PRIVATE ${WC_CXX_FLAGS} -fvisibility=hidden)
+    option(WAYLAND_CORE_ENABLE_SANITIZERS "Enable ASan and UBSan for host wayland_core tests" OFF)
+    if(WAYLAND_CORE_ENABLE_SANITIZERS AND NOT ANDROID)
+        target_compile_options(wayland_core PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        target_link_options(wayland_core PRIVATE -fsanitize=address,undefined)
+    endif()
     target_link_options(wayland_core PRIVATE
         -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/libwayland_core.map
         -Wl,--exclude-libs,ALL
@@ -424,6 +429,22 @@ if(WC_ALL_IMPL_EXIST AND WC_ALL_PROTOCOLS_READY)
         POSITION_INDEPENDENT_CODE ON
         LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/libwayland_core.map"
     )
+
+    if(NOT ANDROID AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/core_lifecycle_test.cpp")
+        add_executable(wc_lifecycle_test
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/core_lifecycle_test.cpp"
+        )
+        target_include_directories(wc_lifecycle_test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        )
+        target_compile_options(wc_lifecycle_test PRIVATE ${WC_CXX_FLAGS})
+        if(WAYLAND_CORE_ENABLE_SANITIZERS)
+            target_compile_options(wc_lifecycle_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+            target_link_options(wc_lifecycle_test PRIVATE -fsanitize=address,undefined)
+        endif()
+        target_link_libraries(wc_lifecycle_test PRIVATE wayland_core)
+        add_test(NAME wc_lifecycle_test COMMAND wc_lifecycle_test)
+    endif()
 else()
     # 增量开发阶段：对已存在的 .cpp 单独执行严格编译门禁检查
     set(_incremental_pairs

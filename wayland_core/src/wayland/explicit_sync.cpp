@@ -25,26 +25,77 @@ struct ExplicitSyncManager::Impl {
             }
         }
     };
+    struct SurfaceSyncState {
+        Impl* impl{nullptr};
+        wl_resource* surface_res{nullptr};
+        TrackedWlResource surface_guard{};
+        UniqueFd pending_acquire_fence{};
+        TrackedWlResource pending_release_guard{};
+    };
+
     wl_display* display{nullptr};
     wl_event_loop* loop{nullptr};
-    wc_core* core{nullptr};
+    CommitReadyFn on_commit_ready{nullptr};
+    void* callback_ctx{nullptr};
     wl_global* sync_global{nullptr};
 
-    wl_resource* pending_surface{nullptr};
-    UniqueFd pending_acquire_fence{};
-    wl_resource* pending_release_res{nullptr};
+    std::vector<SurfaceSyncState*> surface_states{};
 
     bool has_pending_commit{false};
     PendingCommit pending_commit{};
+    TrackedWlResource pending_commit_buf_guard{};
+    TrackedWlResource pending_commit_rel_guard{};
     wl_event_source* acquire_source{nullptr};
 
     std::vector<ReleaseWatch*> release_watches{};
+
+    SurfaceSyncState* find_surface_state(wl_resource* surface_res) noexcept {
+        for (SurfaceSyncState* st : surface_states) {
+            if (st != nullptr && st->surface_res == surface_res) {
+                return st;
+            }
+        }
+        return nullptr;
+    }
+
+    static void on_tracked_surface_destroy(void* ctx, wl_resource* /*res*/) noexcept {
+        auto* st = static_cast<SurfaceSyncState*>(ctx);
+        if (st == nullptr) {
+            return;
+        }
+        Impl* owner = st->impl;
+        st->surface_res = nullptr;
+        st->pending_release_guard.reset();
+        st->pending_acquire_fence.reset();
+        if (owner != nullptr) {
+            auto it = std::remove(
+                owner->surface_states.begin(), owner->surface_states.end(), st);
+            owner->surface_states.erase(it, owner->surface_states.end());
+        }
+        delete st;
+    }
+
+    static void on_pending_commit_buf_destroy(void* ctx, wl_resource* /*res*/) noexcept {
+        auto* impl = static_cast<Impl*>(ctx);
+        if (impl != nullptr) {
+            impl->pending_commit.buffer_res = nullptr;
+        }
+    }
+
+    static void on_pending_commit_rel_destroy(void* ctx, wl_resource* /*res*/) noexcept {
+        auto* impl = static_cast<Impl*>(ctx);
+        if (impl != nullptr) {
+            impl->pending_commit.release_res = nullptr;
+        }
+    }
 
     void release_old_pending() noexcept {
         if (acquire_source != nullptr) {
             wl_event_source_remove(acquire_source);
             acquire_source = nullptr;
         }
+        pending_commit_buf_guard.reset();
+        pending_commit_rel_guard.reset();
         if (!has_pending_commit) {
             return;
         }
@@ -60,34 +111,27 @@ struct ExplicitSyncManager::Impl {
         has_pending_commit = false;
     }
 
-    void render_pending_commit() noexcept {
+    void flush_pending_commit() noexcept {
         if (acquire_source != nullptr) {
             wl_event_source_remove(acquire_source);
             acquire_source = nullptr;
         }
+        pending_commit_buf_guard.reset();
+        pending_commit_rel_guard.reset();
         if (!has_pending_commit) {
             return;
         }
         PendingCommit commit = std::move(pending_commit);
+        pending_commit = PendingCommit{};
         has_pending_commit = false;
 
-        bool submitted_async = false;
-        if (core != nullptr && commit.dmabuf != nullptr) {
-            submitted_async = core->renderer.submit_vk_frame(commit);
-        }
-
-        if (!submitted_async) {
-            if (commit.release_res != nullptr) {
-                zwp_linux_buffer_release_v1_send_immediate_release(
-                    commit.release_res);
-                wl_resource_destroy(commit.release_res);
-            } else if (commit.buffer_res != nullptr) {
-                wl_buffer_send_release(commit.buffer_res);
-            }
-        }
-
-        if (core != nullptr) {
-            core->xdg_mgr.notify_frame_presented(0);
+        if (on_commit_ready != nullptr) {
+            on_commit_ready(callback_ctx, std::move(commit));
+        } else if (commit.release_res != nullptr) {
+            zwp_linux_buffer_release_v1_send_immediate_release(commit.release_res);
+            wl_resource_destroy(commit.release_res);
+        } else if (commit.buffer_res != nullptr) {
+            wl_buffer_send_release(commit.buffer_res);
         }
     }
 
@@ -96,7 +140,7 @@ struct ExplicitSyncManager::Impl {
     static int on_acquire_fence_ready(int /*fd*/, uint32_t /*mask*/, void* data) noexcept {
         auto* impl = static_cast<Impl*>(data);
         if (impl != nullptr) {
-            impl->render_pending_commit();
+            impl->flush_pending_commit();
         }
         return 0;
     }
@@ -139,16 +183,16 @@ struct ExplicitSyncManager::Impl {
                                                wl_resource* resource,
                                                int32_t fd) noexcept {
         UniqueFd owned_fd(fd);
-        auto* impl = static_cast<Impl*>(wl_resource_get_user_data(resource));
-        if (impl != nullptr) {
-            impl->pending_acquire_fence = std::move(owned_fd);
+        auto* st = static_cast<SurfaceSyncState*>(wl_resource_get_user_data(resource));
+        if (st != nullptr) {
+            st->pending_acquire_fence = std::move(owned_fd);
         }
     }
 
     static void surface_sync_get_release(wl_client* client,
                                          wl_resource* resource,
                                          uint32_t id) noexcept {
-        auto* impl = static_cast<Impl*>(wl_resource_get_user_data(resource));
+        auto* st = static_cast<SurfaceSyncState*>(wl_resource_get_user_data(resource));
         uint32_t ver = wl_resource_get_version(resource);
         wl_resource* rel = wl_resource_create(
             client, &zwp_linux_buffer_release_v1_interface, static_cast<int>(ver), id);
@@ -157,8 +201,8 @@ struct ExplicitSyncManager::Impl {
             return;
         }
         wl_resource_set_implementation(rel, nullptr, nullptr, nullptr);
-        if (impl != nullptr) {
-            impl->pending_release_res = rel;
+        if (st != nullptr) {
+            st->pending_release_guard.set(rel);
         }
     }
 
@@ -225,10 +269,21 @@ void ExplicitSyncManager::Impl::explicit_sync_get_synchronization(
         wl_client_post_no_memory(client);
         return;
     }
-    if (impl != nullptr) {
-        impl->pending_surface = surface;
+    SurfaceSyncState* st = nullptr;
+    if (impl != nullptr && surface != nullptr) {
+        st = impl->find_surface_state(surface);
+        if (st == nullptr) {
+            st = new (std::nothrow) SurfaceSyncState();
+            if (st != nullptr) {
+                st->impl = impl;
+                st->surface_res = surface;
+                st->surface_guard.set(
+                    surface, Impl::on_tracked_surface_destroy, st);
+                impl->surface_states.push_back(st);
+            }
+        }
     }
-    wl_resource_set_implementation(sync_res, &kSurfaceSyncInterface, impl, nullptr);
+    wl_resource_set_implementation(sync_res, &kSurfaceSyncInterface, st, nullptr);
 }
 
 void ExplicitSyncManager::Impl::add_release_watch(
@@ -274,7 +329,8 @@ ExplicitSyncManager::~ExplicitSyncManager() noexcept {
 
 bool ExplicitSyncManager::init(wl_display* display,
                                wl_event_loop* loop,
-                               wc_core* core) noexcept {
+                               CommitReadyFn on_commit_ready,
+                               void* ctx) noexcept {
     if (display == nullptr || loop == nullptr) {
         return false;
     }
@@ -284,7 +340,8 @@ bool ExplicitSyncManager::init(wl_display* display,
     }
     impl->display = display;
     impl->loop = loop;
-    impl->core = core;
+    impl->on_commit_ready = on_commit_ready;
+    impl->callback_ctx = ctx;
     impl->sync_global = wl_global_create(
         display, &zwp_linux_explicit_synchronization_v1_interface,
         2, impl, Impl::bind_explicit_sync);
@@ -297,40 +354,45 @@ bool ExplicitSyncManager::init(wl_display* display,
 }
 
 UniqueFd ExplicitSyncManager::take_pending_acquire_fence(
-    wl_resource* /*surface_res*/) noexcept {
-    if (impl_ == nullptr) {
+    wl_resource* surface_res) noexcept {
+    if (impl_ == nullptr || surface_res == nullptr) {
         return UniqueFd{};
     }
-    return std::move(impl_->pending_acquire_fence);
+    Impl::SurfaceSyncState* st = impl_->find_surface_state(surface_res);
+    if (st == nullptr) {
+        return UniqueFd{};
+    }
+    return std::move(st->pending_acquire_fence);
 }
 
 wl_resource* ExplicitSyncManager::take_pending_release_resource(
-    wl_resource* /*surface_res*/) noexcept {
-    if (impl_ == nullptr) {
+    wl_resource* surface_res) noexcept {
+    if (impl_ == nullptr || surface_res == nullptr) {
         return nullptr;
     }
-    wl_resource* res = impl_->pending_release_res;
-    impl_->pending_release_res = nullptr;
+    Impl::SurfaceSyncState* st = impl_->find_surface_state(surface_res);
+    if (st == nullptr) {
+        return nullptr;
+    }
+    wl_resource* res = st->pending_release_guard.res;
+    st->pending_release_guard.reset();
     return res;
 }
 
-void ExplicitSyncManager::submit_frame(PendingCommit&& commit) noexcept {
+void ExplicitSyncManager::defer_until_acquire_ready(PendingCommit&& commit) noexcept {
     if (impl_ == nullptr) {
         return;
-    }
-    if (impl_->core != nullptr && commit.dmabuf != nullptr) {
-        if (impl_->core->renderer.try_direct_scanout(commit)) {
-            impl_->release_old_pending();
-            impl_->core->xdg_mgr.notify_frame_presented(0);
-            return;
-        }
     }
     impl_->release_old_pending();
     impl_->pending_commit = std::move(commit);
     impl_->has_pending_commit = true;
+    impl_->pending_commit_buf_guard.set(
+        impl_->pending_commit.buffer_res, Impl::on_pending_commit_buf_destroy, impl_);
+    impl_->pending_commit_rel_guard.set(
+        impl_->pending_commit.release_res, Impl::on_pending_commit_rel_destroy, impl_);
 
     if (!impl_->pending_commit.acquire_fence.valid()) {
-        impl_->render_pending_commit();
+        impl_->flush_pending_commit();
         return;
     }
 
@@ -338,7 +400,7 @@ void ExplicitSyncManager::submit_frame(PendingCommit&& commit) noexcept {
     pfd.fd = impl_->pending_commit.acquire_fence.get();
     pfd.events = POLLIN;
     if (::poll(&pfd, 1, 0) > 0 && (pfd.revents & POLLIN) != 0) {
-        impl_->render_pending_commit();
+        impl_->flush_pending_commit();
         return;
     }
 
@@ -349,7 +411,13 @@ void ExplicitSyncManager::submit_frame(PendingCommit&& commit) noexcept {
         ExplicitSyncManager::Impl::on_acquire_fence_ready,
         impl_);
     if (impl_->acquire_source == nullptr) {
-        impl_->render_pending_commit();
+        impl_->flush_pending_commit();
+    }
+}
+
+void ExplicitSyncManager::cancel_pending() noexcept {
+    if (impl_ != nullptr) {
+        impl_->release_old_pending();
     }
 }
 
@@ -380,9 +448,17 @@ void ExplicitSyncManager::on_client_disconnected() noexcept {
     if (impl_ == nullptr) {
         return;
     }
-    impl_->pending_acquire_fence.reset();
-    impl_->pending_release_res = nullptr;
-    impl_->pending_surface = nullptr;
+    for (Impl::SurfaceSyncState* st : impl_->surface_states) {
+        if (st != nullptr) {
+            st->surface_guard.reset();
+            st->pending_release_guard.reset();
+            st->pending_acquire_fence.reset();
+            delete st;
+        }
+    }
+    impl_->surface_states.clear();
+    impl_->pending_commit_buf_guard.reset();
+    impl_->pending_commit_rel_guard.reset();
     if (impl_->acquire_source != nullptr) {
         wl_event_source_remove(impl_->acquire_source);
         impl_->acquire_source = nullptr;

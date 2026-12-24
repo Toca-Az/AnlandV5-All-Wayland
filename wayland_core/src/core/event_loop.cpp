@@ -141,11 +141,12 @@ void send_output_state(wc_core* core, wl_resource* resource) noexcept {
     wl_output_send_mode(
         resource,
         WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED,
-        static_cast<int32_t>(core->output_width),
-        static_cast<int32_t>(core->output_height),
+        static_cast<int32_t>(core->output_metrics.width.load(std::memory_order_relaxed)),
+        static_cast<int32_t>(core->output_metrics.height.load(std::memory_order_relaxed)),
         static_cast<int32_t>(core->output_refresh_mhz));
     if (wl_resource_get_version(resource) >= WL_OUTPUT_SCALE_SINCE_VERSION) {
-        const uint32_t s120 = core->output_scale_120 > 0U ? core->output_scale_120 : 120U;
+        const uint32_t raw_s = core->output_metrics.scale_120.load(std::memory_order_relaxed);
+        const uint32_t s120 = raw_s > 0U ? raw_s : 120U;
         const int32_t int_scale = static_cast<int32_t>((s120 + 60U) / 120U);
         wl_output_send_scale(resource, int_scale > 0 ? int_scale : 1);
     }
@@ -352,17 +353,18 @@ void process_commands(wc_core* core) noexcept {
                 break;
             }
             case wc::CoreCommandType::kResizeOutput: {
-                core->output_width = cmd.width;
-                core->output_height = cmd.height;
+                core->output_metrics.width.store(cmd.width, std::memory_order_relaxed);
+                core->output_metrics.height.store(cmd.height, std::memory_order_relaxed);
                 core->output_refresh_mhz = cmd.refresh_mhz;
                 for (wl_resource* res : core->output_resources) {
                     send_output_state(core, res);
                 }
                 core->renderer.notify_output_resize(
                     cmd.width, cmd.height, cmd.refresh_mhz);
+                const uint32_t s120 = core->output_metrics.scale_120.load(std::memory_order_relaxed);
                 core->xdg_mgr.request_resize(
-                    wc_core::logical_dim(cmd.width, core->output_scale_120),
-                    wc_core::logical_dim(cmd.height, core->output_scale_120));
+                    wc::OutputMetrics::logical_dim(cmd.width, s120),
+                    wc::OutputMetrics::logical_dim(cmd.height, s120));
                 break;
             }
             case wc::CoreCommandType::kSetOutputViewport: {
@@ -370,14 +372,16 @@ void process_commands(wc_core* core) noexcept {
                 break;
             }
             case wc::CoreCommandType::kSetOutputScale: {
-                core->output_scale_120 = cmd.width;
+                core->output_metrics.scale_120.store(cmd.width, std::memory_order_relaxed);
                 core->viewport_mgr.set_preferred_scale(cmd.width);
                 for (wl_resource* res : core->output_resources) {
                     send_output_state(core, res);
                 }
+                const uint32_t out_w = core->output_metrics.width.load(std::memory_order_relaxed);
+                const uint32_t out_h = core->output_metrics.height.load(std::memory_order_relaxed);
                 core->xdg_mgr.request_resize(
-                    wc_core::logical_dim(core->output_width, core->output_scale_120),
-                    wc_core::logical_dim(core->output_height, core->output_scale_120));
+                    wc::OutputMetrics::logical_dim(out_w, cmd.width),
+                    wc::OutputMetrics::logical_dim(out_h, cmd.width));
                 break;
             }
             case wc::CoreCommandType::kAdoptClientFd: {
@@ -681,8 +685,10 @@ WC_EXPORT wc_core_t* wc_create(const wc_config_t* cfg) {
     }
     core->config = *cfg;
     core->config.socket_path = nullptr;
-    core->output_width = cfg->width_px > 0 ? cfg->width_px : 1920;
-    core->output_height = cfg->height_px > 0 ? cfg->height_px : 1080;
+    const uint32_t init_w = cfg->width_px > 0 ? cfg->width_px : 1920;
+    const uint32_t init_h = cfg->height_px > 0 ? cfg->height_px : 1080;
+    core->output_metrics.width.store(init_w, std::memory_order_relaxed);
+    core->output_metrics.height.store(init_h, std::memory_order_relaxed);
     core->output_refresh_mhz = cfg->refresh_mhz > 0 ? cfg->refresh_mhz : 60000;
 
 #ifdef __ANDROID__
@@ -719,23 +725,110 @@ WC_EXPORT wc_core_t* wc_create(const wc_config_t* cfg) {
         wc_destroy(core);
         return nullptr;
     }
-    if (!core->seat_mgr.init(core->display, core)) {
+    auto on_pointer_constraint = [](void* ctx, bool active) noexcept {
+        auto* c = static_cast<wc_core*>(ctx);
+        if (c != nullptr && c->config.callbacks.on_pointer_constraint != nullptr) {
+            c->config.callbacks.on_pointer_constraint(c->config.userdata, active);
+        }
+    };
+    auto on_clipboard_text = [](void* ctx, const char* utf8, size_t len) noexcept {
+        auto* c = static_cast<wc_core*>(ctx);
+        if (c != nullptr && c->config.callbacks.on_clipboard_text != nullptr) {
+            c->config.callbacks.on_clipboard_text(c->config.userdata, utf8, len);
+        }
+    };
+    auto on_text_input_state = [](void* ctx, bool active) noexcept {
+        auto* c = static_cast<wc_core*>(ctx);
+        if (c != nullptr && c->config.callbacks.on_text_input_state != nullptr) {
+            c->config.callbacks.on_text_input_state(c->config.userdata, active);
+        }
+    };
+    auto on_dmabuf_created = [](void* ctx, uint64_t buffer_uid, int dmabuf_fd) noexcept {
+        auto* c = static_cast<wc_core*>(ctx);
+        if (c != nullptr) {
+            c->renderer.register_dmabuf_uid(buffer_uid, dmabuf_fd);
+        }
+    };
+    auto on_dmabuf_destroyed = [](void* ctx, uint64_t buffer_uid) noexcept {
+        auto* c = static_cast<wc_core*>(ctx);
+        if (c != nullptr) {
+            c->renderer.purge_buffer_uid(buffer_uid);
+        }
+    };
+    auto on_commit_ready = [](void* ctx, wc::PendingCommit&& commit) noexcept {
+        auto* c = static_cast<wc_core*>(ctx);
+        if (c == nullptr) {
+            return;
+        }
+        const bool submitted_async =
+            commit.has_dmabuf && c->renderer.submit_vk_frame(commit);
+        if (!submitted_async) {
+            c->sync_mgr.complete_buffer_release(
+                commit.buffer_res, commit.release_res, wc::UniqueFd{});
+        }
+        c->xdg_mgr.notify_frame_presented(0);
+    };
+    wc::XdgShellCallbacks xdg_callbacks{};
+    xdg_callbacks.on_surface_mapped = [](void* ctx, wl_resource* surface) noexcept {
+        auto* c = static_cast<wc_core*>(ctx);
+        if (c == nullptr || surface == nullptr) {
+            return;
+        }
+        c->seat_mgr.on_surface_mapped(surface);
+        c->tablet_mgr.on_surface_mapped(surface);
+        c->text_input_mgr.on_surface_mapped(surface);
+    };
+    xdg_callbacks.on_first_frame = [](void* ctx, uint32_t w, uint32_t h) noexcept {
+        auto* c = static_cast<wc_core*>(ctx);
+        if (c != nullptr && c->config.callbacks.on_first_frame != nullptr) {
+            c->config.callbacks.on_first_frame(c->config.userdata, w, h);
+        }
+    };
+    xdg_callbacks.on_shm_frame = [](void* ctx,
+                                    const uint8_t* data,
+                                    uint32_t w,
+                                    uint32_t h,
+                                    uint32_t stride,
+                                    uint32_t fmt) noexcept -> bool {
+        auto* c = static_cast<wc_core*>(ctx);
+        return c != nullptr && c->renderer.render_shm_frame(data, w, h, stride, fmt);
+    };
+    xdg_callbacks.on_dmabuf_commit = [](void* ctx, wc::PendingCommit&& commit) noexcept {
+        auto* c = static_cast<wc_core*>(ctx);
+        if (c == nullptr) {
+            return;
+        }
+        if (commit.has_dmabuf && c->renderer.try_direct_scanout(commit)) {
+            c->sync_mgr.cancel_pending();
+            c->xdg_mgr.notify_frame_presented(0);
+            return;
+        }
+        c->sync_mgr.defer_until_acquire_ready(std::move(commit));
+    };
+    xdg_callbacks.has_output_window = [](void* ctx) noexcept -> bool {
+        auto* c = static_cast<wc_core*>(ctx);
+        return c != nullptr && c->renderer.has_window();
+    };
+
+    if (!core->seat_mgr.init(core->display, &core->output_metrics,
+                             on_pointer_constraint, core)) {
         wc_destroy(core);
         return nullptr;
     }
-    if (!core->tablet_mgr.init(core->display, core)) {
+    if (!core->tablet_mgr.init(core->display, &core->output_metrics)) {
         wc_destroy(core);
         return nullptr;
     }
-    if (!core->data_device_mgr.init(core->display, core->loop, core)) {
+    if (!core->data_device_mgr.init(core->display, core->loop,
+                                    on_clipboard_text, core)) {
         wc_destroy(core);
         return nullptr;
     }
-    if (!core->text_input_mgr.init(core->display, core)) {
+    if (!core->text_input_mgr.init(core->display, on_text_input_state, core)) {
         wc_destroy(core);
         return nullptr;
     }
-    if (!core->viewport_mgr.init(core->display, core)) {
+    if (!core->viewport_mgr.init(core->display)) {
         wc_destroy(core);
         return nullptr;
     }
@@ -753,26 +846,27 @@ WC_EXPORT wc_core_t* wc_create(const wc_config_t* cfg) {
     (void)core->renderer.init_display();
     core->renderer.bind_wakeup(&core->wakeup);
     core->renderer.configure_target(
-        core->output_width, core->output_height,
+        init_w, init_h,
         core->output_refresh_mhz, cfg->hdr_enabled);
     auto formats = core->renderer.query_dmabuf_formats();
 
     if (core->renderer.is_ready() && !formats.empty()) {
-        if (!core->dmabuf_mgr.init(core->display, &core->renderer,
-                                   std::move(formats))) {
+        if (!core->dmabuf_mgr.init(core->display, std::move(formats),
+                                   on_dmabuf_created, on_dmabuf_destroyed, core)) {
             wc_destroy(core);
             return nullptr;
         }
     }
-    if (!core->sync_mgr.init(core->display, core->loop, core)) {
+    if (!core->sync_mgr.init(core->display, core->loop, on_commit_ready, core)) {
         wc_destroy(core);
         return nullptr;
     }
+    const uint32_t s120 = core->output_metrics.scale_120.load(std::memory_order_relaxed);
     if (!core->xdg_mgr.init(
-            core->display, core->output_global,
-            &core->dmabuf_mgr, &core->sync_mgr, core,
-            wc_core::logical_dim(core->output_width, core->output_scale_120),
-            wc_core::logical_dim(core->output_height, core->output_scale_120))) {
+            core->display, &core->dmabuf_mgr, &core->sync_mgr,
+            &core->wakeup, xdg_callbacks, core,
+            wc::OutputMetrics::logical_dim(init_w, s120),
+            wc::OutputMetrics::logical_dim(init_h, s120))) {
         wc_destroy(core);
         return nullptr;
     }
@@ -869,6 +963,9 @@ WC_EXPORT wc_status_t wc_start(wc_core_t* core) {
             on_alloc_listen_event, core);
     }
 
+    if (core->loop_thread.joinable()) {
+        core->loop_thread.join();
+    }
     core->stop_requested.store(false, std::memory_order_release);
     core->running.store(true, std::memory_order_release);
     core->loop_thread = std::thread(event_loop_thread_main, core);
@@ -879,10 +976,7 @@ WC_EXPORT void wc_stop(wc_core_t* core) {
     if (core == nullptr) {
         return;
     }
-    if (!core->running.load(std::memory_order_acquire)) {
-        return;
-    }
-    {
+    if (core->running.load(std::memory_order_acquire)) {
         std::lock_guard<std::mutex> lock(core->cmd_push_mtx);
         wc::CoreCommand cmd{};
         cmd.type = wc::CoreCommandType::kStop;

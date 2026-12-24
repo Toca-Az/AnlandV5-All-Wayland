@@ -16,7 +16,9 @@ namespace wc {
 struct DmabufManager::Impl {
     wl_display* display{nullptr};
     wl_global* dmabuf_global{nullptr};
-    EglRenderer* renderer{nullptr};
+    BufferCreateFn on_buffer_created{nullptr};
+    BufferDestroyFn on_buffer_destroyed{nullptr};
+    void* callback_ctx{nullptr};
     std::vector<FormatModifier> formats{};
     uint64_t next_uid{1};
     std::vector<DmabufDesc*> buffers{};
@@ -51,8 +53,8 @@ struct DmabufManager::Impl {
             if (it != mgr->buffers.end()) {
                 mgr->buffers.erase(it);
             }
-            if (mgr->renderer != nullptr) {
-                mgr->renderer->purge_buffer_uid(desc->uid);
+            if (mgr->on_buffer_destroyed != nullptr) {
+                mgr->on_buffer_destroyed(mgr->callback_ctx, desc->uid);
             }
             delete desc;
         }
@@ -372,10 +374,10 @@ void DmabufManager::Impl::create_buffer_common(wl_client* client,
     udata->mgr = params->mgr;
     udata->desc = desc;
     params->mgr->buffers.push_back(desc);
-    if (params->mgr->renderer != nullptr && desc->num_planes > 0U &&
+    if (params->mgr->on_buffer_created != nullptr && desc->num_planes > 0U &&
         desc->planes[0].fd.valid()) {
-        params->mgr->renderer->register_dmabuf_uid(
-            desc->uid, desc->planes[0].fd.get());
+        params->mgr->on_buffer_created(
+            params->mgr->callback_ctx, desc->uid, desc->planes[0].fd.get());
     }
 
     wl_resource_set_implementation(buf_res, &kBufferInterface, udata,
@@ -458,8 +460,10 @@ DmabufManager::~DmabufManager() noexcept {
 }
 
 bool DmabufManager::init(wl_display* display,
-                         EglRenderer* renderer,
-                         std::vector<FormatModifier> formats) noexcept {
+                         std::vector<FormatModifier> formats,
+                         BufferCreateFn on_buffer_created,
+                         BufferDestroyFn on_buffer_destroyed,
+                         void* ctx) noexcept {
     if (display == nullptr) {
         return false;
     }
@@ -468,7 +472,9 @@ bool DmabufManager::init(wl_display* display,
         return false;
     }
     impl->display = display;
-    impl->renderer = renderer;
+    impl->on_buffer_created = on_buffer_created;
+    impl->on_buffer_destroyed = on_buffer_destroyed;
+    impl->callback_ctx = ctx;
     impl->formats = std::move(formats);
     impl->dmabuf_global = wl_global_create(
         display, &zwp_linux_dmabuf_v1_interface, 4, impl, Impl::bind_dmabuf);
@@ -480,17 +486,41 @@ bool DmabufManager::init(wl_display* display,
     return true;
 }
 
-const DmabufDesc* DmabufManager::lookup_buffer(wl_resource* buffer_res) const noexcept {
+bool DmabufManager::copy_buffer_desc(wl_resource* buffer_res,
+                                     DmabufDesc& out_desc) const noexcept {
     if (impl_ == nullptr || buffer_res == nullptr) {
-        return nullptr;
+        return false;
     }
-    if (wl_resource_instance_of(buffer_res, &wl_buffer_interface, &Impl::kBufferInterface) != 0) {
-        auto* udata = static_cast<Impl::BufferUserData*>(wl_resource_get_user_data(buffer_res));
-        if (udata != nullptr && udata->mgr == impl_) {
-            return udata->desc;
+    if (wl_resource_instance_of(buffer_res, &wl_buffer_interface, &Impl::kBufferInterface) == 0) {
+        return false;
+    }
+    auto* udata = static_cast<Impl::BufferUserData*>(wl_resource_get_user_data(buffer_res));
+    if (udata == nullptr || udata->mgr != impl_ || udata->desc == nullptr) {
+        return false;
+    }
+    const DmabufDesc& src = *udata->desc;
+    out_desc = DmabufDesc{};
+    out_desc.uid = src.uid;
+    out_desc.width = src.width;
+    out_desc.height = src.height;
+    out_desc.format = src.format;
+    out_desc.modifier = src.modifier;
+    out_desc.num_planes = src.num_planes;
+    out_desc.y_invert = src.y_invert;
+    out_desc.buffer_res = src.buffer_res;
+    const uint32_t count = std::min<uint32_t>(src.num_planes, 4U);
+    for (uint32_t i = 0; i < count; ++i) {
+        out_desc.planes[i].offset = src.planes[i].offset;
+        out_desc.planes[i].stride = src.planes[i].stride;
+        if (src.planes[i].fd.valid()) {
+            out_desc.planes[i].fd = src.planes[i].fd.dup_cloexec();
+            if (!out_desc.planes[i].fd.valid()) {
+                out_desc = DmabufDesc{};
+                return false;
+            }
         }
     }
-    return nullptr;
+    return true;
 }
 
 void DmabufManager::on_client_disconnected() noexcept {

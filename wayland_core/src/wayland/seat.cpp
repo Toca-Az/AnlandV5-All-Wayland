@@ -131,7 +131,9 @@ UniqueFd create_keymap_memfd(size_t* out_size) noexcept {
 
 struct SeatManager::Impl {
     wl_display* display{nullptr};
-    wc_core* core{nullptr};
+    const OutputMetrics* metrics{nullptr};
+    PointerConstraintFn on_pointer_constraint{nullptr};
+    void* callback_ctx{nullptr};
 
     wl_global* seat_global{nullptr};
     wl_global* rel_pointer_global{nullptr};
@@ -145,10 +147,20 @@ struct SeatManager::Impl {
     wl_resource* locked_pointer{nullptr};
     wl_resource* confined_pointer{nullptr};
 
-    wl_resource* focused_surface{nullptr};
+    TrackedWlResource focused_surface{};
     bool window_focused{true};
     bool keyboard_entered{false};
     bool pointer_entered{false};
+
+    static void on_focused_surface_destroy(void* ctx, wl_resource* /*res*/) noexcept {
+        auto* self = static_cast<Impl*>(ctx);
+        if (self == nullptr) {
+            return;
+        }
+        self->release_all_pressed_state();
+        self->keyboard_entered = false;
+        self->pointer_entered = false;
+    }
 
     double pointer_x{0.0};
     double pointer_y{0.0};
@@ -225,8 +237,8 @@ struct SeatManager::Impl {
     }
 
     void notify_constraint_state(bool active) noexcept {
-        if (core != nullptr && core->config.callbacks.on_pointer_constraint != nullptr) {
-            core->config.callbacks.on_pointer_constraint(core->config.userdata, active);
+        if (on_pointer_constraint != nullptr) {
+            on_pointer_constraint(callback_ctx, active);
         }
     }
 
@@ -265,27 +277,27 @@ struct SeatManager::Impl {
     }
 
     void ensure_keyboard_focus() noexcept {
-        if (focused_surface == nullptr || !window_focused || keyboard_entered) {
+        if (focused_surface.res == nullptr || !window_focused || keyboard_entered) {
             return;
         }
         keyboard_entered = true;
         for (wl_resource* kbd : keyboards) {
-            send_keyboard_enter_to(kbd, focused_surface);
+            send_keyboard_enter_to(kbd, focused_surface.res);
         }
     }
 
     void ensure_pointer_focus() noexcept {
-        if (focused_surface == nullptr || !window_focused || pointer_entered) {
+        if (focused_surface.res == nullptr || !window_focused || pointer_entered) {
             return;
         }
         pointer_entered = true;
         for (wl_resource* ptr : pointers) {
-            send_pointer_enter_to(ptr, focused_surface);
+            send_pointer_enter_to(ptr, focused_surface.res);
         }
     }
 
     void leave_all_focus() noexcept {
-        if (focused_surface == nullptr) {
+        if (focused_surface.res == nullptr) {
             keyboard_entered = false;
             pointer_entered = false;
             return;
@@ -293,14 +305,14 @@ struct SeatManager::Impl {
         if (keyboard_entered) {
             const uint32_t serial = next_serial();
             for (wl_resource* kbd : keyboards) {
-                wl_keyboard_send_leave(kbd, serial, focused_surface);
+                wl_keyboard_send_leave(kbd, serial, focused_surface.res);
             }
             keyboard_entered = false;
         }
         if (pointer_entered) {
             const uint32_t serial = next_serial();
             for (wl_resource* ptr : pointers) {
-                wl_pointer_send_leave(ptr, serial, focused_surface);
+                wl_pointer_send_leave(ptr, serial, focused_surface.res);
                 if (wl_resource_get_version(ptr) >= WL_POINTER_FRAME_SINCE_VERSION) {
                     wl_pointer_send_frame(ptr);
                 }
@@ -383,13 +395,20 @@ struct SeatManager::Impl {
     }
 
     void clamp_pointer() noexcept {
-        const double max_w = core != nullptr && core->output_width > 0U
-                                 ? static_cast<double>(wc_core::logical_dim(
-                                       core->output_width, core->output_scale_120))
+        const uint32_t out_w = metrics != nullptr
+                                   ? metrics->width.load(std::memory_order_relaxed)
+                                   : 0U;
+        const uint32_t out_h = metrics != nullptr
+                                   ? metrics->height.load(std::memory_order_relaxed)
+                                   : 0U;
+        const uint32_t s120 = metrics != nullptr
+                                  ? metrics->scale_120.load(std::memory_order_relaxed)
+                                  : 120U;
+        const double max_w = out_w > 0U
+                                 ? static_cast<double>(OutputMetrics::logical_dim(out_w, s120))
                                  : 1920.0;
-        const double max_h = core != nullptr && core->output_height > 0U
-                                 ? static_cast<double>(wc_core::logical_dim(
-                                       core->output_height, core->output_scale_120))
+        const double max_h = out_h > 0U
+                                 ? static_cast<double>(OutputMetrics::logical_dim(out_h, s120))
                                  : 1080.0;
         if (pointer_x < 0.0) {
             pointer_x = 0.0;
@@ -490,7 +509,7 @@ struct SeatManager::Impl {
     void handle_pointer_motion(const wc_input_event_t& ev, bool is_abs) noexcept {
         ensure_pointer_focus();
 
-        const double inv = core != nullptr ? core->inv_scale() : 1.0;
+        const double inv = metrics != nullptr ? metrics->inv_scale() : 1.0;
         const double dx = static_cast<double>(ev.u.motion.dx_unaccel) * inv;
         const double dy = static_cast<double>(ev.u.motion.dy_unaccel) * inv;
         if ((dx != 0.0 || dy != 0.0) && !rel_pointers.empty()) {
@@ -647,7 +666,7 @@ struct SeatManager::Impl {
         constexpr int32_t kLinuxBtnLeft = 0x110;
         switch (ev.type) {
             case WC_INPUT_TOUCH_DOWN: {
-                if (focused_surface == nullptr) {
+                if (focused_surface.res == nullptr) {
                     return;
                 }
                 if (std::find(active_touches.begin(), active_touches.end(), ev.u.touch.slot) ==
@@ -663,11 +682,11 @@ struct SeatManager::Impl {
                     break;
                 }
                 const uint32_t serial = next_serial();
-                const double inv = core != nullptr ? core->inv_scale() : 1.0;
+                const double inv = metrics != nullptr ? metrics->inv_scale() : 1.0;
                 const wl_fixed_t fx = wl_fixed_from_double(static_cast<double>(ev.u.touch.x) * inv);
                 const wl_fixed_t fy = wl_fixed_from_double(static_cast<double>(ev.u.touch.y) * inv);
                 for (wl_resource* t : touches) {
-                    wl_touch_send_down(t, serial, ev.time_msec, focused_surface, ev.u.touch.slot, fx, fy);
+                    wl_touch_send_down(t, serial, ev.time_msec, focused_surface.res, ev.u.touch.slot, fx, fy);
                 }
                 break;
             }
@@ -678,7 +697,7 @@ struct SeatManager::Impl {
                     }
                     break;
                 }
-                const double inv = core != nullptr ? core->inv_scale() : 1.0;
+                const double inv = metrics != nullptr ? metrics->inv_scale() : 1.0;
                 const wl_fixed_t fx = wl_fixed_from_double(static_cast<double>(ev.u.touch.x) * inv);
                 const wl_fixed_t fy = wl_fixed_from_double(static_cast<double>(ev.u.touch.y) * inv);
                 for (wl_resource* t : touches) {
@@ -800,9 +819,9 @@ struct SeatManager::Impl {
         wl_resource_set_implementation(ptr, &kPointerInterface, self, on_pointer_destroy);
         if (self != nullptr) {
             self->pointers.push_back(ptr);
-            if (self->focused_surface != nullptr && self->window_focused) {
+            if (self->focused_surface.res != nullptr && self->window_focused) {
                 self->pointer_entered = true;
-                self->send_pointer_enter_to(ptr, self->focused_surface);
+                self->send_pointer_enter_to(ptr, self->focused_surface.res);
             }
         }
     }
@@ -832,9 +851,9 @@ struct SeatManager::Impl {
 
         if (self != nullptr) {
             self->keyboards.push_back(kbd);
-            if (self->focused_surface != nullptr && self->window_focused) {
+            if (self->focused_surface.res != nullptr && self->window_focused) {
                 self->keyboard_entered = true;
-                self->send_keyboard_enter_to(kbd, self->focused_surface);
+                self->send_keyboard_enter_to(kbd, self->focused_surface.res);
             }
         }
     }
@@ -1066,8 +1085,11 @@ SeatManager::~SeatManager() noexcept {
     }
 }
 
-bool SeatManager::init(wl_display* display, wc_core* core) noexcept {
-    if (display == nullptr || core == nullptr) {
+bool SeatManager::init(wl_display* display,
+                       const OutputMetrics* metrics,
+                       PointerConstraintFn on_pointer_constraint,
+                       void* ctx) noexcept {
+    if (display == nullptr) {
         return false;
     }
     auto* impl = new (std::nothrow) Impl();
@@ -1075,11 +1097,20 @@ bool SeatManager::init(wl_display* display, wc_core* core) noexcept {
         return false;
     }
     impl->display = display;
-    impl->core = core;
-    impl->pointer_x = static_cast<double>(
-        wc_core::logical_dim(core->output_width, core->output_scale_120)) * 0.5;
-    impl->pointer_y = static_cast<double>(
-        wc_core::logical_dim(core->output_height, core->output_scale_120)) * 0.5;
+    impl->metrics = metrics;
+    impl->on_pointer_constraint = on_pointer_constraint;
+    impl->callback_ctx = ctx;
+    const uint32_t out_w = metrics != nullptr
+                               ? metrics->width.load(std::memory_order_relaxed)
+                               : 1920U;
+    const uint32_t out_h = metrics != nullptr
+                               ? metrics->height.load(std::memory_order_relaxed)
+                               : 1080U;
+    const uint32_t s120 = metrics != nullptr
+                              ? metrics->scale_120.load(std::memory_order_relaxed)
+                              : 120U;
+    impl->pointer_x = static_cast<double>(OutputMetrics::logical_dim(out_w, s120)) * 0.5;
+    impl->pointer_y = static_cast<double>(OutputMetrics::logical_dim(out_h, s120)) * 0.5;
 
     impl->seat_global = wl_global_create(
         display, &wl_seat_interface, 5, impl, Impl::bind_seat);
@@ -1113,24 +1144,15 @@ void SeatManager::on_surface_mapped(wl_resource* surface_res) noexcept {
     if (impl_ == nullptr || surface_res == nullptr) {
         return;
     }
-    if (impl_->focused_surface != surface_res) {
+    if (impl_->focused_surface.res != surface_res) {
         impl_->leave_all_focus();
-        impl_->focused_surface = surface_res;
+        impl_->focused_surface.set(
+            surface_res, Impl::on_focused_surface_destroy, impl_);
     }
     if (impl_->window_focused) {
         impl_->ensure_keyboard_focus();
         impl_->ensure_pointer_focus();
     }
-}
-
-void SeatManager::on_surface_destroyed(wl_resource* surface_res) noexcept {
-    if (impl_ == nullptr || impl_->focused_surface != surface_res) {
-        return;
-    }
-    impl_->release_all_pressed_state();
-    impl_->focused_surface = nullptr;
-    impl_->keyboard_entered = false;
-    impl_->pointer_entered = false;
 }
 
 void SeatManager::handle_input(const wc_input_event_t& ev) noexcept {
@@ -1203,7 +1225,7 @@ void SeatManager::on_client_disconnected() noexcept {
     impl_->rel_pointers.clear();
     impl_->locked_pointer = nullptr;
     impl_->confined_pointer = nullptr;
-    impl_->focused_surface = nullptr;
+    impl_->focused_surface.reset();
     impl_->keyboard_entered = false;
     impl_->pointer_entered = false;
     impl_->keys_down.fill(0U);

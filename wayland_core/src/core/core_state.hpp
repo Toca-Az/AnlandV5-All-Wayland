@@ -41,10 +41,89 @@ struct DmabufDesc {
     wl_resource* buffer_res{nullptr};
 };
 
+struct TrackedWlResource {
+    using DestroyFn = void (*)(void* ctx, wl_resource* res) noexcept;
+
+    wl_resource* res{nullptr};
+    wl_listener destroy_listener{};
+    bool listener_active{false};
+    DestroyFn on_destroy_cb{nullptr};
+    void* on_destroy_ctx{nullptr};
+
+    TrackedWlResource() noexcept = default;
+    TrackedWlResource(const TrackedWlResource&) = delete;
+    TrackedWlResource& operator=(const TrackedWlResource&) = delete;
+    ~TrackedWlResource() noexcept { reset(); }
+
+    void reset() noexcept {
+        if (listener_active) {
+            wl_list_remove(&destroy_listener.link);
+            listener_active = false;
+        }
+        res = nullptr;
+        on_destroy_cb = nullptr;
+        on_destroy_ctx = nullptr;
+    }
+
+    void set(wl_resource* resource,
+             DestroyFn cb = nullptr,
+             void* ctx = nullptr) noexcept {
+        reset();
+        if (resource == nullptr) {
+            return;
+        }
+        res = resource;
+        on_destroy_cb = cb;
+        on_destroy_ctx = ctx;
+        destroy_listener.notify = &TrackedWlResource::on_resource_destroy;
+        wl_resource_add_destroy_listener(resource, &destroy_listener);
+        listener_active = true;
+    }
+
+    static void on_resource_destroy(wl_listener* listener, void* /*data*/) noexcept {
+        TrackedWlResource* self = wl_container_of(listener, self, destroy_listener);
+        if (self == nullptr) {
+            return;
+        }
+        wl_resource* destroyed = self->res;
+        DestroyFn cb = self->on_destroy_cb;
+        void* ctx = self->on_destroy_ctx;
+        wl_list_remove(&self->destroy_listener.link);
+        self->listener_active = false;
+        self->res = nullptr;
+        self->on_destroy_cb = nullptr;
+        self->on_destroy_ctx = nullptr;
+        if (cb != nullptr) {
+            cb(ctx, destroyed);
+        }
+    }
+};
+
+struct OutputMetrics {
+    std::atomic<uint32_t> width{0};
+    std::atomic<uint32_t> height{0};
+    std::atomic<uint32_t> scale_120{120U};
+
+    [[nodiscard]] static uint32_t logical_dim(uint32_t phys, uint32_t scale) noexcept {
+        const uint32_t s = scale > 0U ? scale : 120U;
+        const uint32_t val = (phys * 120U + (s / 2U)) / s;
+        return val > 0U ? val : 1U;
+    }
+
+    [[nodiscard]] double inv_scale() const noexcept {
+        const uint32_t s = scale_120.load(std::memory_order_relaxed);
+        if (s == 0U || s == 120U) {
+            return 1.0;
+        }
+        return 120.0 / static_cast<double>(s);
+    }
+};
+
 struct PendingCommit {
     uint64_t buffer_uid{0};
     wl_resource* buffer_res{nullptr};
-    const DmabufDesc* dmabuf{nullptr};
+    bool has_dmabuf{false};
+    DmabufDesc dmabuf{};
     int32_t damage_x{0};
     int32_t damage_y{0};
     int32_t damage_w{0};
@@ -65,7 +144,8 @@ struct PendingCommit {
     PendingCommit(PendingCommit&& other) noexcept
         : buffer_uid(other.buffer_uid),
           buffer_res(other.buffer_res),
-          dmabuf(other.dmabuf),
+          has_dmabuf(other.has_dmabuf),
+          dmabuf(std::move(other.dmabuf)),
           damage_x(other.damage_x),
           damage_y(other.damage_y),
           damage_w(other.damage_w),
@@ -79,7 +159,8 @@ struct PendingCommit {
         wl_list_init(&other.frame_callbacks);
         other.buffer_uid = 0;
         other.buffer_res = nullptr;
-        other.dmabuf = nullptr;
+        other.has_dmabuf = false;
+        other.dmabuf = DmabufDesc{};
         other.release_res = nullptr;
         other.is_first_mapped_frame = false;
     }
@@ -88,7 +169,8 @@ struct PendingCommit {
         if (this != &other) {
             buffer_uid = other.buffer_uid;
             buffer_res = other.buffer_res;
-            dmabuf = other.dmabuf;
+            has_dmabuf = other.has_dmabuf;
+            dmabuf = std::move(other.dmabuf);
             damage_x = other.damage_x;
             damage_y = other.damage_y;
             damage_w = other.damage_w;
@@ -104,7 +186,8 @@ struct PendingCommit {
 
             other.buffer_uid = 0;
             other.buffer_res = nullptr;
-            other.dmabuf = nullptr;
+            other.has_dmabuf = false;
+            other.dmabuf = DmabufDesc{};
             other.release_res = nullptr;
             other.is_first_mapped_frame = false;
         }
@@ -217,6 +300,9 @@ private:
 
 class DmabufManager {
 public:
+    using BufferCreateFn = void (*)(void* ctx, uint64_t buffer_uid, int dmabuf_fd) noexcept;
+    using BufferDestroyFn = void (*)(void* ctx, uint64_t buffer_uid) noexcept;
+
     DmabufManager() noexcept = default;
     ~DmabufManager() noexcept;
 
@@ -224,9 +310,12 @@ public:
     DmabufManager& operator=(const DmabufManager&) = delete;
 
     [[nodiscard]] bool init(wl_display* display,
-                            EglRenderer* renderer,
-                            std::vector<FormatModifier> formats) noexcept;
-    [[nodiscard]] const DmabufDesc* lookup_buffer(wl_resource* buffer_res) const noexcept;
+                            std::vector<FormatModifier> formats,
+                            BufferCreateFn on_buffer_created = nullptr,
+                            BufferDestroyFn on_buffer_destroyed = nullptr,
+                            void* ctx = nullptr) noexcept;
+    [[nodiscard]] bool copy_buffer_desc(wl_resource* buffer_res,
+                                        DmabufDesc& out_desc) const noexcept;
     void on_client_disconnected() noexcept;
 
 private:
@@ -236,6 +325,8 @@ private:
 
 class ExplicitSyncManager {
 public:
+    using CommitReadyFn = void (*)(void* ctx, PendingCommit&& commit) noexcept;
+
     ExplicitSyncManager() noexcept = default;
     ~ExplicitSyncManager() noexcept;
 
@@ -244,10 +335,12 @@ public:
 
     [[nodiscard]] bool init(wl_display* display,
                             wl_event_loop* loop,
-                            wc_core* core) noexcept;
+                            CommitReadyFn on_commit_ready,
+                            void* ctx) noexcept;
     [[nodiscard]] UniqueFd take_pending_acquire_fence(wl_resource* surface_res) noexcept;
     [[nodiscard]] wl_resource* take_pending_release_resource(wl_resource* surface_res) noexcept;
-    void submit_frame(PendingCommit&& commit) noexcept;
+    void defer_until_acquire_ready(PendingCommit&& commit) noexcept;
+    void cancel_pending() noexcept;
     void complete_buffer_release(wl_resource* buffer_res,
                                  wl_resource* release_res,
                                  UniqueFd release_fd) noexcept;
@@ -256,6 +349,19 @@ public:
 private:
     struct Impl;
     Impl* impl_{nullptr};
+};
+
+struct XdgShellCallbacks {
+    void (*on_surface_mapped)(void* ctx, wl_resource* surface) noexcept{nullptr};
+    void (*on_first_frame)(void* ctx, uint32_t width, uint32_t height) noexcept{nullptr};
+    bool (*on_shm_frame)(void* ctx,
+                         const uint8_t* data,
+                         uint32_t width,
+                         uint32_t height,
+                         uint32_t stride,
+                         uint32_t format) noexcept{nullptr};
+    void (*on_dmabuf_commit)(void* ctx, PendingCommit&& commit) noexcept{nullptr};
+    bool (*has_output_window)(void* ctx) noexcept{nullptr};
 };
 
 class XdgShellManager {
@@ -267,10 +373,11 @@ public:
     XdgShellManager& operator=(const XdgShellManager&) = delete;
 
     [[nodiscard]] bool init(wl_display* display,
-                            wl_global* output_global,
-                            DmabufManager* dmabuf,
+                            const DmabufManager* dmabuf,
                             ExplicitSyncManager* sync_mgr,
-                            wc_core* core,
+                            WakeupEventFd* wakeup,
+                            XdgShellCallbacks callbacks,
+                            void* ctx,
                             uint32_t width,
                             uint32_t height) noexcept;
     void request_resize(uint32_t width, uint32_t height) noexcept;
@@ -286,15 +393,19 @@ private:
 
 class SeatManager {
 public:
+    using PointerConstraintFn = void (*)(void* ctx, bool active) noexcept;
+
     SeatManager() noexcept = default;
     ~SeatManager() noexcept;
 
     SeatManager(const SeatManager&) = delete;
     SeatManager& operator=(const SeatManager&) = delete;
 
-    [[nodiscard]] bool init(wl_display* display, wc_core* core) noexcept;
+    [[nodiscard]] bool init(wl_display* display,
+                            const OutputMetrics* metrics,
+                            PointerConstraintFn on_pointer_constraint,
+                            void* ctx) noexcept;
     void on_surface_mapped(wl_resource* surface_res) noexcept;
-    void on_surface_destroyed(wl_resource* surface_res) noexcept;
     void handle_input(const wc_input_event_t& ev) noexcept;
     void reset_input_state() noexcept;
     void on_client_disconnected() noexcept;
@@ -312,9 +423,9 @@ public:
     TabletManager(const TabletManager&) = delete;
     TabletManager& operator=(const TabletManager&) = delete;
 
-    [[nodiscard]] bool init(wl_display* display, wc_core* core) noexcept;
+    [[nodiscard]] bool init(wl_display* display,
+                            const OutputMetrics* metrics) noexcept;
     void on_surface_mapped(wl_resource* surface_res) noexcept;
-    void on_surface_destroyed(wl_resource* surface_res) noexcept;
     [[nodiscard]] bool has_bound_seat() const noexcept;
     void handle_tablet_frame(const wc_input_event_t& ev) noexcept;
     void reset_input_state() noexcept;
@@ -327,6 +438,8 @@ private:
 
 class DataDeviceManager {
 public:
+    using ClipboardTextFn = void (*)(void* ctx, const char* utf8, size_t len) noexcept;
+
     DataDeviceManager() noexcept = default;
     ~DataDeviceManager() noexcept;
 
@@ -335,7 +448,8 @@ public:
 
     [[nodiscard]] bool init(wl_display* display,
                             wl_event_loop* loop,
-                            wc_core* core) noexcept;
+                            ClipboardTextFn on_clipboard_text,
+                            void* ctx) noexcept;
     void set_host_clipboard(std::string utf8) noexcept;
     void on_client_disconnected() noexcept;
 
@@ -346,15 +460,18 @@ private:
 
 class TextInputManager {
 public:
+    using TextInputStateFn = void (*)(void* ctx, bool active) noexcept;
+
     TextInputManager() noexcept = default;
     ~TextInputManager() noexcept;
 
     TextInputManager(const TextInputManager&) = delete;
     TextInputManager& operator=(const TextInputManager&) = delete;
 
-    [[nodiscard]] bool init(wl_display* display, wc_core* core) noexcept;
+    [[nodiscard]] bool init(wl_display* display,
+                            TextInputStateFn on_text_input_state,
+                            void* ctx) noexcept;
     void on_surface_mapped(wl_resource* surface_res) noexcept;
-    void on_surface_destroyed(wl_resource* surface_res) noexcept;
     void set_window_focus(bool focused) noexcept;
     void commit_utf8(const std::string& utf8) noexcept;
     void on_client_disconnected() noexcept;
@@ -372,7 +489,7 @@ public:
     ViewportManager(const ViewportManager&) = delete;
     ViewportManager& operator=(const ViewportManager&) = delete;
 
-    [[nodiscard]] bool init(wl_display* display, wc_core* core) noexcept;
+    [[nodiscard]] bool init(wl_display* display) noexcept;
     void set_preferred_scale(uint32_t scale_120) noexcept;
     void on_client_disconnected() noexcept;
 
@@ -423,23 +540,8 @@ struct wc_core {
     uint64_t active_session_id{0};
     std::atomic<int32_t> active_client_pid{-1};
 
-    uint32_t output_width{0};
-    uint32_t output_height{0};
+    wc::OutputMetrics output_metrics{};
     uint32_t output_refresh_mhz{0};
-    uint32_t output_scale_120{120U};
-
-    [[nodiscard]] static uint32_t logical_dim(uint32_t phys, uint32_t scale_120) noexcept {
-        const uint32_t s = scale_120 > 0U ? scale_120 : 120U;
-        const uint32_t val = (phys * 120U + (s / 2U)) / s;
-        return val > 0U ? val : 1U;
-    }
-
-    [[nodiscard]] double inv_scale() const noexcept {
-        if (output_scale_120 == 0U || output_scale_120 == 120U) {
-            return 1.0;
-        }
-        return 120.0 / static_cast<double>(output_scale_120);
-    }
 
     std::string socket_path{};
     std::string alloc_socket_path{};

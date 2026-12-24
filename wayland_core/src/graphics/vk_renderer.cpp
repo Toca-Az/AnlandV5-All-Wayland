@@ -2320,13 +2320,13 @@ void EglRenderer::register_dmabuf_uid(uint64_t uid, int dmabuf_fd) noexcept {
 
 bool EglRenderer::try_direct_scanout(PendingCommit& commit) noexcept {
 #ifdef __ANDROID__
-    if (impl_ == nullptr || commit.dmabuf == nullptr) {
+    if (impl_ == nullptr || !commit.has_dmabuf) {
         return false;
     }
     if (impl_->parent_sc == nullptr && impl_->current_window == nullptr) {
         return false;
     }
-    const DmabufDesc& buf = *commit.dmabuf;
+    const DmabufDesc& buf = commit.dmabuf;
     vk_log("try_direct_scanout: uid=%llu %ux%u fmt=0x%x mod=0x%llx planes=%u off=%u stride=%u y_inv=%d",
            static_cast<unsigned long long>(buf.uid),
            buf.width, buf.height, buf.format,
@@ -2563,10 +2563,10 @@ void EglRenderer::drain_scanout_releases(ExplicitSyncManager* sync_mgr) noexcept
 }
 
 bool EglRenderer::submit_vk_frame(PendingCommit& commit) noexcept {
-    if (impl_ == nullptr || impl_->device == VK_NULL_HANDLE || commit.dmabuf == nullptr) {
+    if (impl_ == nullptr || impl_->device == VK_NULL_HANDLE || !commit.has_dmabuf) {
         return false;
     }
-    const DmabufDesc& buf = *commit.dmabuf;
+    const DmabufDesc& buf = commit.dmabuf;
     if (buf.num_planes == 0U || !buf.planes[0].fd.valid() ||
         buf.width == 0U || buf.height == 0U) {
         return false;

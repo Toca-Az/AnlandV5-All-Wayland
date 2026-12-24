@@ -46,11 +46,18 @@ struct TabletSeatEntry {
 
 struct TabletManager::Impl {
     wl_display* display{nullptr};
-    wc_core* core{nullptr};
+    const OutputMetrics* metrics{nullptr};
     wl_global* manager_global{nullptr};
 
     std::vector<TabletSeatEntry> seats{};
-    wl_resource* focused_surface{nullptr};
+    TrackedWlResource focused_surface{};
+
+    static void on_focused_surface_destroy(void* ctx, wl_resource* /*res*/) noexcept {
+        auto* self = static_cast<Impl*>(ctx);
+        if (self != nullptr) {
+            self->leave_proximity(0U);
+        }
+    }
 
     bool in_proximity{false};
     bool tip_down{false};
@@ -129,7 +136,7 @@ struct TabletManager::Impl {
         const uint32_t flags = ev.u.tablet.flags;
         const bool canceled = (flags & kTabletFlagCanceled) != 0U;
         const bool want_prox = !canceled && ((flags & kTabletFlagProximity) != 0U) &&
-                               focused_surface != nullptr;
+                               focused_surface.res != nullptr;
         const bool want_tip = want_prox && ((flags & kTabletFlagTipDown) != 0U);
 
         if (in_proximity && active_tool_type != tool_type) {
@@ -148,13 +155,13 @@ struct TabletManager::Impl {
                 wl_resource* tool = tool_for_type(entry, active_tool_type);
                 if (tool != nullptr && entry.tablet_res != nullptr) {
                     zwp_tablet_tool_v2_send_proximity_in(
-                        tool, serial, entry.tablet_res, focused_surface);
+                        tool, serial, entry.tablet_res, focused_surface.res);
                 }
             }
             in_proximity = true;
         }
 
-        const double inv = core != nullptr ? core->inv_scale() : 1.0;
+        const double inv = metrics != nullptr ? metrics->inv_scale() : 1.0;
         const wl_fixed_t fx = wl_fixed_from_double(static_cast<double>(ev.u.tablet.x) * inv);
         const wl_fixed_t fy = wl_fixed_from_double(static_cast<double>(ev.u.tablet.y) * inv);
         const uint32_t pressure = clamp_norm_u16(ev.u.tablet.pressure);
@@ -368,8 +375,9 @@ TabletManager::~TabletManager() noexcept {
     }
 }
 
-bool TabletManager::init(wl_display* display, wc_core* core) noexcept {
-    if (display == nullptr || core == nullptr) {
+bool TabletManager::init(wl_display* display,
+                         const OutputMetrics* metrics) noexcept {
+    if (display == nullptr) {
         return false;
     }
     auto* impl = new (std::nothrow) Impl();
@@ -377,7 +385,7 @@ bool TabletManager::init(wl_display* display, wc_core* core) noexcept {
         return false;
     }
     impl->display = display;
-    impl->core = core;
+    impl->metrics = metrics;
     impl->manager_global = wl_global_create(
         display, &zwp_tablet_manager_v2_interface, 1, impl, Impl::bind_manager);
     if (impl->manager_global == nullptr) {
@@ -390,16 +398,9 @@ bool TabletManager::init(wl_display* display, wc_core* core) noexcept {
 
 void TabletManager::on_surface_mapped(wl_resource* surface_res) noexcept {
     if (impl_ != nullptr) {
-        impl_->focused_surface = surface_res;
+        impl_->focused_surface.set(
+            surface_res, Impl::on_focused_surface_destroy, impl_);
     }
-}
-
-void TabletManager::on_surface_destroyed(wl_resource* surface_res) noexcept {
-    if (impl_ == nullptr || impl_->focused_surface != surface_res) {
-        return;
-    }
-    impl_->leave_proximity(0U);
-    impl_->focused_surface = nullptr;
 }
 
 bool TabletManager::has_bound_seat() const noexcept {
@@ -423,7 +424,7 @@ void TabletManager::on_client_disconnected() noexcept {
         return;
     }
     impl_->seats.clear();
-    impl_->focused_surface = nullptr;
+    impl_->focused_surface.reset();
     impl_->in_proximity = false;
     impl_->tip_down = false;
     impl_->buttons_down = 0U;
