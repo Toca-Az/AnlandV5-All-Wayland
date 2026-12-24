@@ -2,31 +2,28 @@ package com.anland.consumer;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-
-import org.json.JSONObject;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.SharedPreferences;
-import android.os.IBinder;
-import android.net.Uri;
-import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.CountDownTimer;
+import android.os.IBinder;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.text.Editable;
-import android.text.TextUtils;
-import android.text.TextWatcher;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.util.Log;
-import android.util.TypedValue;
+import android.view.ContextThemeWrapper;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -34,99 +31,63 @@ import android.view.WindowManager;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
-import android.widget.SeekBar; // ===== 新增导入
+import android.widget.SeekBar;
 import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
-
+import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Locale;
 import java.util.List;
-import java.util.Set;
-import java.util.TreeSet;
 
-
+/**
+ * Settings host styled with the Economist Editorial layout system:
+ * indentation-driven hierarchy, rule weight differentiation (4dp / 2dp / 1dp),
+ * borderless text actions and compact discrete buttons, zero corner radius,
+ * zero elevation. All preference I/O goes through {@link AppSettingsStore}.
+ */
 public class SettingsActivity extends Activity {
     private static final String TAG = "AnlandSettings";
-    private static final String PREFS_NAME = "anland_settings";
-    private static final String KEY_SECOND_WINDOW_SOCKET = "second_window_socket";
-    private static final String KEY_MIC_ENABLED = "mic_enabled";
-    private static final String KEY_CAMERA_ENABLED = "camera_enabled";
-    private static final String KEY_AUDIO_KEEPALIVE = "audio_keepalive";
-    private static final String KEY_SPEAKER_LATENCY_MS = "speaker_latency_ms";
-    private static final String KEY_MIC_LATENCY_MS = "mic_latency_ms";
-    private static final String KEY_IMMERSIVE_ENABLED = ImmersiveMode.KEY_ENABLED;
-    private static final String KEY_IMMERSIVE_KEYCODE = ImmersiveMode.KEY_KEYCODE;
-    private static final String KEY_IMMERSIVE_SCANCODE = ImmersiveMode.KEY_SCANCODE;
-    private static final String KEY_OPLUS_REFRESH_RATE_LOCK =
-            OplusRefreshRateLease.KEY_ENABLED;
-    public static final String KEY_DISPLAY_SCALE_120 = "display_scale_120";
+
+    public static final String KEY_DISPLAY_SCALE_120 = AppSettingsStore.KEY_DISPLAY_SCALE_120;
     private static final int[] DPI_SCALE_120_VALUES = {120, 150, 180, 210, 240, 300, 360};
-    private static final String KEY_LANDSCAPE_SPLIT_ARC =
-            VirtualKeyboardView.KEY_LANDSCAPE_SPLIT_ARC;
-    private static final String KEY_KEYBOARD_HANDEDNESS =
-            VirtualKeyboardView.KEY_KEYBOARD_HANDEDNESS;
-    private static final String KEY_KEYBOARD_THEME = VirtualKeyboardView.KEY_KEYBOARD_THEME;
-    private static final String KEY_HAPTIC_FEEDBACK = VirtualKeyboardView.KEY_HAPTIC_FEEDBACK;
-    private static final String KEY_SPLIT_ARC_TOP_WINGS =
-            VirtualKeyboardView.KEY_SPLIT_ARC_TOP_WINGS;
-    private static final String KEY_USE_HUD_OVERLAY = "use_hud_overlay";
-    private static final String KEY_HUD_LAYOUT_PROFILE = "hud_layout_profile_v2";
     private static final int UNBOUND = -1;
-
-    // ===== 新增：触摸板 Key =====
-    private static final String KEY_TOUCHPAD_MODE = "touchpad_mode";
-    private static final String KEY_MOUSE_ACCEL = "mouse_speed";
-    private static final String KEY_EVDEV_MOUSE_SPEED = "evdev_mouse_speed";
-    private static final String KEY_POINTER_CAPTURE = "pointer_capture";
-    private static final String KEY_POINTER_ACCEL = "pointer_acceleration";
-    private static final String KEY_SCROLL_SPEED = "scroll_speed";
-    private static final String KEY_SCROLL_REVERSE = "scroll_reverse";
-    private static final String KEY_SCROLL_THRESHOLD = "touchpad_scroll_threshold";
-    private static final String KEY_MOVE_THRESHOLD = "touchpad_move_threshold";
-    private static final String KEY_GESTURE_SCALE = "touchpad_gesture_scale";
-    private static final String KEY_DISABLE_MULTI_FINGER_GESTURES =
-            "disable_multi_finger_gestures";
-    private static final String KEY_PAD_TAP = "pad_tap";
-    private static final String KEY_PAD_SCROLL_GUARD_MS = "pad_scroll_guard_ms";
-
-    // Latency presets: target buffer in ms (0 = auto). The user-visible labels live
-    // in the R.array.latency_labels string-array, parallel to this array.
     private static final int[] LATENCY_MS = {0, 16, 32, 48};
 
-    // Which secondary page is on screen. Back walks up to the parent page;
-    // Back from HOME exits the activity.
     private enum Page {
         HOME, DISPLAY, AUDIO_CAMERA, KEYBOARD, TOUCHPAD,
         IMMERSIVE, SESSION_PERF, GENERAL
     }
+
     private Page currentPage = Page.HOME;
+    private AppSettingsStore store;
+    private LayoutInflater inflater;
 
-    private static Page parentOf(Page page) {
-        return Page.HOME;
-    }
+    private LinearLayout settingsRoot;
+    private LinearLayout settingsContent;
+    private TextView txtKicker;
+    private TextView txtPageTitle;
+    private TextView btnBack;
+    private TextView btnLanguage;
+    private TextView txtVersion;
 
-    // The key-binding row currently counting down, if any: it gets the next key
-    // press. The rows themselves live in the page's view hierarchy.
     private KeyBinding listeningBinding;
     private boolean fnKeyHeld;
     private Runnable stopCustomKeyCapture;
     private java.util.function.IntConsumer customKeyConsumer;
 
-    // Custom extra-keys layout editor (JSON), and the SAF file-picker request code.
     private static final int REQ_EXPORT_HUD_LAYOUT = 2002;
     private static final int REQ_IMPORT_HUD_LAYOUT = 2003;
     private String pendingHudExport;
+
     private DisplaySessionService mSessionService;
     private boolean mSessionBound = false;
     private LinearLayout mSessionSectionRoot;
@@ -156,7 +117,45 @@ public class SettingsActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        if (savedInstanceState != null) pendingHudExport = savedInstanceState.getString("pending_hud_export");
+        store = AppSettingsStore.from(this);
+        inflater = LayoutInflater.from(this);
+        if (savedInstanceState != null) {
+            pendingHudExport = savedInstanceState.getString("pending_hud_export");
+        }
+
+        setContentView(R.layout.activity_settings);
+        settingsRoot = findViewById(R.id.settings_root);
+        settingsContent = findViewById(R.id.settings_content);
+        txtKicker = findViewById(R.id.txt_kicker);
+        txtPageTitle = findViewById(R.id.txt_page_title);
+        btnBack = findViewById(R.id.btn_back);
+        btnLanguage = findViewById(R.id.btn_language);
+        txtVersion = findViewById(R.id.txt_version);
+
+        // Constrain reading column width on wide tablets (like code.html max-width: 780px)
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int maxW = dp(780);
+        ViewGroup.LayoutParams rootLp = settingsRoot.getLayoutParams();
+        if (rootLp != null) {
+            rootLp.width = Math.min(screenW, maxW);
+            settingsRoot.setLayoutParams(rootLp);
+        }
+
+        btnBack.setOnClickListener(v -> showHome());
+        btnLanguage.setOnClickListener(v -> showLanguagePickerDialog());
+
+        getWindow().setDecorFitsSystemWindows(false);
+        final int padH = dp(24);
+        final int padTop = dp(20);
+        final int padBottom = dp(40);
+        settingsRoot.setOnApplyWindowInsetsListener((v, insets) -> {
+            Insets in = insets.getInsets(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
+            v.setPadding(padH + in.left, padTop + in.top,
+                    padH + in.right, padBottom + in.bottom);
+            return insets;
+        });
+
         showHome();
     }
 
@@ -195,255 +194,80 @@ public class SettingsActivity extends Activity {
     }
 
     // ============================================================
-    // Navigation: a home list of categories, each opening a page.
-    // Every page is a fresh LinearLayout wrapped by setContent().
+    // Navigation
     // ============================================================
 
-    // Wrap `content` in the standard white ScrollView, apply edge-to-edge insets,
-    // and install it. Reused by the home list and every secondary page.
-    private void setContent(final LinearLayout content) {
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Color.WHITE);
-        scroll.addView(content);
-        setContentView(scroll);
+    private void preparePage(Page page, String kicker, int titleRes) {
+        stopListening();
+        mSessionSectionRoot = null;
+        currentPage = page;
+        settingsContent.removeAllViews();
+        txtKicker.setText(kicker);
+        txtPageTitle.setText(titleRes);
 
-        // Edge-to-edge is enforced on Android 15+ (targetSdk 36): the system no
-        // longer auto-resizes the window for the IME, so a manifest "adjustResize"
-        // is ignored and the soft keyboard overlaps the bottom EditTexts. Take over
-        // inset handling and pad the scrollable content by the system-bar + IME
-        // insets ourselves, so the ScrollView can scroll the focused field above
-        // the keyboard. Base padding (dp(24)) is preserved on all edges.
-        getWindow().setDecorFitsSystemWindows(false);
-        final int base = dp(24);
-        content.setOnApplyWindowInsetsListener((v, insets) -> {
-            Insets in = insets.getInsets(
-                WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
-            v.setPadding(base + in.left, base + in.top,
-                         base + in.right, base + in.bottom);
-            return insets;
-        });
+        boolean isHome = (page == Page.HOME);
+        btnBack.setVisibility(isHome ? View.GONE : View.VISIBLE);
+        btnLanguage.setVisibility(isHome ? View.VISIBLE : View.GONE);
+        txtVersion.setVisibility(isHome ? View.VISIBLE : View.GONE);
     }
 
     private void showHome() {
-        stopListening();
-        mSessionSectionRoot = null;
-        currentPage = Page.HOME;
-
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-
-        LinearLayout headerRow = new LinearLayout(this);
-        headerRow.setOrientation(LinearLayout.HORIZONTAL);
-        headerRow.setGravity(Gravity.CENTER_VERTICAL);
-        headerRow.setPadding(0, 0, 0, dp(24));
-
-        TextView title = new TextView(this);
-        title.setText(R.string.settings_title);
-        title.setTextSize(24);
-        title.setTypeface(null, Typeface.BOLD);
-        title.setGravity(Gravity.START);
-        title.setLayoutParams(new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        headerRow.addView(title);
+        preparePage(Page.HOME, "ANLAND // EDITION", R.string.settings_title);
 
         String[] langOptions = getResources().getStringArray(R.array.language_options);
         int curLangIdx = LocaleHelper.indexOf(LocaleHelper.getSavedLanguage(this));
-        TextView langBtn = new TextView(this);
-        langBtn.setText(langOptions[curLangIdx] + " ▾");
-        langBtn.setTextSize(13);
-        langBtn.setTextColor(0xFF1565C0);
-        langBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
-        langBtn.setClickable(true);
-        TypedValue langTv = new TypedValue();
-        if (getTheme().resolveAttribute(android.R.attr.selectableItemBackground, langTv, true)) {
-            langBtn.setBackgroundResource(langTv.resourceId);
-        }
-        langBtn.setOnClickListener(v -> showLanguagePickerDialog());
-        headerRow.addView(langBtn);
+        btnLanguage.setText(langOptions[curLangIdx] + " ▾");
 
-        root.addView(headerRow);
+        addCategoryRow("01", R.string.cat_display_title, R.string.cat_display_subtitle, this::showDisplayPage);
+        addCategoryRow("02", R.string.cat_audio_camera_title, R.string.cat_audio_camera_subtitle, this::showAudioCameraPage);
+        addCategoryRow("03", R.string.cat_keyboard_title, R.string.cat_keyboard_subtitle, this::showKeyboardPage);
+        addCategoryRow("04", R.string.cat_touchpad_title, R.string.cat_touchpad_subtitle, this::showTouchpadPage);
+        addCategoryRow("05", R.string.cat_immersive_title, R.string.cat_immersive_subtitle, this::showImmersivePage);
+        addCategoryRow("06", R.string.cat_session_perf_title, R.string.cat_session_perf_subtitle, this::showSessionPerfPage);
+        addCategoryRow("07", R.string.cat_general_title, R.string.cat_general_subtitle, this::showGeneralPage);
 
-        addCategoryRow(root, R.string.cat_display_title,
-            R.string.cat_display_subtitle, this::showDisplayPage);
-        addCategoryRow(root, R.string.cat_audio_camera_title,
-            R.string.cat_audio_camera_subtitle, this::showAudioCameraPage);
-        addCategoryRow(root, R.string.cat_keyboard_title,
-            R.string.cat_keyboard_subtitle, this::showKeyboardPage);
-        addCategoryRow(root, R.string.cat_touchpad_title,
-            R.string.cat_touchpad_subtitle, this::showTouchpadPage);
-        addCategoryRow(root, R.string.cat_immersive_title,
-            R.string.cat_immersive_subtitle, this::showImmersivePage);
-        addCategoryRow(root, R.string.cat_session_perf_title,
-            R.string.cat_session_perf_subtitle, this::showSessionPerfPage);
-        addCategoryRow(root, R.string.cat_general_title,
-            R.string.cat_general_subtitle, this::showGeneralPage);
-
-        // Build version, injected from git at build time (see app/build.gradle).
-        TextView version = new TextView(this);
-        version.setText(BuildConfig.VERSION_NAME
-            + " (" + BuildConfig.VERSION_CODE + ")");
-        version.setTextSize(12);
-        version.setGravity(Gravity.START);
-        version.setPadding(0, dp(24), 0, 0);
-        version.setAlpha(0.5f);
-        root.addView(version);
-
-        setContent(root);
+        txtVersion.setText(BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")");
     }
 
-    // A tappable "title / subtitle ›" row plus a hairline divider.
-    private void addCategoryRow(LinearLayout parent, int titleRes, int subtitleRes,
-                                final Runnable onClick) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(16), 0, dp(16));
-        row.setClickable(true);
-        TypedValue tv = new TypedValue();
-        if (getTheme().resolveAttribute(
-                android.R.attr.selectableItemBackground, tv, true)) {
-            row.setBackgroundResource(tv.resourceId);
-        }
+    private void addCategoryRow(String chapterNum, int titleRes, int subtitleRes, Runnable onClick) {
+        View row = inflater.inflate(R.layout.item_editorial_category, settingsContent, false);
+        ((TextView) row.findViewById(R.id.txt_chapter_num)).setText(chapterNum);
+        ((TextView) row.findViewById(R.id.txt_cat_title)).setText(titleRes);
+        ((TextView) row.findViewById(R.id.txt_cat_subtitle)).setText(subtitleRes);
         row.setOnClickListener(v -> onClick.run());
-
-        LinearLayout texts = new LinearLayout(this);
-        texts.setOrientation(LinearLayout.VERTICAL);
-        texts.setLayoutParams(new LinearLayout.LayoutParams(
-            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView t = new TextView(this);
-        t.setText(titleRes);
-        t.setTextSize(18);
-        t.setTextColor(Color.BLACK);
-        texts.addView(t);
-
-        TextView s = new TextView(this);
-        s.setText(subtitleRes);
-        s.setTextSize(13);
-        s.setTextColor(Color.GRAY);
-        s.setPadding(0, dp(2), 0, 0);
-        texts.addView(s);
-
-        row.addView(texts);
-
-        TextView chevron = new TextView(this);
-        chevron.setText("›");
-        chevron.setTextSize(22);
-        chevron.setTextColor(Color.GRAY);
-        row.addView(chevron);
-
-        parent.addView(row);
-
-        View divider = new View(this);
-        divider.setLayoutParams(new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
-        divider.setBackgroundColor(0xFFE0E0E0);
-        parent.addView(divider);
-    }
-
-    // A fresh page root with a back link and a bold page title.
-    private LinearLayout newPage(int titleRes) {
-        stopListening();
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-
-        TextView back = new TextView(this);
-        back.setText(R.string.nav_back);
-        back.setTextSize(16);
-        back.setTextColor(0xFF1565C0);
-        back.setPadding(0, 0, 0, dp(12));
-        back.setClickable(true);
-        back.setOnClickListener(v -> showPage(parentOf(currentPage)));
-        root.addView(back);
-
-        TextView title = new TextView(this);
-        title.setText(titleRes);
-        title.setTextSize(24);
-        title.setTypeface(null, Typeface.BOLD);
-        title.setGravity(Gravity.START);
-        title.setPadding(0, 0, 0, dp(24));
-        root.addView(title);
-
-        return root;
-    }
-
-    /** Dispatches to a page by enum, for nested Back navigation. */
-    private void showPage(Page page) {
-        switch (page) {
-            case DISPLAY: showDisplayPage(); break;
-            case AUDIO_CAMERA: showAudioCameraPage(); break;
-            case KEYBOARD: showKeyboardPage(); break;
-            case TOUCHPAD: showTouchpadPage(); break;
-            case SESSION_PERF: showSessionPerfPage(); break;
-            case GENERAL: showGeneralPage(); break;
-            case IMMERSIVE: showImmersivePage(); break;
-            case HOME:
-            default: showHome(); break;
-        }
+        settingsContent.addView(row);
     }
 
     private void showDisplayPage() {
-        currentPage = Page.DISPLAY;
-        LinearLayout root = newPage(R.string.cat_display_title);
-        addResolutionSection(root);
-        setContent(root);
+        preparePage(Page.DISPLAY, "01 // DISPLAY", R.string.cat_display_title);
+        addResolutionSection(settingsContent);
     }
 
     private void showAudioCameraPage() {
-        currentPage = Page.AUDIO_CAMERA;
-        LinearLayout root = newPage(R.string.cat_audio_camera_title);
-        addAudioCameraSection(root);
-        setContent(root);
+        preparePage(Page.AUDIO_CAMERA, "02 // AUDIO & CAMERA", R.string.cat_audio_camera_title);
+        addAudioCameraSection(settingsContent);
     }
 
     private void showKeyboardPage() {
-        currentPage = Page.KEYBOARD;
-        LinearLayout root = newPage(R.string.cat_keyboard_title);
-        buildVirtualKeyboardSection(root);
-        buildLocalShortcutsSection(root);
-        buildKeyboardKeyPolicySection(root);
-        setContent(root);
+        preparePage(Page.KEYBOARD, "03 // KEYBOARD & HUD", R.string.cat_keyboard_title);
+        buildVirtualKeyboardSection(settingsContent);
+        buildLocalShortcutsAndPolicySection(settingsContent);
     }
 
     private void showTouchpadPage() {
-        currentPage = Page.TOUCHPAD;
-        LinearLayout root = newPage(R.string.cat_touchpad_title);
-        buildTouchpadSection(root);
-        setContent(root);
+        preparePage(Page.TOUCHPAD, "04 // TOUCHPAD & MOUSE", R.string.cat_touchpad_title);
+        buildTouchpadSection(settingsContent);
     }
-
-    private void showSessionPerfPage() {
-        currentPage = Page.SESSION_PERF;
-        LinearLayout root = newPage(R.string.cat_session_perf_title);
-        addSessionPerformanceSection(root);
-        setContent(root);
-    }
-
-    private void showGeneralPage() {
-        currentPage = Page.GENERAL;
-        LinearLayout root = newPage(R.string.cat_general_title);
-        buildLanguageSection(root);
-        buildKeepaliveSection(root);
-        setContent(root);
-    }
-
-    // ============================================================
-    // Immersive page and its input-source page
-    // ============================================================
 
     private void showImmersivePage() {
-        currentPage = Page.IMMERSIVE;
+        preparePage(Page.IMMERSIVE, "05 // IMMERSIVE", R.string.cat_immersive_title);
 
-        LinearLayout root = newPage(R.string.cat_immersive_title);
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        addSectionHeader(settingsContent, R.string.section_immersive_inputs_source, "SECTION 01", true);
 
-        addSectionHeader(root, R.string.section_immersive_inputs_source, dp(8));
-
-        ImmersiveInputSource source = ImmersiveInputSource.read(prefs);
-
+        ImmersiveInputSource source = ImmersiveInputSource.read(store.raw());
         final ImmersiveInputSource[] sources = {
-            ImmersiveInputSource.KEYBOARD_AND_POINTER,
-            ImmersiveInputSource.DIRECT_EVENT_NODES,
+                ImmersiveInputSource.KEYBOARD_AND_POINTER,
+                ImmersiveInputSource.DIRECT_EVENT_NODES,
         };
         int selectedIndex = (source == ImmersiveInputSource.KEYBOARD_AND_POINTER) ? 0 : 1;
 
@@ -456,70 +280,57 @@ public class SettingsActivity extends Activity {
                     : sources[i].name();
         }
 
-        Spinner sourcePicker = new Spinner(this);
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
-            android.R.layout.simple_spinner_item, sourceLabels);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        sourcePicker.setAdapter(adapter);
-        sourcePicker.setSelection(selectedIndex);
-        root.addView(sourcePicker);
-
-        TextView sourceHint = new TextView(this);
-        sourceHint.setText(sourceHintFor(source));
-        sourceHint.setTextSize(13);
-        sourceHint.setTextColor(Color.GRAY);
-        sourceHint.setPadding(0, dp(4), 0, dp(12));
-        root.addView(sourceHint);
-
-        sourcePicker.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                if (position < 0 || position >= sources.length)
-                    return;
-                ImmersiveInputSource picked = sources[position];
-                if (picked == ImmersiveInputSource.read(
-                        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)))
-                    return;
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                    .putString(ImmersiveInputSource.KEY_PREFERENCE, picked.preferenceValue)
-                    .apply();
-                showImmersivePage();
-            }
-
-            @Override
-            public void onNothingSelected(AdapterView<?> parent) {
-            }
-        });
+        addSpinnerRow(settingsContent, R.string.section_immersive_inputs_source,
+                sourceHintFor(source), sourceLabels, selectedIndex,
+                new AdapterView.OnItemSelectedListener() {
+                    @Override
+                    public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                        if (position < 0 || position >= sources.length) return;
+                        ImmersiveInputSource picked = sources[position];
+                        if (picked == ImmersiveInputSource.read(store.raw())) return;
+                        store.putString(ImmersiveInputSource.KEY_PREFERENCE, picked.preferenceValue);
+                        showImmersivePage();
+                    }
+                    @Override public void onNothingSelected(AdapterView<?> parent) {}
+                });
 
         if (source.isLightweightDirect()) {
-            addPrefSwitch(root, R.string.immersive_auto_enter,
+            addPrefSwitchRow(settingsContent, R.string.immersive_auto_enter,
                     R.string.immersive_keyboard_pointer_auto_hint,
-                    ImmersiveInputController.KEY_AUTO_ENTER, true, 0, 12);
-
-            new KeyBinding(root, KEY_IMMERSIVE_KEYCODE, KEY_IMMERSIVE_SCANCODE,
-                    R.string.bind_immersive_key_button);
+                    ImmersiveInputController.KEY_AUTO_ENTER, true);
         } else {
-            addPrefSwitch(root, R.string.immersive_switch, R.string.immersive_hint,
-                    KEY_IMMERSIVE_ENABLED, false, 0, 12);
-
-            new KeyBinding(root, KEY_IMMERSIVE_KEYCODE, KEY_IMMERSIVE_SCANCODE,
-                    R.string.bind_immersive_key_button);
-
-            addPrefSwitch(root, R.string.immersive_hud_touch_switch,
-                    R.string.immersive_hud_touch_hint,
-                    ImmersiveMode.KEY_HUD_TOUCH, ImmersiveMode.DEFAULT_HUD_TOUCH, 12, 8);
+            addPrefSwitchRow(settingsContent, R.string.immersive_switch, R.string.immersive_hint,
+                    AppSettingsStore.KEY_IMMERSIVE_ENABLED, false);
         }
 
-        addSectionHeader(root, R.string.section_immersive_compat, dp(20));
+        new KeyBinding(settingsContent, AppSettingsStore.KEY_IMMERSIVE_KEYCODE,
+                AppSettingsStore.KEY_IMMERSIVE_SCANCODE, R.string.bind_immersive_key_button);
 
-        addPrefSwitch(root, R.string.immersive_oplus_refresh_rate_switch,
+        if (!source.isLightweightDirect()) {
+            addPrefSwitchRow(settingsContent, R.string.immersive_hud_touch_switch,
+                    R.string.immersive_hud_touch_hint,
+                    AppSettingsStore.KEY_IMMERSIVE_HUD_TOUCH, ImmersiveMode.DEFAULT_HUD_TOUCH);
+        }
+        addSectionEndRule(settingsContent);
+
+        addSectionHeader(settingsContent, R.string.section_immersive_compat, "SECTION 02", false);
+        addPrefSwitchRow(settingsContent, R.string.immersive_oplus_refresh_rate_switch,
                 R.string.immersive_oplus_refresh_rate_hint,
-                KEY_OPLUS_REFRESH_RATE_LOCK, OplusRefreshRateLease.DEFAULT_ENABLED, 0, 12);
-
-        setContent(root);
+                AppSettingsStore.KEY_OPLUS_REFRESH_RATE_LOCK, OplusRefreshRateLease.DEFAULT_ENABLED);
+        addSectionEndRule(settingsContent);
     }
 
-    /** The line under the source picker, describing the source it names. */
+    private void showSessionPerfPage() {
+        preparePage(Page.SESSION_PERF, "06 // SESSION & PERF", R.string.cat_session_perf_title);
+        addSessionPerformanceSection(settingsContent);
+    }
+
+    private void showGeneralPage() {
+        preparePage(Page.GENERAL, "07 // GENERAL", R.string.cat_general_title);
+        buildLanguageSection(settingsContent);
+        buildKeepaliveSection(settingsContent);
+    }
+
     private int sourceHintFor(ImmersiveInputSource source) {
         if (source == ImmersiveInputSource.KEYBOARD_AND_POINTER) {
             return R.string.immersive_inputs_keyboard_pointer_hint;
@@ -529,140 +340,320 @@ public class SettingsActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        // While listening for a key binding, let onKeyDown capture the Back key
-        // instead of navigating back.
         if (listeningBinding != null) return;
         if (currentPage != Page.HOME) {
-            showPage(parentOf(currentPage));
+            showHome();
         } else {
             super.onBackPressed();
         }
     }
 
     // ============================================================
-    // Keyboard & Keys page sections
+    // Editorial Component Builders (2-Column Grid & Indentation)
+    // ============================================================
+
+    private void addSectionHeader(LinearLayout root, int titleRes, String indexLabel, boolean primary) {
+        View v = inflater.inflate(R.layout.item_editorial_section, root, false);
+        View rule = v.findViewById(R.id.section_top_rule);
+        rule.setBackgroundColor(getColor(primary ? R.color.violet : R.color.rule_strong));
+        ((TextView) v.findViewById(R.id.txt_section_title)).setText(titleRes);
+        ((TextView) v.findViewById(R.id.txt_section_index)).setText(indexLabel);
+        root.addView(v);
+    }
+
+    private void addSectionEndRule(LinearLayout root) {
+        View rule = new View(this);
+        rule.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
+        rule.setBackgroundColor(getColor(R.color.rule));
+        root.addView(rule);
+    }
+
+    private View addRow(LinearLayout root, CharSequence title, CharSequence desc, View control) {
+        View row = inflater.inflate(R.layout.item_editorial_row, root, false);
+        ((TextView) row.findViewById(R.id.txt_row_title)).setText(title);
+        TextView descTv = row.findViewById(R.id.txt_row_desc);
+        if (desc != null && desc.length() > 0) {
+            descTv.setText(desc);
+            descTv.setVisibility(View.VISIBLE);
+        }
+        FrameLayout slot = row.findViewById(R.id.row_control_slot);
+        if (control != null) {
+            slot.addView(control);
+        } else {
+            slot.setVisibility(View.GONE);
+        }
+        root.addView(row);
+        return row;
+    }
+
+    private void addPrefSwitchRow(LinearLayout root, int labelRes, Integer hintRes,
+                                  final String key, boolean defValue) {
+        Switch sw = new Switch(
+                new ContextThemeWrapper(this, R.style.EditorialSwitch),
+                null, 0, R.style.EditorialSwitch);
+        sw.setChecked(store.getBoolean(key, defValue));
+        sw.setOnCheckedChangeListener((v, checked) -> store.putBoolean(key, checked));
+        addRow(root, getString(labelRes), hintRes != null ? getString(hintRes) : null, sw);
+    }
+
+    private Spinner createEditorialSpinner(String[] items, int selection) {
+        Spinner sp = new Spinner(this);
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(
+                this, R.layout.item_editorial_spinner, items);
+        adapter.setDropDownViewResource(R.layout.item_editorial_spinner_dropdown);
+        sp.setAdapter(adapter);
+        sp.setPopupBackgroundResource(R.drawable.bg_editorial_popup);
+        sp.setSelection(Math.max(0, Math.min(items.length - 1, selection)), false);
+        sp.setBackgroundResource(R.drawable.bg_editorial_card);
+        sp.setPadding(dp(10), dp(6), dp(10), dp(6));
+        return sp;
+    }
+
+    private void addSpinnerRow(LinearLayout root, int labelRes, Integer hintRes,
+                               String[] items, int selection,
+                               AdapterView.OnItemSelectedListener listener) {
+        Spinner sp = createEditorialSpinner(items, selection);
+        sp.setOnItemSelectedListener(listener);
+        addRow(root, getString(labelRes), hintRes != null ? getString(hintRes) : null, sp);
+    }
+
+    private void addTextActionRow(LinearLayout root, int titleRes, Integer descRes,
+                                  int actionTextRes, View.OnClickListener onClick) {
+        TextView action = new TextView(
+                new ContextThemeWrapper(this, R.style.EditorialTextAction),
+                null, 0, R.style.EditorialTextAction);
+        action.setText(getString(actionTextRes) + " ›");
+        action.setClickable(true);
+        action.setOnClickListener(onClick);
+        View row = addRow(root, getString(titleRes), descRes != null ? getString(descRes) : null, action);
+        row.setOnClickListener(onClick);
+    }
+
+    private Button createCompactButton(String text, int styleRes) {
+        Button b = new Button(new ContextThemeWrapper(this, styleRes), null, 0, styleRes);
+        b.setText(text);
+        b.setStateListAnimator(null);
+        return b;
+    }
+
+    private void addCompactButtonRow(LinearLayout root, int titleRes, Integer descRes,
+                                     int btnTextRes, int styleRes, View.OnClickListener onClick) {
+        Button b = createCompactButton(getString(btnTextRes), styleRes);
+        b.setOnClickListener(onClick);
+        addRow(root, getString(titleRes), descRes != null ? getString(descRes) : null, b);
+    }
+
+    private void addFloatSliderRow(LinearLayout root, int labelRes, int valueFormatRes,
+                                   Integer hintRes, final String key,
+                                   final float min, float max, final float step,
+                                   float defValue) {
+        View row = inflater.inflate(R.layout.item_editorial_seekbar, root, false);
+        ((TextView) row.findViewById(R.id.txt_seek_label)).setText(labelRes);
+        final TextView valueTv = row.findViewById(R.id.txt_seek_value);
+        TextView hintTv = row.findViewById(R.id.txt_seek_hint);
+        if (hintRes != null) {
+            hintTv.setText(hintRes);
+            hintTv.setVisibility(View.VISIBLE);
+        }
+        SeekBar seek = row.findViewById(R.id.sb_editorial);
+        seek.setMax(Math.round((max - min) / step));
+        float cur = Math.max(min, Math.min(max, store.getFloat(key, defValue)));
+        seek.setProgress(Math.round((cur - min) / step));
+        valueTv.setText(getString(valueFormatRes, cur));
+        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                float val = min + progress * step;
+                valueTv.setText(getString(valueFormatRes, val));
+                if (fromUser) store.putFloat(key, val);
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+        });
+        root.addView(row);
+    }
+
+    private LinearLayout addAccordion(LinearLayout root, int titleRes, Integer descRes, boolean initiallyOpen) {
+        View view = inflater.inflate(R.layout.item_editorial_accordion, root, false);
+        View header = view.findViewById(R.id.accordion_header);
+        TextView titleTv = view.findViewById(R.id.txt_accordion_title);
+        TextView descTv = view.findViewById(R.id.txt_accordion_desc);
+        TextView glyphTv = view.findViewById(R.id.txt_accordion_glyph);
+        View bodyWrapper = view.findViewById(R.id.accordion_body_wrapper);
+        LinearLayout body = view.findViewById(R.id.accordion_body);
+
+        titleTv.setText(titleRes);
+        if (descRes != null) {
+            descTv.setText(descRes);
+            descTv.setVisibility(View.VISIBLE);
+        }
+
+        Runnable syncState = () -> {
+            boolean open = bodyWrapper.getVisibility() == View.VISIBLE;
+            glyphTv.setText(open ? "−" : "+");
+            glyphTv.setTextColor(getColor(open ? R.color.violet : R.color.smoke));
+            if (open) {
+                header.setBackgroundResource(R.drawable.bg_accordion_open);
+                header.setPadding(dp(14), dp(14), dp(14), dp(14));
+            } else {
+                header.setBackgroundResource(R.drawable.bg_editorial_row_selector);
+                header.setPadding(0, dp(14), 0, dp(14));
+            }
+        };
+        bodyWrapper.setVisibility(initiallyOpen ? View.VISIBLE : View.GONE);
+        syncState.run();
+
+        header.setOnClickListener(v -> {
+            boolean next = bodyWrapper.getVisibility() != View.VISIBLE;
+            bodyWrapper.setVisibility(next ? View.VISIBLE : View.GONE);
+            syncState.run();
+        });
+
+        root.addView(view);
+        return body;
+    }
+
+    private EditText createCompactNumberInput(int hintRes, String initialText) {
+        EditText et = new EditText(this);
+        et.setSingleLine(true);
+        et.setInputType(InputType.TYPE_CLASS_NUMBER);
+        et.setHint(hintRes);
+        et.setText(initialText);
+        et.setTextColor(getColor(R.color.ink));
+        et.setTextSize(13);
+        et.setTypeface(Typeface.MONOSPACE);
+        et.setFontFeatureSettings("tnum");
+        et.setGravity(Gravity.CENTER);
+        et.setBackgroundResource(R.drawable.bg_editorial_input);
+        et.setPadding(dp(8), dp(6), dp(8), dp(6));
+        return et;
+    }
+
+    // ============================================================
+    // 03: Keyboard & HUD
     // ============================================================
 
     private void buildVirtualKeyboardSection(LinearLayout root) {
-        addSectionHeader(root, R.string.section_virtual_keyboard, 0);
+        addSectionHeader(root, R.string.section_virtual_keyboard, "SECTION 01", true);
 
-        addPrefSwitch(root, R.string.landscape_split_keyboard,
+        addPrefSwitchRow(root, R.string.landscape_split_keyboard,
                 R.string.landscape_split_keyboard_hint,
-                KEY_LANDSCAPE_SPLIT_ARC, true, 8, 8);
+                AppSettingsStore.KEY_LANDSCAPE_SPLIT_ARC, true);
 
-        Button customizeWingsButton = new Button(this);
-        customizeWingsButton.setText(R.string.customize_keyboard_wings);
-        customizeWingsButton.setOnClickListener(v -> KeyboardWingsDialog.show(this, null));
-        root.addView(customizeWingsButton, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        addTextActionRow(root, R.string.customize_keyboard_wings, null,
+                R.string.customize_keyboard_wings,
+                v -> KeyboardWingsDialog.show(this, null));
 
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        TextView handednessLabel = new TextView(this);
-        handednessLabel.setText(R.string.keyboard_handedness);
-        handednessLabel.setTextSize(14);
-        handednessLabel.setPadding(0, dp(8), 0, dp(4));
-        root.addView(handednessLabel);
-        Spinner handednessSpinner = new Spinner(this);
-        ArrayAdapter<CharSequence> handednessAdapter = ArrayAdapter.createFromResource(
-                this, R.array.keyboard_handedness_options, android.R.layout.simple_spinner_item);
-        handednessAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        handednessSpinner.setAdapter(handednessAdapter);
-        handednessSpinner.setSelection("right".equals(
-                prefs.getString(KEY_KEYBOARD_HANDEDNESS, "left")) ? 1 : 0);
-        handednessSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                    .putString(KEY_KEYBOARD_HANDEDNESS, position == 1 ? "right" : "left")
-                    .apply();
-            }
-            @Override public void onNothingSelected(AdapterView<?> parent) {}
-        });
-        root.addView(handednessSpinner);
+        addSpinnerRow(root, R.string.keyboard_handedness, null,
+                getResources().getStringArray(R.array.keyboard_handedness_options),
+                "right".equals(store.getString(AppSettingsStore.KEY_KEYBOARD_HANDEDNESS, "left")) ? 1 : 0,
+                new AdapterView.OnItemSelectedListener() {
+                    @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                        store.putString(AppSettingsStore.KEY_KEYBOARD_HANDEDNESS, pos == 1 ? "right" : "left");
+                    }
+                    @Override public void onNothingSelected(AdapterView<?> p) {}
+                });
 
-        TextView themeLabel = new TextView(this);
-        themeLabel.setText(R.string.keyboard_theme);
-        themeLabel.setTextSize(14);
-        themeLabel.setPadding(0, dp(8), 0, dp(4));
-        root.addView(themeLabel);
-        Spinner themeSpinner = new Spinner(this);
-        ArrayAdapter<CharSequence> themeAdapter = ArrayAdapter.createFromResource(
-                this, R.array.keyboard_theme_options, android.R.layout.simple_spinner_item);
-        themeAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        themeSpinner.setAdapter(themeAdapter);
-        themeSpinner.setSelection(Math.max(VirtualKeyboardView.THEME_FILLED,
+        int themeSel = Math.max(VirtualKeyboardView.THEME_FILLED,
                 Math.min(VirtualKeyboardView.THEME_TRANSPARENT_FULL,
-                        prefs.getInt(KEY_KEYBOARD_THEME, VirtualKeyboardView.THEME_FILLED))));
-        themeSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                    .putInt(KEY_KEYBOARD_THEME, position).apply();
-            }
-            @Override public void onNothingSelected(AdapterView<?> parent) {}
-        });
-        root.addView(themeSpinner);
+                        store.getInt(AppSettingsStore.KEY_KEYBOARD_THEME, VirtualKeyboardView.THEME_FILLED)));
+        addSpinnerRow(root, R.string.keyboard_theme, null,
+                getResources().getStringArray(R.array.keyboard_theme_options), themeSel,
+                new AdapterView.OnItemSelectedListener() {
+                    @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                        store.putInt(AppSettingsStore.KEY_KEYBOARD_THEME, pos);
+                    }
+                    @Override public void onNothingSelected(AdapterView<?> p) {}
+                });
 
-        addPrefSwitch(root, R.string.keyboard_haptic_feedback, null,
-                KEY_HAPTIC_FEEDBACK, true, 8, 0);
+        addPrefSwitchRow(root, R.string.keyboard_haptic_feedback, null,
+                AppSettingsStore.KEY_HAPTIC_FEEDBACK, true);
+        addSectionEndRule(root);
 
-        addPrefSwitch(root, R.string.hud_controls_switch, R.string.hud_controls_hint,
-                KEY_USE_HUD_OVERLAY, true, 16, 8);
+        addSectionHeader(root, R.string.hud_controls_switch, "SECTION 02", false);
+        addPrefSwitchRow(root, R.string.hud_controls_switch, R.string.hud_controls_hint,
+                AppSettingsStore.KEY_USE_HUD_OVERLAY, true);
 
-        Button editHudButton = new Button(this);
-        editHudButton.setText(R.string.hud_edit_layout);
-        editHudButton.setOnClickListener(v -> {
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                    .putBoolean(KEY_USE_HUD_OVERLAY, true)
-                    .apply();
-            startActivity(new Intent(this, HudEditorActivity.class));
-        });
-        root.addView(editHudButton, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        addCompactButtonRow(root, R.string.hud_edit_layout, null,
+                R.string.hud_edit_layout, R.style.EditorialButtonPrimary, v -> {
+                    store.putBoolean(AppSettingsStore.KEY_USE_HUD_OVERLAY, true);
+                    startActivity(new Intent(this, HudEditorActivity.class));
+                });
 
-        Button exportHudButton = new Button(this);
-        exportHudButton.setText(R.string.hud_export_layout);
-        exportHudButton.setOnClickListener(v -> exportHudLayout());
-        root.addView(exportHudButton, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        Button importHudButton = new Button(this);
-        importHudButton.setText(R.string.hud_import_layout);
-        importHudButton.setOnClickListener(v -> importHudLayout());
-        root.addView(importHudButton, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout ioAcc = addAccordion(root, R.string.hud_export_layout, null, false);
+        addTextActionRow(ioAcc, R.string.hud_export_layout, null, R.string.hud_export_layout, v -> exportHudLayout());
+        addTextActionRow(ioAcc, R.string.hud_import_layout, null, R.string.hud_import_layout, v -> importHudLayout());
+        addSectionEndRule(root);
     }
 
-    private void addSectionHeader(LinearLayout root, int titleRes, int topPadding) {
-        TextView header = new TextView(this);
-        header.setText(titleRes);
-        header.setTextSize(16);
-        header.setTypeface(null, Typeface.BOLD);
-        header.setPadding(0, topPadding, 0, dp(8));
-        root.addView(header);
+    private void buildLocalShortcutsAndPolicySection(LinearLayout root) {
+        addSectionHeader(root, R.string.section_local_shortcuts, "SECTION 03", false);
+
+        LinearLayout scAcc = addAccordion(root, R.string.section_local_shortcuts,
+                R.string.local_shortcuts_hint, true);
+        new KeyBinding(scAcc, LocalShortcuts.KEY_HUD_TOGGLE_KEYCODE,
+                LocalShortcuts.KEY_HUD_TOGGLE_SCANCODE, LocalShortcuts.KEY_HUD_TOGGLE_MODS,
+                R.string.bind_hud_toggle_button, true);
+        new KeyBinding(scAcc, LocalShortcuts.KEY_CLIP_UP_KEYCODE,
+                LocalShortcuts.KEY_CLIP_UP_SCANCODE, LocalShortcuts.KEY_CLIP_UP_MODS,
+                R.string.bind_clip_up_button, true);
+        new KeyBinding(scAcc, LocalShortcuts.KEY_CLIP_DOWN_KEYCODE,
+                LocalShortcuts.KEY_CLIP_DOWN_SCANCODE, LocalShortcuts.KEY_CLIP_DOWN_MODS,
+                R.string.bind_clip_down_button, true);
+
+        LinearLayout policyAcc = addAccordion(root, R.string.section_kbd_key_policy,
+                R.string.kbd_key_policy_hint, false);
+        final LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+
+        final Button captureBtn = createCompactButton(
+                getString(R.string.kbd_key_add_custom), R.style.EditorialButtonDark);
+        captureBtn.setOnClickListener(v -> {
+            stopListening();
+            captureBtn.setText(R.string.kbd_key_capturing);
+            final CountDownTimer timer = new CountDownTimer(5000, 1000) {
+                @Override public void onTick(long millisUntilFinished) {}
+                @Override public void onFinish() {
+                    stopCustomKeyCapture = null;
+                    customKeyConsumer = null;
+                    captureBtn.setText(R.string.kbd_key_add_custom);
+                }
+            };
+            stopCustomKeyCapture = () -> {
+                timer.cancel();
+                captureBtn.setText(R.string.kbd_key_add_custom);
+            };
+            customKeyConsumer = scanCode -> {
+                timer.cancel();
+                stopCustomKeyCapture = null;
+                customKeyConsumer = null;
+                captureBtn.setText(R.string.kbd_key_add_custom);
+                if (scanCode > 0) {
+                    KeyboardKeyPolicy.addCustomCode(store.raw(), scanCode);
+                    populateKeyboardKeyPolicyRows(list);
+                }
+            };
+            timer.start();
+        });
+        addRow(policyAcc, getString(R.string.kbd_key_add_custom), null, captureBtn);
+        policyAcc.addView(list);
+        populateKeyboardKeyPolicyRows(list);
+
+        addSectionEndRule(root);
     }
 
-    /**
-     * One "bind a key" row: a status line plus a button that listens for the next
-     * key press for five seconds. Both bindings on this page use it, so the
-     * listening state lives per row instead of on the activity.
-     */
     private final class KeyBinding {
         private final String keyPref;
-        /**
-         * Where to store the raw evdev scan code, or null when only the Android
-         * key code matters. Immersive mode needs it: {@link KeyCodeMapper} has no
-         * entry for the volume keys, and its root helper only ever sees evdev
-         * codes.
-         */
         private final String scanPref;
         private final String modsPref;
         private final int buttonLabelRes;
         private final Button button;
-        private final Button clearButton;
+        private final TextView clearAction;
         private final TextView status;
         private CountDownTimer timer;
 
-        KeyBinding(LinearLayout root, String keyPref, String scanPref,
-                   int buttonLabelRes) {
+        KeyBinding(LinearLayout root, String keyPref, String scanPref, int buttonLabelRes) {
             this(root, keyPref, scanPref, null, buttonLabelRes, false);
         }
 
@@ -673,41 +664,39 @@ public class SettingsActivity extends Activity {
             this.modsPref = modsPref;
             this.buttonLabelRes = buttonLabelRes;
 
-            status = new TextView(SettingsActivity.this);
-            status.setTextSize(14);
-            status.setTextColor(Color.GRAY);
-            status.setPadding(0, 0, 0, dp(8));
-            root.addView(status);
+            LinearLayout controls = new LinearLayout(SettingsActivity.this);
+            controls.setOrientation(LinearLayout.HORIZONTAL);
+            controls.setGravity(Gravity.CENTER_VERTICAL);
 
-            button = new Button(SettingsActivity.this);
-            button.setText(buttonLabelRes);
+            button = createCompactButton(getString(buttonLabelRes), R.style.EditorialButtonSecondary);
             button.setOnClickListener(v -> startListening());
-            if (allowClear) {
-                LinearLayout row = new LinearLayout(SettingsActivity.this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setPadding(0, 0, 0, dp(8));
-                LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
-                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                btnLp.setMarginEnd(dp(8));
-                row.addView(button, btnLp);
+            controls.addView(button);
 
-                clearButton = new Button(SettingsActivity.this);
-                clearButton.setText(R.string.clear_key_binding);
-                clearButton.setOnClickListener(v -> bind(UNBOUND, UNBOUND, 0));
-                row.addView(clearButton, new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                root.addView(row);
+            if (allowClear) {
+                clearAction = new TextView(
+                        new ContextThemeWrapper(SettingsActivity.this, R.style.EditorialTextAction),
+                        null, 0, R.style.EditorialTextAction);
+                clearAction.setText(R.string.clear_key_binding);
+                clearAction.setTextColor(getColor(R.color.smoke));
+                clearAction.setOnClickListener(v -> bind(UNBOUND, UNBOUND, 0));
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                clp.setMarginStart(dp(10));
+                controls.addView(clearAction, clp);
             } else {
-                clearButton = null;
-                root.addView(button);
+                clearAction = null;
             }
+
+            View row = addRow(root, getString(buttonLabelRes), " ", controls);
+            status = row.findViewById(R.id.txt_row_desc);
+            status.setTypeface(Typeface.MONOSPACE);
+            status.setFontFeatureSettings("tnum");
 
             updateStatus();
         }
 
         private void startListening() {
-            if (listeningBinding == this)
-                return;
+            if (listeningBinding == this) return;
             stopListening();
             listeningBinding = this;
             button.setText(getString(R.string.listening_countdown, 5));
@@ -715,19 +704,15 @@ public class SettingsActivity extends Activity {
                 @Override
                 public void onTick(long millisUntilFinished) {
                     button.setText(getString(R.string.listening_countdown,
-                        (int) (millisUntilFinished / 1000)));
+                            (int) (millisUntilFinished / 1000)));
                 }
-
                 @Override
                 public void onFinish() {
-                    // Timed out with no key: clear the binding, matching the
-                    // original behaviour of "listen, then store whatever came".
                     bind(UNBOUND, UNBOUND, 0);
                 }
             }.start();
         }
 
-        /** Stop listening without changing what is bound. */
         void cancel() {
             fnKeyHeld = false;
             if (timer != null) {
@@ -744,40 +729,36 @@ public class SettingsActivity extends Activity {
         void bind(int keycode, int scancode, int mods) {
             cancel();
             listeningBinding = null;
-            SharedPreferences.Editor edit =
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit();
+            SharedPreferences.Editor edit = store.raw().edit();
             edit.putInt(keyPref, keycode);
-            if (scanPref != null)
-                edit.putInt(scanPref, scancode);
-            if (modsPref != null)
-                edit.putInt(modsPref, mods);
+            if (scanPref != null) edit.putInt(scanPref, scancode);
+            if (modsPref != null) edit.putInt(modsPref, mods);
             edit.apply();
             updateStatus();
         }
 
         void updateStatus() {
-            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-            int bound = prefs.getInt(keyPref, UNBOUND);
-            int scan = scanPref == null ? UNBOUND : prefs.getInt(scanPref, UNBOUND);
-            int mods = modsPref == null ? 0 : prefs.getInt(modsPref, 0);
-            if (clearButton != null)
-                clearButton.setEnabled(bound != UNBOUND || scan > 0);
+            int bound = store.getInt(keyPref, UNBOUND);
+            int scan = scanPref == null ? UNBOUND : store.getInt(scanPref, UNBOUND);
+            int mods = modsPref == null ? 0 : store.getInt(modsPref, 0);
+            if (clearAction != null) {
+                boolean hasBound = (bound != UNBOUND || scan > 0);
+                clearAction.setVisibility(hasBound ? View.VISIBLE : View.GONE);
+            }
             if (bound == UNBOUND && scan <= 0) {
                 status.setText(R.string.status_current_none);
-                status.setTextColor(Color.GRAY);
+                status.setTextColor(getColor(R.color.smoke));
                 return;
             }
             String name = LocalShortcuts.formatCombo(
                     mods, KeyCodeMapper.keyName(SettingsActivity.this, bound, scan));
-            // A binding that resolves to no evdev code is useless to the root
-            // helper, so say so here rather than let the key quietly do nothing.
             if (scanPref != null && resolveEvdev(bound, scan) <= 0) {
                 status.setText(getString(R.string.status_current_no_scancode, name));
-                status.setTextColor(0xFFC62828);  // red
+                status.setTextColor(getColor(R.color.violet));
                 return;
             }
             status.setText(getString(R.string.status_current, name));
-            status.setTextColor(Color.GRAY);
+            status.setTextColor(getColor(R.color.ink));
         }
 
         private int resolveEvdev(int keycode, int scancode) {
@@ -786,103 +767,120 @@ public class SettingsActivity extends Activity {
         }
     }
 
+    // ============================================================
+    // 07: General (Language & Keepalive)
+    // ============================================================
+
+    private void showEditorialListDialog(int titleRes, String[] items, int checkedIndex,
+                                         java.util.function.IntConsumer onSelected) {
+        View view = inflater.inflate(R.layout.dialog_editorial_list, null);
+        ((TextView) view.findViewById(R.id.txt_list_dialog_title)).setText(titleRes);
+        LinearLayout container = view.findViewById(R.id.list_dialog_items);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setView(view)
+                .create();
+
+        for (int i = 0; i < items.length; i++) {
+            final int idx = i;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setBackgroundResource(R.drawable.bg_editorial_row_selector);
+            row.setPadding(dp(4), dp(12), dp(4), dp(12));
+
+            if (checkedIndex >= 0) {
+                TextView mark = new TextView(this);
+                mark.setTypeface(Typeface.MONOSPACE);
+                mark.setTextSize(13);
+                boolean selected = (i == checkedIndex);
+                mark.setText(selected ? "■ " : "□ ");
+                mark.setTextColor(getColor(selected ? R.color.violet : R.color.smoke));
+                row.addView(mark);
+            }
+
+            TextView label = new TextView(this);
+            label.setText(items[i]);
+            label.setTextSize(14);
+            boolean selected = (i == checkedIndex);
+            label.setTypeface(null, selected ? Typeface.BOLD : Typeface.NORMAL);
+            label.setTextColor(getColor(selected ? R.color.violet : R.color.ink));
+            row.addView(label);
+
+            row.setOnClickListener(v -> {
+                dialog.dismiss();
+                onSelected.accept(idx);
+            });
+            container.addView(row);
+
+            View divider = new View(this);
+            divider.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
+            divider.setBackgroundColor(getColor(R.color.rule));
+            container.addView(divider);
+        }
+
+        view.findViewById(R.id.btn_list_dialog_cancel).setOnClickListener(v -> dialog.dismiss());
+        dialog.show();
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawableResource(R.drawable.bg_editorial_popup);
+        }
+    }
+
     private void showLanguagePickerDialog() {
         String[] langOptions = getResources().getStringArray(R.array.language_options);
         int curIdx = LocaleHelper.indexOf(LocaleHelper.getSavedLanguage(this));
-        new AlertDialog.Builder(this)
-                .setTitle(R.string.section_language)
-                .setSingleChoiceItems(langOptions, curIdx, (dialog, which) -> {
-                    dialog.dismiss();
-                    if (which >= 0 && which < LocaleHelper.LANGUAGE_VALUES.length && which != curIdx) {
-                        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                                .putString(LocaleHelper.KEY_APP_LANGUAGE, LocaleHelper.LANGUAGE_VALUES[which])
-                                .apply();
-                        recreate();
-                    }
-                })
-                .setNegativeButton(android.R.string.cancel, null)
-                .show();
+        showEditorialListDialog(R.string.section_language, langOptions, curIdx, which -> {
+            if (which >= 0 && which < LocaleHelper.LANGUAGE_VALUES.length && which != curIdx) {
+                store.putString(LocaleHelper.KEY_APP_LANGUAGE, LocaleHelper.LANGUAGE_VALUES[which]);
+                recreate();
+            }
+        });
     }
 
     private void buildLanguageSection(LinearLayout root) {
-        addSectionHeader(root, R.string.section_language, dp(20));
-
-        TextView label = new TextView(this);
-        label.setText(R.string.language_label);
-        label.setTextSize(14);
-        label.setPadding(0, dp(4), 0, dp(4));
-        root.addView(label);
+        addSectionHeader(root, R.string.section_language, "SECTION 01", true);
 
         String saved = LocaleHelper.getSavedLanguage(this);
         final int currentIdx = LocaleHelper.indexOf(saved);
 
-        Spinner spinner = new Spinner(this);
-        spinner.setAdapter(new ArrayAdapter<>(this,
-                android.R.layout.simple_spinner_dropdown_item,
-                getResources().getStringArray(R.array.language_options)));
-        spinner.setSelection(currentIdx, false);
-        spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) {
-                if (pos < 0 || pos >= LocaleHelper.LANGUAGE_VALUES.length || pos == currentIdx) {
-                    return;
-                }
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                        .putString(LocaleHelper.KEY_APP_LANGUAGE, LocaleHelper.LANGUAGE_VALUES[pos])
-                        .apply();
-                recreate();
-            }
-            @Override public void onNothingSelected(AdapterView<?> parent) {}
-        });
-        root.addView(spinner);
-
-        TextView hint = new TextView(this);
-        hint.setText(R.string.language_hint);
-        hint.setTextSize(12);
-        hint.setTextColor(Color.GRAY);
-        hint.setPadding(0, dp(4), 0, dp(8));
-        root.addView(hint);
+        addSpinnerRow(root, R.string.language_label, R.string.language_hint,
+                getResources().getStringArray(R.array.language_options), currentIdx,
+                new AdapterView.OnItemSelectedListener() {
+                    @Override
+                    public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) {
+                        if (pos < 0 || pos >= LocaleHelper.LANGUAGE_VALUES.length || pos == currentIdx) return;
+                        store.putString(LocaleHelper.KEY_APP_LANGUAGE, LocaleHelper.LANGUAGE_VALUES[pos]);
+                        recreate();
+                    }
+                    @Override public void onNothingSelected(AdapterView<?> parent) {}
+                });
+        addSectionEndRule(root);
     }
 
     private void buildKeepaliveSection(LinearLayout root) {
-        TextView header = new TextView(this);
-        header.setText(R.string.section_keepalive);
-        header.setTextSize(16);
-        header.setTypeface(null, Typeface.BOLD);
-        header.setPadding(0, dp(16), 0, dp(8));
-        root.addView(header);
+        addSectionHeader(root, R.string.section_keepalive, "SECTION 02", false);
 
         PowerManager pm = getSystemService(PowerManager.class);
         boolean ignoring = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
 
-        TextView status = new TextView(this);
-        status.setText(ignoring ? R.string.keepalive_battery_status_granted
-                                : R.string.keepalive_battery_status_denied);
-        status.setTextSize(13);
-        status.setTextColor(ignoring ? Color.parseColor("#2E7D32") : Color.parseColor("#C62828"));
-        status.setPadding(0, 0, 0, dp(8));
-        root.addView(status);
+        TextView badge = new TextView(this);
+        badge.setText(ignoring ? R.string.keepalive_battery_status_granted
+                : R.string.keepalive_battery_status_denied);
+        badge.setTypeface(Typeface.MONOSPACE);
+        badge.setTextSize(11);
+        badge.setTextColor(getColor(ignoring ? R.color.ink : R.color.violet));
+        addRow(root, getString(R.string.section_keepalive), getString(R.string.keepalive_hint), badge);
 
-        Button detailsBtn = new Button(this);
-        detailsBtn.setText(R.string.keepalive_btn_app_details);
-        detailsBtn.setOnClickListener(v -> {
-            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-            intent.setData(Uri.parse("package:" + getPackageName()));
-            startActivity(intent);
-        });
-        root.addView(detailsBtn);
-
-        Button guideBtn = new Button(this);
-        guideBtn.setText(R.string.keepalive_btn_guide);
-        guideBtn.setOnClickListener(v -> showKeepaliveGuideDialog(this, null));
-        root.addView(guideBtn);
-
-        TextView hint = new TextView(this);
-        hint.setText(R.string.keepalive_hint);
-        hint.setTextSize(12);
-        hint.setTextColor(Color.GRAY);
-        hint.setPadding(0, dp(8), 0, dp(8));
-        root.addView(hint);
+        addTextActionRow(root, R.string.keepalive_btn_app_details, null,
+                R.string.keepalive_btn_app_details, v -> {
+                    Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                    intent.setData(Uri.parse("package:" + getPackageName()));
+                    startActivity(intent);
+                });
+        addTextActionRow(root, R.string.keepalive_btn_guide, null,
+                R.string.keepalive_btn_guide, v -> showKeepaliveGuideDialog(this, null));
+        addSectionEndRule(root);
     }
 
     static void showKeepaliveGuideDialog(Activity activity, Runnable onDone) {
@@ -898,343 +896,215 @@ public class SettingsActivity extends Activity {
                 : R.string.keepalive_battery_status_denied);
         String msg = statusLine + "\n\n" + activity.getString(R.string.keepalive_hint);
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(
-                activity, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
-                .setTitle(R.string.keepalive_dialog_title)
-                .setMessage(msg)
-                .setPositiveButton(R.string.keepalive_dialog_got_it, (d, w) -> {
-                    if (onDone != null) onDone.run();
-                });
+        View dialogView = LayoutInflater.from(activity).inflate(R.layout.dialog_editorial_info, null);
+        ((TextView) dialogView.findViewById(R.id.txt_dialog_title)).setText(R.string.keepalive_dialog_title);
+        ((TextView) dialogView.findViewById(R.id.txt_dialog_message)).setText(msg);
 
-        if (!ignoringBattery) {
-            builder.setNeutralButton(R.string.keepalive_btn_battery, (d, w) -> {
-                if (onDone != null) onDone.run();
-                try {
-                    Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
-                    intent.setData(Uri.parse("package:" + activity.getPackageName()));
-                    activity.startActivity(intent);
-                } catch (Exception ignored) {
-                }
-            });
-        } else {
-            builder.setNeutralButton(R.string.keepalive_btn_app_details, (d, w) -> {
-                if (onDone != null) onDone.run();
-                Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-                intent.setData(Uri.parse("package:" + activity.getPackageName()));
-                activity.startActivity(intent);
-            });
-        }
-        builder.setOnCancelListener(d -> {
+        Button primaryBtn = dialogView.findViewById(R.id.btn_dialog_primary);
+        Button secondaryBtn = dialogView.findViewById(R.id.btn_dialog_secondary);
+        primaryBtn.setText(R.string.keepalive_dialog_got_it);
+        secondaryBtn.setVisibility(View.VISIBLE);
+        secondaryBtn.setText(ignoringBattery ? R.string.keepalive_btn_app_details : R.string.keepalive_btn_battery);
+
+        AlertDialog dialog = new AlertDialog.Builder(activity)
+                .setView(dialogView)
+                .setOnCancelListener(d -> {
+                    if (onDone != null) onDone.run();
+                })
+                .create();
+
+        primaryBtn.setOnClickListener(v -> {
+            dialog.dismiss();
             if (onDone != null) onDone.run();
         });
-        builder.show();
+        secondaryBtn.setOnClickListener(v -> {
+            dialog.dismiss();
+            if (onDone != null) onDone.run();
+            try {
+                Intent intent = new Intent(ignoringBattery
+                        ? Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+                        : Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                intent.setData(Uri.parse("package:" + activity.getPackageName()));
+                activity.startActivity(intent);
+            } catch (Exception ignored) {
+            }
+        });
+        dialog.show();
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawableResource(R.drawable.bg_editorial_popup);
+        }
     }
 
     // ============================================================
-    // ===== 触摸板设置区域 =====
+    // 04: Touchpad & Mouse
     // ============================================================
+
     private void buildTouchpadSection(LinearLayout root) {
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        addSectionHeader(root, R.string.touchpad_section_basic, "SECTION 01", true);
 
-        // 1. 基础控制
-        addSectionHeader(root, R.string.touchpad_section_basic, 0);
+        addPrefSwitchRow(root, R.string.touchpad_mode_switch, R.string.touchpad_hint,
+                AppSettingsStore.KEY_TOUCHPAD_MODE, false);
 
-        addPrefSwitch(root, R.string.touchpad_mode_switch, R.string.touchpad_hint,
-                KEY_TOUCHPAD_MODE, false, 4, 12);
+        addPrefSwitchRow(root, R.string.pointer_capture_switch, R.string.pointer_capture_hint,
+                AppSettingsStore.KEY_POINTER_CAPTURE, false);
 
-        // External mouse pointer capture. Opt-in because it switches Android's
-        // mouse event mode from absolute coordinates to relative motion.
-        addPrefSwitch(root, R.string.pointer_capture_switch, R.string.pointer_capture_hint,
-                KEY_POINTER_CAPTURE, false, 8, 12);
+        addFloatSliderRow(root, R.string.mouse_sensitivity_label, R.string.mouse_accel_value,
+                null, AppSettingsStore.KEY_MOUSE_SPEED, 0.5f, 10.0f, 0.05f, 1.0f);
 
-        // 鼠标/触控板灵敏度 —— 范围 0.5 ~ 10.0
-        addFloatSlider(root, R.string.mouse_sensitivity_label, R.string.mouse_accel_value,
-                null, KEY_MOUSE_ACCEL, 0.5f, 10.0f, 0.05f, 1.0f);
+        addFloatSliderRow(root, R.string.mouse_pointer_speed_title, R.string.mouse_accel_value,
+                null, AppSettingsStore.KEY_EVDEV_MOUSE_SPEED, 0.5f, 10.0f, 0.05f, MainActivity.DEFAULT_EVDEV_MOUSE_SPEED);
 
-        // 外接鼠标直连灵敏度 (evdev) —— 范围 0.5 ~ 10.0，默认 1.5
-        addFloatSlider(root, R.string.mouse_pointer_speed_title, R.string.mouse_accel_value,
-                null, KEY_EVDEV_MOUSE_SPEED, 0.5f, 10.0f, 0.05f, MainActivity.DEFAULT_EVDEV_MOUSE_SPEED);
+        addPrefSwitchRow(root, R.string.pointer_accel_switch, R.string.pointer_accel_hint,
+                AppSettingsStore.KEY_POINTER_ACCEL, false);
+        addSectionEndRule(root);
 
-        addPrefSwitch(root, R.string.pointer_accel_switch, R.string.pointer_accel_hint,
-                KEY_POINTER_ACCEL, false, 4, 12);
+        addSectionHeader(root, R.string.touchpad_section_scroll, "SECTION 02", false);
 
-        // 2. 触摸板与滚动
-        addSectionHeader(root, R.string.touchpad_section_scroll, dp(16));
+        addPrefSwitchRow(root, R.string.pad_tap, R.string.pad_tip,
+                AppSettingsStore.KEY_PAD_TAP, true);
 
-        addPrefSwitch(root, R.string.pad_tap, R.string.pad_tip,
-                KEY_PAD_TAP, true, 4, 12);
+        addPrefSwitchRow(root, R.string.scroll_reverse_switch, R.string.scroll_reverse_hint,
+                AppSettingsStore.KEY_SCROLL_REVERSE, false);
 
-        addPrefSwitch(root, R.string.scroll_reverse_switch, R.string.scroll_reverse_hint,
-                KEY_SCROLL_REVERSE, false, 8, 12);
+        addFloatSliderRow(root, R.string.scroll_speed_label, R.string.scroll_speed_value,
+                null, AppSettingsStore.KEY_SCROLL_SPEED, 0.05f, 3.0f, 0.05f, 0.5f);
 
-        addFloatSlider(root, R.string.scroll_speed_label, R.string.scroll_speed_value,
-                null, KEY_SCROLL_SPEED, 0.05f, 3.0f, 0.05f, 0.5f);
+        addPrefSwitchRow(root, R.string.disable_multi_finger_switch, R.string.disable_multi_finger_hint,
+                AppSettingsStore.KEY_DISABLE_MULTI_FINGER_GESTURES, false);
 
-        addPrefSwitch(root, R.string.disable_multi_finger_switch, R.string.disable_multi_finger_hint,
-                KEY_DISABLE_MULTI_FINGER_GESTURES, false, 8, 12);
+        LinearLayout advancedBox = addAccordion(root, R.string.touchpad_section_advanced, null, false);
 
-        // 3. 高级手势参数（默认折叠）
-        final LinearLayout advancedBox = new LinearLayout(this);
-        advancedBox.setOrientation(LinearLayout.VERTICAL);
-        advancedBox.setVisibility(View.GONE);
-        advancedBox.setPadding(dp(8), dp(4), 0, dp(8));
-
-        final String advTitle = getString(R.string.touchpad_section_advanced);
-        TextView advToggle = new TextView(this);
-        advToggle.setText("▸ " + advTitle);
-        advToggle.setTextSize(15);
-        advToggle.setTypeface(null, Typeface.BOLD);
-        advToggle.setPadding(0, dp(16), 0, dp(8));
-        advToggle.setOnClickListener(v -> {
-            boolean show = advancedBox.getVisibility() != View.VISIBLE;
-            advancedBox.setVisibility(show ? View.VISIBLE : View.GONE);
-            advToggle.setText((show ? "▾ " : "▸ ") + advTitle);
-        });
-        root.addView(advToggle);
-        root.addView(advancedBox);
-
-        TextView guardValue = new TextView(this);
-        int guard = Math.max(0, Math.min(1000,
-                prefs.getInt(KEY_PAD_SCROLL_GUARD_MS, 0)));
-        guardValue.setText(getString(R.string.pad_guard, guard));
-        guardValue.setTextSize(14);
-        guardValue.setTextColor(Color.BLUE);
-        guardValue.setPadding(0, dp(4), 0, 0);
-        advancedBox.addView(guardValue);
-        SeekBar guardSeek = new SeekBar(this);
+        View guardRow = inflater.inflate(R.layout.item_editorial_seekbar, advancedBox, false);
+        TextView guardLabel = guardRow.findViewById(R.id.txt_seek_label);
+        TextView guardValue = guardRow.findViewById(R.id.txt_seek_value);
+        int guard = Math.max(0, Math.min(1000, store.getInt(AppSettingsStore.KEY_PAD_SCROLL_GUARD_MS, 0)));
+        guardLabel.setText(getString(R.string.pad_guard, guard));
+        guardValue.setText(guard + "ms");
+        SeekBar guardSeek = guardRow.findViewById(R.id.sb_editorial);
         guardSeek.setMax(20);
         guardSeek.setProgress(Math.round(guard / 50f));
         guardSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
-                guardValue.setText(getString(R.string.pad_guard, progress * 50));
-                if (fromUser) prefs.edit().putInt(KEY_PAD_SCROLL_GUARD_MS, progress * 50).apply();
-            }
-            @Override public void onStartTrackingTouch(SeekBar bar) { }
-            @Override public void onStopTrackingTouch(SeekBar bar) { }
-        });
-        advancedBox.addView(guardSeek);
-
-        addFloatSlider(advancedBox, R.string.scroll_threshold_label,
-                R.string.threshold_factor_value, R.string.scroll_threshold_hint,
-                KEY_SCROLL_THRESHOLD, 0.05f, 3.0f, 0.05f, 0.5f);
-        addFloatSlider(advancedBox, R.string.move_threshold_label,
-                R.string.threshold_factor_value, R.string.move_threshold_hint,
-                KEY_MOVE_THRESHOLD, 0.1f, 8.0f, 0.05f, 2.35f);
-        addFloatSlider(advancedBox, R.string.gesture_scale_label, R.string.gesture_scale_value,
-                R.string.gesture_scale_hint,
-                KEY_GESTURE_SCALE, 100f, 3000f, 20f, 800f);
-    }
-
-    /**
-     * A labelled slider over a float preference, with the live value beside the label
-     * and an optional grey hint underneath.
-     */
-    private void addFloatSlider(LinearLayout root, int labelRes, int valueFormatRes,
-                                Integer hintRes, final String key,
-                                final float min, float max, final float step,
-                                float defValue) {
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(0, dp(8), 0, hintRes == null ? dp(16) : 0);
-
-        TextView label = new TextView(this);
-        label.setText(labelRes);
-        label.setTextSize(14);
-        layout.addView(label);
-
-        final TextView value = new TextView(this);
-        value.setTextSize(14);
-        value.setTextColor(Color.BLUE);
-        layout.addView(value);
-
-        SeekBar seek = new SeekBar(this);
-        seek.setMax(Math.round((max - min) / step));
-        float cur = Math.max(min, Math.min(max, prefs.getFloat(key, defValue)));
-        seek.setProgress(Math.round((cur - min) / step));
-        value.setText(getString(valueFormatRes, cur));
-        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                float val = min + progress * step;
-                value.setText(getString(valueFormatRes, val));
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                        .putFloat(key, val).apply();
+            public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                int ms = progress * 50;
+                guardLabel.setText(getString(R.string.pad_guard, ms));
+                guardValue.setText(ms + "ms");
+                if (fromUser) store.putInt(AppSettingsStore.KEY_PAD_SCROLL_GUARD_MS, ms);
             }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
         });
-        layout.addView(seek);
-        root.addView(layout);
+        advancedBox.addView(guardRow);
 
-        if (hintRes != null) {
-            addHint(root, hintRes, 2, 12);
-        }
+        addFloatSliderRow(advancedBox, R.string.scroll_threshold_label,
+                R.string.threshold_factor_value, R.string.scroll_threshold_hint,
+                AppSettingsStore.KEY_SCROLL_THRESHOLD, 0.05f, 3.0f, 0.05f, 0.5f);
+        addFloatSliderRow(advancedBox, R.string.move_threshold_label,
+                R.string.threshold_factor_value, R.string.move_threshold_hint,
+                AppSettingsStore.KEY_MOVE_THRESHOLD, 0.1f, 8.0f, 0.05f, 2.35f);
+        addFloatSliderRow(advancedBox, R.string.gesture_scale_label, R.string.gesture_scale_value,
+                R.string.gesture_scale_hint,
+                AppSettingsStore.KEY_GESTURE_SCALE, 100f, 3000f, 20f, 800f);
+
+        addSectionEndRule(root);
     }
 
-    private void addHint(LinearLayout root, int textRes, int topDp, int bottomDp) {
-        TextView hint = new TextView(this);
-        hint.setText(textRes);
-        hint.setTextSize(12);
-        hint.setTextColor(Color.GRAY);
-        hint.setPadding(0, dp(topDp), 0, dp(bottomDp));
-        root.addView(hint);
-    }
-
-    private void addPrefSwitch(LinearLayout root, int labelRes, Integer hintRes,
-                               final String key, boolean defValue, int topDp, int bottomDp) {
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        Switch sw = new Switch(this);
-        sw.setText(labelRes);
-        sw.setTextSize(14);
-        sw.setPadding(0, dp(topDp), 0, 0);
-        sw.setChecked(prefs.getBoolean(key, defValue));
-        sw.setOnCheckedChangeListener((v, checked) ->
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                        .putBoolean(key, checked).apply());
-        root.addView(sw);
-
-        if (hintRes != null) {
-            addHint(root, hintRes, 4, bottomDp);
-        }
-    }
+    // ============================================================
+    // 02: Audio & Camera
+    // ============================================================
 
     private void addAudioCameraSection(LinearLayout root) {
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        addSectionHeader(root, R.string.cat_audio_camera_title, "SECTION 01", true);
 
-        addPrefSwitch(root, R.string.mic_switch, R.string.mic_hint,
-                KEY_MIC_ENABLED, false, 8, 0);
-        addPrefSwitch(root, R.string.camera_switch, R.string.camera_hint,
-                KEY_CAMERA_ENABLED, false, 16, 0);
-        addPrefSwitch(root, R.string.audio_keepalive_switch, R.string.audio_keepalive_hint,
-                KEY_AUDIO_KEEPALIVE, false, 16, 0);
+        addPrefSwitchRow(root, R.string.mic_switch, R.string.mic_hint,
+                AppSettingsStore.KEY_MIC_ENABLED, false);
+        addPrefSwitchRow(root, R.string.camera_switch, R.string.camera_hint,
+                AppSettingsStore.KEY_CAMERA_ENABLED, false);
+        addPrefSwitchRow(root, R.string.audio_keepalive_switch, R.string.audio_keepalive_hint,
+                AppSettingsStore.KEY_AUDIO_KEEPALIVE, false);
 
-        // Audio latency presets
-        TextView latTitle = new TextView(this);
-        latTitle.setText(R.string.audio_latency_title);
-        latTitle.setTextSize(15);
-        latTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        latTitle.setPadding(0, dp(20), 0, 0);
-        root.addView(latTitle);
+        LinearLayout latAcc = addAccordion(root, R.string.audio_latency_title, R.string.latency_hint, false);
+        addLatencyRow(latAcc, R.string.latency_speaker_label, AppSettingsStore.KEY_SPEAKER_LATENCY_MS);
+        addLatencyRow(latAcc, R.string.latency_mic_label, AppSettingsStore.KEY_MIC_LATENCY_MS);
 
-        root.addView(makeLatencySpinner(getString(R.string.latency_speaker_label),
-                                        KEY_SPEAKER_LATENCY_MS, prefs));
-        root.addView(makeLatencySpinner(getString(R.string.latency_mic_label),
-                                        KEY_MIC_LATENCY_MS, prefs));
-
-        addHint(root, R.string.latency_hint, 4, 0);
+        addSectionEndRule(root);
     }
+
+    private void addLatencyRow(LinearLayout root, int labelRes, final String key) {
+        int cur = store.getInt(key, 0);
+        int idx = 0;
+        for (int i = 0; i < LATENCY_MS.length; i++) {
+            if (LATENCY_MS[i] == cur) { idx = i; break; }
+        }
+        if (idx == 0 && cur > 0) {
+            idx = cur <= 24 ? 1 : (cur <= 40 ? 2 : 3);
+        }
+        addSpinnerRow(root, labelRes, null,
+                getResources().getStringArray(R.array.latency_labels), idx,
+                new AdapterView.OnItemSelectedListener() {
+                    @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                        store.putInt(key, LATENCY_MS[pos]);
+                    }
+                    @Override public void onNothingSelected(AdapterView<?> p) {}
+                });
+    }
+
+    // ============================================================
+    // 06: Session & Performance
+    // ============================================================
 
     private void addSessionPerformanceSection(LinearLayout root) {
         mSessionSectionRoot = root;
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        addSectionHeader(root, R.string.section_session_multiwindow, "SECTION 01", true);
 
-        addSectionHeader(root, R.string.section_session_multiwindow, 0);
-
-        // Multi-container selector & keep-alive management (ordered by most-recently started)
         final List<String> containers = (mSessionService != null)
                 ? mSessionService.getConnectedContainerIdsByPriority(this)
                 : new ArrayList<>();
         String activeId = containers.isEmpty() ? "" : containers.get(0);
 
-        TextView switcherLabel = new TextView(this);
-        switcherLabel.setText(R.string.container_switcher_label);
-        switcherLabel.setTextSize(14);
-        switcherLabel.setTextColor(Color.BLACK);
-        switcherLabel.setPadding(0, dp(4), 0, dp(4));
-        root.addView(switcherLabel);
-
         if (containers.isEmpty()) {
-            TextView emptyTv = new TextView(this);
-            emptyTv.setText(R.string.container_empty_hint);
-            emptyTv.setTextSize(13);
-            emptyTv.setTextColor(Color.GRAY);
-            emptyTv.setPadding(0, dp(4), 0, dp(8));
-            root.addView(emptyTv);
+            addRow(root, getString(R.string.container_switcher_label),
+                    getString(R.string.container_empty_hint), null);
         } else {
-            List<String> spinnerLabels = new ArrayList<>(containers.size());
+            String[] spinnerLabels = new String[containers.size()];
             for (int i = 0; i < containers.size(); i++) {
                 String cid = containers.get(i);
-                spinnerLabels.add(cid + " — " + formatContainerStatus(cid));
+                spinnerLabels[i] = cid + " — " + formatContainerStatus(cid);
             }
+            addSpinnerRow(root, R.string.container_switcher_label, R.string.container_switcher_hint,
+                    spinnerLabels, 0, new AdapterView.OnItemSelectedListener() {
+                        private boolean initialized = false;
 
-            Spinner activeSpinner = new Spinner(this);
-            ArrayAdapter<String> spinnerAdapter = new ArrayAdapter<>(
-                    this, android.R.layout.simple_spinner_item, spinnerLabels);
-            spinnerAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-            activeSpinner.setAdapter(spinnerAdapter);
-            activeSpinner.setSelection(0, false);
-            activeSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-                private boolean initialized = false;
+                        @Override
+                        public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                            if (!initialized) {
+                                initialized = true;
+                                return;
+                            }
+                            if (pos <= 0 || pos >= containers.size()) return;
+                            String chosen = containers.get(pos);
+                            ContainerSessionStore.setActiveContainerId(SettingsActivity.this, chosen);
+                            if (mSessionService != null) {
+                                mSessionService.promoteSession(
+                                        ContainerSessionStore.resolveSocketPath(SettingsActivity.this, chosen));
+                                mSessionService.syncConfiguredSessions();
+                            }
+                            root.removeAllViews();
+                            addSessionPerformanceSection(root);
+                        }
 
-                @Override
-                public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
-                    if (!initialized) {
-                        initialized = true;
-                        return;
-                    }
-                    if (pos <= 0 || pos >= containers.size()) {
-                        return;
-                    }
-                    String chosen = containers.get(pos);
-                    ContainerSessionStore.setActiveContainerId(SettingsActivity.this, chosen);
-                    if (mSessionService != null) {
-                        mSessionService.promoteSession(
-                                ContainerSessionStore.resolveSocketPath(SettingsActivity.this, chosen));
-                        mSessionService.syncConfiguredSessions();
-                    }
-                    root.removeAllViews();
-                    addSessionPerformanceSection(root);
-                }
+                        @Override public void onNothingSelected(AdapterView<?> parent) {}
+                    });
 
-                @Override
-                public void onNothingSelected(AdapterView<?> parent) {}
-            });
-            root.addView(activeSpinner);
-        }
-
-        TextView switcherHint = new TextView(this);
-        switcherHint.setText(R.string.container_switcher_hint);
-        switcherHint.setTextSize(12);
-        switcherHint.setTextColor(Color.GRAY);
-        switcherHint.setPadding(0, dp(4), 0, dp(10));
-        root.addView(switcherHint);
-
-        if (!containers.isEmpty()) {
-            TextView keepAliveLabel = new TextView(this);
-            keepAliveLabel.setText(R.string.container_keepalive_label);
-            keepAliveLabel.setTextSize(14);
-            keepAliveLabel.setTextColor(Color.BLACK);
-            keepAliveLabel.setPadding(0, dp(4), 0, dp(4));
-            root.addView(keepAliveLabel);
-
+            LinearLayout keepAliveAcc = addAccordion(root, R.string.container_keepalive_label, null, true);
             for (final String cid : containers) {
-                LinearLayout row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(0, dp(4), 0, dp(4));
+                LinearLayout controls = new LinearLayout(this);
+                controls.setOrientation(LinearLayout.HORIZONTAL);
+                controls.setGravity(Gravity.CENTER_VERTICAL);
 
-                LinearLayout infoCol = new LinearLayout(this);
-                infoCol.setOrientation(LinearLayout.VERTICAL);
-                infoCol.setLayoutParams(new LinearLayout.LayoutParams(
-                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-                TextView nameTv = new TextView(this);
-                nameTv.setText(cid);
-                nameTv.setTextSize(14);
-                nameTv.setTextColor(Color.BLACK);
-                infoCol.addView(nameTv);
-
-                TextView statusTv = new TextView(this);
-                statusTv.setText(formatContainerStatus(cid));
-                statusTv.setTextSize(12);
-                statusTv.setTextColor(Color.GRAY);
-                infoCol.addView(statusTv);
-
-                row.addView(infoCol);
-
-                Switch keepSwitch = new Switch(this);
+                Switch keepSwitch = new Switch(
+                        new ContextThemeWrapper(this, R.style.EditorialSwitch),
+                        null, 0, R.style.EditorialSwitch);
                 boolean isActive = cid.equals(activeId);
                 keepSwitch.setChecked(ContainerSessionStore.isContainerEnabled(this, cid));
                 keepSwitch.setEnabled(!isActive);
@@ -1244,13 +1114,15 @@ public class SettingsActivity extends Activity {
                         mSessionService.syncConfiguredSessions();
                     }
                 });
-                row.addView(keepSwitch);
+                controls.addView(keepSwitch);
 
                 if (!isActive) {
-                    Button removeBtn = new Button(this);
-                    removeBtn.setText(R.string.container_remove_btn);
-                    removeBtn.setTextSize(12);
-                    removeBtn.setOnClickListener(v -> {
+                    TextView removeLink = new TextView(
+                            new ContextThemeWrapper(this, R.style.EditorialTextAction),
+                            null, 0, R.style.EditorialTextAction);
+                    removeLink.setText(R.string.container_remove_btn);
+                    removeLink.setTextColor(getColor(R.color.smoke));
+                    removeLink.setOnClickListener(v -> {
                         ContainerSessionStore.removeContainer(SettingsActivity.this, cid);
                         if (mSessionService != null) {
                             mSessionService.syncConfiguredSessions();
@@ -1258,33 +1130,33 @@ public class SettingsActivity extends Activity {
                         root.removeAllViews();
                         addSessionPerformanceSection(root);
                     });
-                    row.addView(removeBtn);
+                    LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    rlp.setMarginStart(dp(10));
+                    controls.addView(removeLink, rlp);
                 }
-                root.addView(row);
+
+                View row = addRow(keepAliveAcc, cid, formatContainerStatus(cid), controls);
+                TextView statusTv = row.findViewById(R.id.txt_row_desc);
+                statusTv.setTypeface(Typeface.MONOSPACE);
+                statusTv.setFontFeatureSettings("tnum");
             }
         }
+        addSectionEndRule(root);
 
-        // Open a second window
-        TextView secLabel = new TextView(this);
-        secLabel.setText(R.string.second_window_label);
-        secLabel.setTextSize(14);
-        secLabel.setTextColor(Color.GRAY);
-        secLabel.setPadding(0, dp(16), 0, dp(4));
-        root.addView(secLabel);
+        addSectionHeader(root, R.string.section_performance, "SECTION 02", false);
 
         final List<String> secTargetIds = new ArrayList<>();
         final List<String> secTargetLabels = new ArrayList<>();
         secTargetIds.add("");
         secTargetLabels.add(getString(R.string.second_window_default_target));
         for (String cid : containers) {
-            if (ContainerSessionStore.DEFAULT_CONTAINER_ID.equals(cid)) {
-                continue;
-            }
+            if (ContainerSessionStore.DEFAULT_CONTAINER_ID.equals(cid)) continue;
             secTargetIds.add(cid);
             secTargetLabels.add(cid);
         }
 
-        String savedSecSock = prefs.getString(KEY_SECOND_WINDOW_SOCKET, "");
+        String savedSecSock = store.getSecondWindowSocket();
         int secSelIdx = 0;
         for (int i = 1; i < secTargetIds.size(); i++) {
             String sp = ContainerSessionStore.resolveSocketPath(this, secTargetIds.get(i));
@@ -1294,12 +1166,8 @@ public class SettingsActivity extends Activity {
             }
         }
 
-        Spinner secTargetSpinner = new Spinner(this);
-        ArrayAdapter<String> secAdapter = new ArrayAdapter<>(
-                this, android.R.layout.simple_spinner_item, secTargetLabels);
-        secAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        secTargetSpinner.setAdapter(secAdapter);
-        secTargetSpinner.setSelection(secSelIdx, false);
+        final Spinner secTargetSpinner = createEditorialSpinner(
+                secTargetLabels.toArray(new String[0]), secSelIdx);
         secTargetSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             private boolean initialized = false;
 
@@ -1313,62 +1181,38 @@ public class SettingsActivity extends Activity {
                 String sockPath = targetId.isEmpty()
                         ? ""
                         : ContainerSessionStore.resolveSocketPath(SettingsActivity.this, targetId);
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                    .putString(KEY_SECOND_WINDOW_SOCKET, sockPath).apply();
+                store.setSecondWindowSocket(sockPath);
             }
 
-            @Override
-            public void onNothingSelected(AdapterView<?> parent) {}
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
         });
-        root.addView(secTargetSpinner);
+        addRow(root, getString(R.string.second_window_label), null, secTargetSpinner);
 
-        Button secOpen = new Button(this);
-        secOpen.setText(R.string.second_window_open);
-        secOpen.setOnClickListener(v -> {
-            Intent i = new Intent(this, SecondaryActivity.class);
-            int pos = secTargetSpinner.getSelectedItemPosition();
-            String targetId = (pos >= 0 && pos < secTargetIds.size()) ? secTargetIds.get(pos) : "";
-            String sp = targetId.isEmpty()
-                    ? ""
-                    : ContainerSessionStore.resolveSocketPath(this, targetId);
-            if (!targetId.isEmpty()) {
-                ContainerSessionStore.setContainerEnabled(SettingsActivity.this, targetId, true);
-                if (mSessionService != null) {
-                    mSessionService.syncConfiguredSessions();
-                }
-            }
-            if (!sp.isEmpty()) i.putExtra(MainActivity.EXTRA_SOCKET_PATH, sp);
-            if (!targetId.isEmpty()) i.putExtra(MainActivity.EXTRA_WINDOW_NAME, targetId);
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
-            startActivity(i);
-        });
-        root.addView(secOpen);
+        addCompactButtonRow(root, R.string.second_window_open, null,
+                R.string.second_window_open, R.style.EditorialButtonDark, v -> {
+                    Intent i = new Intent(this, SecondaryActivity.class);
+                    int pos = secTargetSpinner.getSelectedItemPosition();
+                    String targetId = (pos >= 0 && pos < secTargetIds.size()) ? secTargetIds.get(pos) : "";
+                    String sp = targetId.isEmpty()
+                            ? ""
+                            : ContainerSessionStore.resolveSocketPath(SettingsActivity.this, targetId);
+                    if (!targetId.isEmpty()) {
+                        ContainerSessionStore.setContainerEnabled(SettingsActivity.this, targetId, true);
+                        if (mSessionService != null) {
+                            mSessionService.syncConfiguredSessions();
+                        }
+                    }
+                    if (!sp.isEmpty()) i.putExtra(MainActivity.EXTRA_SOCKET_PATH, sp);
+                    if (!targetId.isEmpty()) i.putExtra(MainActivity.EXTRA_WINDOW_NAME, targetId);
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
+                    startActivity(i);
+                });
 
-        // Foreground scheduling (root)
-        addSectionHeader(root, R.string.section_performance, dp(20));
+        boolean topappEnabled = store.isTopAppScheduling();
+        addPrefSwitchRow(root, R.string.topapp_switch, R.string.topapp_hint,
+                AppSettingsStore.KEY_TOPAPP_SCHEDULING, topappEnabled);
 
-        boolean topappEnabled = prefs.getBoolean(MainActivity.KEY_TOPAPP, false);
-        if (!prefs.contains(MainActivity.KEY_TOPAPP) && prefs.contains("topapp")) {
-            topappEnabled = prefs.getBoolean("topapp", false);
-            prefs.edit().putBoolean(MainActivity.KEY_TOPAPP, topappEnabled).remove("topapp").apply();
-        }
-
-        Switch topappSwitch = new Switch(this);
-        topappSwitch.setText(R.string.topapp_switch);
-        topappSwitch.setTextSize(14);
-        topappSwitch.setPadding(0, dp(4), 0, 0);
-        topappSwitch.setChecked(topappEnabled);
-        topappSwitch.setOnCheckedChangeListener((v, checked) ->
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                .putBoolean(MainActivity.KEY_TOPAPP, checked).apply());
-        root.addView(topappSwitch);
-
-        TextView topappHint = new TextView(this);
-        topappHint.setText(R.string.topapp_hint);
-        topappHint.setTextSize(12);
-        topappHint.setTextColor(Color.GRAY);
-        topappHint.setPadding(0, dp(4), 0, 0);
-        root.addView(topappHint);
+        addSectionEndRule(root);
     }
 
     private String formatContainerStatus(String containerId) {
@@ -1386,131 +1230,91 @@ public class SettingsActivity extends Activity {
         return getString(R.string.container_status_stopped);
     }
 
+    // ============================================================
+    // 01: Display
+    // ============================================================
+
     private void addResolutionSection(LinearLayout root) {
-    SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        addSectionHeader(root, R.string.cat_display_title, "SECTION 01", true);
 
-    // Width / height fields. Created first (but added below the preset picker) so
-    // the picker can populate them; their TextWatchers are the single source of
-    // truth that persists custom_width/custom_height.
-    final EditText widthInput = new EditText(this);
-    widthInput.setSingleLine(true);
-    widthInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-    widthInput.setHint(R.string.width_hint);
-    widthInput.setText(String.valueOf(prefs.getInt("custom_width", 0)));
-    widthInput.addTextChangedListener(new TextWatcher() {
-        public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-        public void onTextChanged(CharSequence s, int a, int b, int c) {}
-        public void afterTextChanged(Editable s) {
-            try {
-                int w = Integer.parseInt(s.toString().trim());
-                prefs.edit().putInt("custom_width", w).apply();
-            } catch (NumberFormatException e) {}
-        }
-    });
+        final EditText widthInput = createCompactNumberInput(
+                R.string.width_hint, String.valueOf(store.getCustomWidth()));
+        widthInput.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            public void afterTextChanged(Editable s) {
+                try {
+                    store.putInt(AppSettingsStore.KEY_CUSTOM_WIDTH,
+                            Integer.parseInt(s.toString().trim()));
+                } catch (NumberFormatException ignored) {}
+            }
+        });
 
-    final EditText heightInput = new EditText(this);
-    heightInput.setSingleLine(true);
-    heightInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-    heightInput.setHint(R.string.height_hint);
-    heightInput.setText(String.valueOf(prefs.getInt("custom_height", 0)));
-    heightInput.addTextChangedListener(new TextWatcher() {
-        public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-        public void onTextChanged(CharSequence s, int a, int b, int c) {}
-        public void afterTextChanged(Editable s) {
-            try {
-                int h = Integer.parseInt(s.toString().trim());
-                prefs.edit().putInt("custom_height", h).apply();
-            } catch (NumberFormatException e) {}
-        }
-    });
+        final EditText heightInput = createCompactNumberInput(
+                R.string.height_hint, String.valueOf(store.getCustomHeight()));
+        heightInput.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            public void afterTextChanged(Editable s) {
+                try {
+                    store.putInt(AppSettingsStore.KEY_CUSTOM_HEIGHT,
+                            Integer.parseInt(s.toString().trim()));
+                } catch (NumberFormatException ignored) {}
+            }
+        });
 
-    // Preset picker: fills width/height (which persist via their watchers). Index
-    // 0 is a no-op placeholder so the Spinner's initial auto-selection and manual
-    // edits leave the fields untouched.
-    Spinner presetSpinner = new Spinner(this);
-    presetSpinner.setAdapter(new ArrayAdapter<>(this,
-        android.R.layout.simple_spinner_dropdown_item,
-        getResources().getStringArray(R.array.res_preset_labels)));
-    presetSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-        @Override
-        public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) {
-            int[] wh = resolvePreset(pos);
-            if (wh == null) return;
-            widthInput.setText(String.valueOf(wh[0]));
-            heightInput.setText(String.valueOf(wh[1]));
-        }
-        @Override
-        public void onNothingSelected(AdapterView<?> parent) {}
-    });
-    root.addView(presetSpinner);
+        addSpinnerRow(root, R.string.cat_display_title, R.string.resolution_hint,
+                getResources().getStringArray(R.array.res_preset_labels), 0,
+                new AdapterView.OnItemSelectedListener() {
+                    @Override
+                    public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) {
+                        int[] wh = resolvePreset(pos);
+                        if (wh == null) return;
+                        widthInput.setText(String.valueOf(wh[0]));
+                        heightInput.setText(String.valueOf(wh[1]));
+                    }
+                    @Override public void onNothingSelected(AdapterView<?> parent) {}
+                });
 
-    root.addView(widthInput);
-    root.addView(heightInput);
+        LinearLayout whPair = new LinearLayout(this);
+        whPair.setOrientation(LinearLayout.HORIZONTAL);
+        whPair.setGravity(Gravity.CENTER_VERTICAL);
+        whPair.addView(widthInput, new LinearLayout.LayoutParams(dp(74), ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView times = new TextView(this);
+        times.setText(" × ");
+        times.setTypeface(Typeface.MONOSPACE);
+        times.setTextColor(getColor(R.color.smoke));
+        whPair.addView(times);
+        whPair.addView(heightInput, new LinearLayout.LayoutParams(dp(74), ViewGroup.LayoutParams.WRAP_CONTENT));
+        addRow(root, getString(R.string.width_hint) + " × " + getString(R.string.height_hint),
+                null, whPair);
 
-    TextView hint = new TextView(this);
-    hint.setText(R.string.resolution_hint);
-    hint.setTextSize(12);
-    hint.setTextColor(Color.GRAY);
-    hint.setPadding(0, dp(4), 0, 0);
-    root.addView(hint);
+        addPrefSwitchRow(root, R.string.auto_stretch_switch, R.string.auto_stretch_hint,
+                AppSettingsStore.KEY_AUTO_STRETCH, true);
 
-    Switch autoStretchSwitch = new Switch(this);
-    autoStretchSwitch.setText(R.string.auto_stretch_switch);
-    autoStretchSwitch.setTextSize(14);
-    autoStretchSwitch.setPadding(0, dp(16), 0, 0);
-    autoStretchSwitch.setChecked(prefs.getBoolean("auto_stretch", true));
-    autoStretchSwitch.setOnCheckedChangeListener((v, checked) ->
-        prefs.edit().putBoolean("auto_stretch", checked).apply());
-    root.addView(autoStretchSwitch);
-
-    TextView autoStretchHint = new TextView(this);
-    autoStretchHint.setText(R.string.auto_stretch_hint);
-    autoStretchHint.setTextSize(12);
-    autoStretchHint.setTextColor(Color.GRAY);
-    autoStretchHint.setPadding(0, dp(4), 0, 0);
-    root.addView(autoStretchHint);
-
-    TextView dpiLabel = new TextView(this);
-    dpiLabel.setText(R.string.dpi_scale_label);
-    dpiLabel.setTextSize(14);
-    dpiLabel.setPadding(0, dp(16), 0, dp(4));
-    root.addView(dpiLabel);
-
-    Spinner dpiSpinner = new Spinner(this);
-    dpiSpinner.setAdapter(new ArrayAdapter<>(this,
-        android.R.layout.simple_spinner_dropdown_item,
-        getResources().getStringArray(R.array.dpi_scale_labels)));
-    int curScale120 = prefs.getInt(KEY_DISPLAY_SCALE_120, 120);
-    int scaleIdx = 0;
-    for (int i = 0; i < DPI_SCALE_120_VALUES.length; i++) {
-        if (DPI_SCALE_120_VALUES[i] == curScale120) {
-            scaleIdx = i;
-            break;
-        }
-    }
-    dpiSpinner.setSelection(scaleIdx);
-    dpiSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-        @Override
-        public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) {
-            if (pos >= 0 && pos < DPI_SCALE_120_VALUES.length) {
-                prefs.edit().putInt(KEY_DISPLAY_SCALE_120, DPI_SCALE_120_VALUES[pos]).apply();
+        int curScale120 = store.getDisplayScale120();
+        int scaleIdx = 0;
+        for (int i = 0; i < DPI_SCALE_120_VALUES.length; i++) {
+            if (DPI_SCALE_120_VALUES[i] == curScale120) {
+                scaleIdx = i;
+                break;
             }
         }
-        @Override
-        public void onNothingSelected(AdapterView<?> parent) {}
-    });
-    root.addView(dpiSpinner);
+        addSpinnerRow(root, R.string.dpi_scale_label, R.string.dpi_scale_hint,
+                getResources().getStringArray(R.array.dpi_scale_labels), scaleIdx,
+                new AdapterView.OnItemSelectedListener() {
+                    @Override
+                    public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) {
+                        if (pos >= 0 && pos < DPI_SCALE_120_VALUES.length) {
+                            store.setDisplayScale120(DPI_SCALE_120_VALUES[pos]);
+                        }
+                    }
+                    @Override public void onNothingSelected(AdapterView<?> parent) {}
+                });
 
-    TextView dpiHint = new TextView(this);
-    dpiHint.setText(R.string.dpi_scale_hint);
-    dpiHint.setTextSize(12);
-    dpiHint.setTextColor(Color.GRAY);
-    dpiHint.setPadding(0, dp(4), 0, 0);
-    root.addView(dpiHint);
+        addSectionEndRule(root);
     }
 
-    // Maps a res_preset_labels index to {width, height}, or null for the index-0
-    // placeholder. "Screen ×" presets are derived from the live panel size.
     private int[] resolvePreset(int pos) {
         switch (pos) {
             case 1: return new int[]{0, 0};
@@ -1530,8 +1334,6 @@ public class SettingsActivity extends Activity {
         }
     }
 
-    // Scales the device panel by `f`, normalised to landscape (long side = width)
-    // and rounded down to even dimensions, which compositors/encoders expect.
     private int[] scaleScreen(float f) {
         WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         Rect b = wm.getMaximumWindowMetrics().getBounds();
@@ -1542,46 +1344,10 @@ public class SettingsActivity extends Activity {
         return new int[]{w, h};
     }
 
-    /* A labelled latency picker that persists the selected preset (ms) under `key`. */
-    private View makeLatencySpinner(String label, final String key, SharedPreferences prefs) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(0, dp(12), 0, 0);
+    // ============================================================
+    // Shortcuts & Key Policy helpers
+    // ============================================================
 
-        TextView tv = new TextView(this);
-        tv.setText(label);
-        tv.setTextSize(14);
-        box.addView(tv);
-
-        Spinner sp = new Spinner(this);
-        sp.setAdapter(new ArrayAdapter<>(this,
-            android.R.layout.simple_spinner_dropdown_item,
-            getResources().getStringArray(R.array.latency_labels)));
-
-        int cur = prefs.getInt(key, 0);
-        int idx = 0;
-        for (int i = 0; i < LATENCY_MS.length; i++) {
-            if (LATENCY_MS[i] == cur) { idx = i; break; }
-        }
-        if (idx == 0 && cur > 0) {
-            idx = cur <= 24 ? 1 : (cur <= 40 ? 2 : 3);
-        }
-        sp.setSelection(idx);
-
-        sp.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) {
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                    .putInt(key, LATENCY_MS[pos]).apply();
-            }
-            @Override
-            public void onNothingSelected(AdapterView<?> parent) {}
-        });
-        box.addView(sp);
-        return box;
-    }
-
-    /** Stop whichever row is counting down, leaving its binding untouched. */
     private void stopListening() {
         if (listeningBinding != null) {
             listeningBinding.cancel();
@@ -1594,80 +1360,11 @@ public class SettingsActivity extends Activity {
         customKeyConsumer = null;
     }
 
-    private void buildLocalShortcutsSection(LinearLayout root) {
-        addSectionHeader(root, R.string.section_local_shortcuts, dp(20));
-
-        TextView hint = new TextView(this);
-        hint.setText(R.string.local_shortcuts_hint);
-        hint.setTextSize(13);
-        hint.setTextColor(Color.GRAY);
-        hint.setPadding(0, 0, 0, dp(12));
-        root.addView(hint);
-
-        new KeyBinding(root, LocalShortcuts.KEY_HUD_TOGGLE_KEYCODE,
-                LocalShortcuts.KEY_HUD_TOGGLE_SCANCODE, LocalShortcuts.KEY_HUD_TOGGLE_MODS,
-                R.string.bind_hud_toggle_button, true);
-        new KeyBinding(root, LocalShortcuts.KEY_CLIP_UP_KEYCODE,
-                LocalShortcuts.KEY_CLIP_UP_SCANCODE, LocalShortcuts.KEY_CLIP_UP_MODS,
-                R.string.bind_clip_up_button, true);
-        new KeyBinding(root, LocalShortcuts.KEY_CLIP_DOWN_KEYCODE,
-                LocalShortcuts.KEY_CLIP_DOWN_SCANCODE, LocalShortcuts.KEY_CLIP_DOWN_MODS,
-                R.string.bind_clip_down_button, true);
-    }
-
-    private void buildKeyboardKeyPolicySection(LinearLayout root) {
-        addSectionHeader(root, R.string.section_kbd_key_policy, dp(20));
-
-        TextView hint = new TextView(this);
-        hint.setText(R.string.kbd_key_policy_hint);
-        hint.setTextSize(13);
-        hint.setTextColor(Color.GRAY);
-        hint.setPadding(0, 0, 0, dp(8));
-        root.addView(hint);
-
-        final SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        final LinearLayout list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-
-        final Button captureBtn = new Button(this);
-        captureBtn.setText(R.string.kbd_key_add_custom);
-        captureBtn.setOnClickListener(v -> {
-            stopListening();
-            captureBtn.setText(R.string.kbd_key_capturing);
-            final CountDownTimer timer = new CountDownTimer(5000, 1000) {
-                @Override public void onTick(long millisUntilFinished) { }
-                @Override public void onFinish() {
-                    stopCustomKeyCapture = null;
-                    customKeyConsumer = null;
-                    captureBtn.setText(R.string.kbd_key_add_custom);
-                }
-            };
-            stopCustomKeyCapture = () -> {
-                timer.cancel();
-                captureBtn.setText(R.string.kbd_key_add_custom);
-            };
-            customKeyConsumer = scanCode -> {
-                timer.cancel();
-                stopCustomKeyCapture = null;
-                customKeyConsumer = null;
-                captureBtn.setText(R.string.kbd_key_add_custom);
-                if (scanCode > 0) {
-                    KeyboardKeyPolicy.addCustomCode(prefs, scanCode);
-                    populateKeyboardKeyPolicyRows(list, prefs);
-                }
-            };
-            timer.start();
-        });
-        root.addView(captureBtn);
-        root.addView(list);
-        populateKeyboardKeyPolicyRows(list, prefs);
-    }
-
-    private void populateKeyboardKeyPolicyRows(LinearLayout list, SharedPreferences prefs) {
+    private void populateKeyboardKeyPolicyRows(LinearLayout list) {
         list.removeAllViews();
 
-        final java.util.List<String> optionLabels = new java.util.ArrayList<>();
-        final java.util.List<String> optionValues = new java.util.ArrayList<>();
+        final List<String> optionLabels = new ArrayList<>();
+        final List<String> optionValues = new ArrayList<>();
         optionLabels.add(getString(R.string.kbd_key_policy_android));
         optionValues.add(KeyboardKeyPolicy.MODE_ANDROID);
         optionLabels.add(getString(R.string.kbd_key_policy_desktop));
@@ -1678,99 +1375,83 @@ public class SettingsActivity extends Activity {
         }
 
         for (KeyboardKeyPolicy.KeySpec spec : KeyboardKeyPolicy.KNOWN_KEYS) {
-            addKeyboardKeyPolicyRow(list, prefs, spec.evdevCode,
+            addKeyboardKeyPolicyRow(list, spec.evdevCode,
                     getString(spec.labelRes), false, optionLabels, optionValues);
         }
-        for (int customCode : KeyboardKeyPolicy.customCodes(prefs)) {
-            addKeyboardKeyPolicyRow(list, prefs, customCode,
+        for (int customCode : KeyboardKeyPolicy.customCodes(store.raw())) {
+            addKeyboardKeyPolicyRow(list, customCode,
                     getString(R.string.kbd_key_custom_label, customCode),
                     true, optionLabels, optionValues);
         }
     }
 
-    private void addKeyboardKeyPolicyRow(LinearLayout list, SharedPreferences prefs,
-                                         int evdevCode, String title, boolean isCustom,
-                                         java.util.List<String> optionLabels,
-                                         java.util.List<String> optionValues) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(6), 0, dp(6));
+    private void addKeyboardKeyPolicyRow(LinearLayout list, int evdevCode, String title,
+                                         boolean isCustom, List<String> optionLabels,
+                                         List<String> optionValues) {
+        LinearLayout controls = new LinearLayout(this);
+        controls.setOrientation(LinearLayout.HORIZONTAL);
+        controls.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView label = new TextView(this);
-        label.setText(isCustom ? title : (title + " (" + evdevCode + ")"));
-        label.setTextSize(13);
-        label.setLayoutParams(new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
-        row.addView(label);
-
-        Spinner spinner = new Spinner(this);
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
-                android.R.layout.simple_spinner_item, optionLabels);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        spinner.setAdapter(adapter);
-
-        String current = KeyboardKeyPolicy.getPolicy(prefs, evdevCode);
+        String current = KeyboardKeyPolicy.getPolicy(store.raw(), evdevCode);
         int selected = optionValues.indexOf(current);
-        if (selected < 0)
-            selected = 1; // MODE_DESKTOP
-        spinner.setSelection(selected, false);
+        if (selected < 0) selected = 1;
+        Spinner spinner = createEditorialSpinner(optionLabels.toArray(new String[0]), selected);
         spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
                 if (pos >= 0 && pos < optionValues.size()) {
-                    KeyboardKeyPolicy.setPolicy(prefs, evdevCode, optionValues.get(pos));
+                    KeyboardKeyPolicy.setPolicy(store.raw(), evdevCode, optionValues.get(pos));
                 }
             }
-            @Override public void onNothingSelected(AdapterView<?> parent) { }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
         });
-        row.addView(spinner);
+        controls.addView(spinner);
 
         if (isCustom) {
-            Button removeBtn = new Button(this);
-            removeBtn.setText("✕");
-            removeBtn.setOnClickListener(v -> {
-                KeyboardKeyPolicy.removeCustomCode(prefs, evdevCode);
-                populateKeyboardKeyPolicyRows(list, prefs);
+            TextView removeLink = new TextView(
+                    new ContextThemeWrapper(this, R.style.EditorialTextAction),
+                    null, 0, R.style.EditorialTextAction);
+            removeLink.setText("✕");
+            removeLink.setTextColor(getColor(R.color.smoke));
+            removeLink.setOnClickListener(v -> {
+                KeyboardKeyPolicy.removeCustomCode(store.raw(), evdevCode);
+                populateKeyboardKeyPolicyRows(list);
             });
-            row.addView(removeBtn);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.setMarginStart(dp(6));
+            controls.addView(removeLink, rlp);
         }
 
-        list.addView(row);
+        String labelText = isCustom ? title : (title + " (" + evdevCode + ")");
+        addRow(list, labelText, null, controls);
     }
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (customKeyConsumer != null) {
             int scan = event.getScanCode();
-            if (scan <= 0 && keyCode != KeyEvent.KEYCODE_UNKNOWN)
+            if (scan <= 0 && keyCode != KeyEvent.KEYCODE_UNKNOWN) {
                 scan = KeyCodeMapper.getScanCode(keyCode);
+            }
             if (scan > 0) {
-                java.util.function.IntConsumer consumer = customKeyConsumer;
-                consumer.accept(scan);
+                customKeyConsumer.accept(scan);
                 return true;
             }
             return true;
         }
         if (listeningBinding == null) return super.onKeyDown(keyCode, event);
-
-        // Ignore generic Virtual Keyboard keycode (it's a placeholder)
         if (keyCode == KeyEvent.KEYCODE_UNKNOWN) return true;
-        // For combo-capable shortcuts, wait for the non-modifier trigger key.
         if (listeningBinding.supportsCombos()) {
             if (LocalShortcuts.isFnKey(keyCode, event.getScanCode())) {
                 fnKeyHeld = true;
                 return true;
             }
-            if (KeyEvent.isModifierKey(keyCode))
-                return true;
+            if (KeyEvent.isModifierKey(keyCode)) return true;
         }
 
         int mods = listeningBinding.supportsCombos()
                 ? LocalShortcuts.modsFromKeyEvent(event, fnKeyHeld) : 0;
-        // The scan code is recorded alongside the key code: it is what the
-        // immersive-mode root helper matches on, and it is the only identity a
-        // key like Volume Up has once Android is out of the picture.
         listeningBinding.bind(keyCode, event.getScanCode(), mods);
         Log.i(TAG, "Bound keycode: " + keyCode + " scancode: " + event.getScanCode()
                 + " mods: " + mods);
@@ -1779,25 +1460,29 @@ public class SettingsActivity extends Activity {
 
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
-        if (LocalShortcuts.isFnKey(keyCode, event.getScanCode()))
+        if (LocalShortcuts.isFnKey(keyCode, event.getScanCode())) {
             fnKeyHeld = false;
+        }
         return super.onKeyUp(keyCode, event);
     }
 
-    // ---- HUD layout export / import (SAF, no storage permission needed) ----
+    // ============================================================
+    // HUD layout export / import
+    // ============================================================
 
     private void chooseHudSlot(int title, java.util.function.IntConsumer onSelected) {
-        String[] labels = {getString(R.string.hud_slot_1), getString(R.string.hud_slot_2),
-                getString(R.string.hud_slot_3)};
-        new AlertDialog.Builder(this).setTitle(title).setItems(labels,
-                (dialog, which) -> onSelected.accept(which)).setNegativeButton(android.R.string.cancel, null).show();
+        String[] labels = {
+                getString(R.string.hud_slot_1),
+                getString(R.string.hud_slot_2),
+                getString(R.string.hud_slot_3)
+        };
+        showEditorialListDialog(title, labels, -1, onSelected);
     }
 
     private void exportHudLayout() {
         chooseHudSlot(R.string.hud_export_choose, slot -> {
             try {
-                String json = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                        .getString(KEY_HUD_LAYOUT_PROFILE, null);
+                String json = store.getString(AppSettingsStore.KEY_HUD_LAYOUT_PROFILE, null);
                 pendingHudExport = com.anland.consumer.hud.HudLayoutProfile.fromJSON(json)
                         .exportSlot(slot).toString();
                 Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
@@ -1814,13 +1499,11 @@ public class SettingsActivity extends Activity {
         });
     }
 
-    /** Ask the user for a JSON file and replace the HUD profile with it. */
     private void importHudLayout() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
-        intent.putExtra(Intent.EXTRA_MIME_TYPES,
-                new String[]{"application/json", "text/plain"});
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/json", "text/plain"});
         try {
             startActivityForResult(intent, REQ_IMPORT_HUD_LAYOUT);
         } catch (android.content.ActivityNotFoundException e) {
@@ -1842,13 +1525,14 @@ public class SettingsActivity extends Activity {
 
     private void applyImportedHudLayout(JSONObject document, int source, int destination) {
         try {
-            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
             com.anland.consumer.hud.HudLayoutProfile profile =
                     com.anland.consumer.hud.HudLayoutProfile.fromJSON(
-                            prefs.getString(KEY_HUD_LAYOUT_PROFILE, null));
+                            store.getString(AppSettingsStore.KEY_HUD_LAYOUT_PROFILE, null));
             profile.importSlot(document, source, destination);
-            prefs.edit().putString(KEY_HUD_LAYOUT_PROFILE, profile.toJSON().toString())
-                    .putBoolean(KEY_USE_HUD_OVERLAY, true).apply();
+            store.raw().edit()
+                    .putString(AppSettingsStore.KEY_HUD_LAYOUT_PROFILE, profile.toJSON().toString())
+                    .putBoolean(AppSettingsStore.KEY_USE_HUD_OVERLAY, true)
+                    .apply();
             Toast.makeText(this, R.string.hud_import_done, Toast.LENGTH_SHORT).show();
         } catch (Exception e) {
             Log.w(TAG, "Invalid HUD layout import", e);
@@ -1909,6 +1593,6 @@ public class SettingsActivity extends Activity {
     }
 
     private int dp(int dp) {
-        return com.anland.consumer.theme.M3.dp(this, dp);
+        return Math.round(dp * getResources().getDisplayMetrics().density);
     }
 }

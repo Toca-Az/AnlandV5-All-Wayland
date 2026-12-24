@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="paper">#FFFFFF</color>
+    <color name="ink">#121212</color>
+    <color name="ink_muted">#595959</color>
+    <color name="violet">#5B1987</color>
+    <color name="violet_pressed">#48126B</color>
+    <color name="smoke">#4A4256</color>
+    <color name="paper_nested">#F5F2F8</color>
+    <color name="rule">#D9D9D9</color>
+    <color name="rule_strong">#121212</color>
+</resources>

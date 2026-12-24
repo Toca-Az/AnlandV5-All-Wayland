@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_checked="true">
+        <layer-list>
+            <item android:left="3dp" android:top="3dp" android:right="3dp" android:bottom="3dp">
+                <shape android:shape="rectangle">
+                    <corners android:radius="0dp" />
+                    <size android:width="14dp" android:height="14dp" />
+                    <solid android:color="@color/paper" />
+                </shape>
+            </item>
+        </layer-list>
+    </item>
+    <item>
+        <layer-list>
+            <item android:left="3dp" android:top="3dp" android:right="3dp" android:bottom="3dp">
+                <shape android:shape="rectangle">
+                    <corners android:radius="0dp" />
+                    <size android:width="14dp" android:height="14dp" />
+                    <solid android:color="@color/smoke" />
+                </shape>
+            </item>
+        </layer-list>
+    </item>
+</selector>

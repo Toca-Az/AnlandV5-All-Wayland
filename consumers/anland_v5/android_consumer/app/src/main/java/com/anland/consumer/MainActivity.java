@@ -37,9 +37,6 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
-import android.util.DisplayMetrics;   // ADDED
-
-import com.anland.consumer.theme.M3;
 
 import java.nio.charset.StandardCharsets;
 
@@ -51,93 +48,36 @@ public class MainActivity extends Activity
     private SurfaceView surfaceView;
     private boolean surfaceReady = false;
     private boolean displayFailed;
-    // System-clipboard bridge; also the target for the native clipboard callbacks.
-    private Clipboard clipboard;
-    private static final String PREFS_NAME = "anland_settings";
-    private int customScreenWidth = 0;
-    private int customScreenHeight = 0;
+    private static final String PREFS_NAME = AppSettingsStore.PREFS_NAME;
+    private AppSettingsStore settingsStore;
+    private DisplaySessionController sessionController;
     private int viewWidth = 0;
     private int viewHeight = 0;
-    private static final long RECONNECT_DEBOUNCE_MS = 350L;
-    private static final long RECONNECT_COOLDOWN_MS = 1200L;
-    private Runnable pendingReconnect;
-    private long lastReconnectTimeMs;
-    private int connectedW;
-    private int connectedH;
-    private static final String KEY_SOCKET_PATH = "socket_path";
-    private static final String KEY_USE_ROOT = "use_root";
-    static final String KEY_TOPAPP = "topapp_scheduling";
-    static final String KEY_TOPAPP_STOPS = "topapp_stops";
-    private static final String KEY_MIC_ENABLED = "mic_enabled";
-    private static final String KEY_CAMERA_ENABLED = "camera_enabled";
-    // Latency presets in ms; 0 = engine default. Shared with SettingsActivity.
-    static final String KEY_SPEAKER_LATENCY_MS = "speaker_latency_ms";
-    static final String KEY_MIC_LATENCY_MS = "mic_latency_ms";
-    // Audio keep-alive toggle. Shared with SettingsActivity.
-    static final String KEY_AUDIO_KEEPALIVE = "audio_keepalive";
+    private static final String KEY_USE_ROOT = AppSettingsStore.KEY_USE_ROOT;
+    static final String KEY_TOPAPP = AppSettingsStore.KEY_TOPAPP_SCHEDULING;
+    static final String KEY_TOPAPP_STOPS = AppSettingsStore.KEY_TOPAPP_STOPS;
+    private static final String KEY_MIC_ENABLED = AppSettingsStore.KEY_MIC_ENABLED;
+    private static final String KEY_CAMERA_ENABLED = AppSettingsStore.KEY_CAMERA_ENABLED;
+    static final String KEY_SPEAKER_LATENCY_MS = AppSettingsStore.KEY_SPEAKER_LATENCY_MS;
+    static final String KEY_MIC_LATENCY_MS = AppSettingsStore.KEY_MIC_LATENCY_MS;
+    static final String KEY_AUDIO_KEEPALIVE = AppSettingsStore.KEY_AUDIO_KEEPALIVE;
     private static final int REQ_RECORD_AUDIO = 1001;
     private static final int REQ_CAMERA = 1002;
-    // Camera service fds/threads are created once and persist across reconnects;
-    // this guards that one-time init (see applyCameraState).
     private boolean cameraInited = false;
-    private String getDefaultSocketPath() {
-        return new java.io.File(getCacheDir(), "wayland-0").getAbsolutePath();
-    }
-    // Multi-instance launch parameters. A secondary window is started with these
-    // Intent extras (see SecondaryActivity / SettingsActivity); the launcher icon
-    // starts MainActivity with none, i.e. the default socket and window name "anland".
     static final String EXTRA_SOCKET_PATH = "socket_path";
     static final String EXTRA_WINDOW_NAME = "window_name";
     static final String EXTRA_CONTAINER_ID = "container_id";
-    // This window's own native transport instance (hosted by DisplaySessionService).
-    private Native mNative;
-    private String mBoundSocketPath;
-    private DisplaySessionService mSessionService;
-    private boolean mSessionBound = false;
-    private final Runnable mSessionStateListener = () -> {
-        if (mSessionService != null && !(MainActivity.this instanceof SecondaryActivity)) {
-            switchSessionIfNeeded();
-        }
-    };
-    private final android.content.ServiceConnection mSessionConnection =
-            new android.content.ServiceConnection() {
-                @Override
-                public void onServiceConnected(android.content.ComponentName name,
-                                               android.os.IBinder service) {
-                    if (isFinishing() || isDestroyed()) {
-                        return;
-                    }
-                    mSessionService = ((DisplaySessionService.LocalBinder) service).getService();
-                    mSessionService.addSessionStateListener(mSessionStateListener);
-                    DisplaySessionService.SessionEntry entry =
-                            mSessionService.acquireSession(resolveSocketPath());
-                    mBoundSocketPath = entry.socketPath;
-                    mNative = entry.nativeHandle;
-                    clipboard = entry.clipboard;
-                    applyConnectionConfig();
-                    mSessionService.syncConfiguredSessions();
-                    switchSessionIfNeeded();
-                    if (hasWindowFocus() && clipboard != null) {
-                        clipboard.pushClipboard();
-                    }
-                    if (surfaceReady && surfaceView != null) {
-                        if (viewWidth > 0 && viewHeight > 0) {
-                            mNative.setScreenSize(viewWidth, viewHeight);
-                        }
-                        scheduleReconnect(surfaceView.getHolder());
-                    }
-                }
 
-                @Override
-                public void onServiceDisconnected(android.content.ComponentName name) {
-                    if (mSessionService != null) {
-                        mSessionService.removeSessionStateListener(mSessionStateListener);
-                    }
-                    mSessionService = null;
-                }
-            };
+    private Native getNative() {
+        return sessionController != null ? sessionController.getNative() : null;
+    }
+
+    private Clipboard getClipboard() {
+        return sessionController != null ? sessionController.getClipboard() : null;
+    }
+
     private final TabletBridge tabletBridge = new TabletBridge(new TabletBridge.Host() {
-        @Override public Native getNative() { return mNative; }
+        @Override public Native getNative() { return MainActivity.this.getNative(); }
         @Override public float[] convertToNativeCoords(float x, float y) {
             return MainActivity.this.convertToNativeCoords(x, y);
         }
@@ -148,19 +88,19 @@ public class MainActivity extends Activity
     });
     private final TouchLedger forwardedTouches = new TouchLedger(new TouchLedger.Sender() {
         @Override public void touch(int action, int id, float x, float y) {
-            if (mNative != null)
-                mNative.sendTouch(action, x, y, id);
+            Native n = getNative();
+            if (n != null)
+                n.sendTouch(action, x, y, id);
         }
         @Override public void frame() {
-            if (mNative != null)
-                mNative.sendTouchFrame();
+            Native n = getNative();
+            if (n != null)
+                n.sendTouchFrame();
         }
     });
     // Media audio focus for this window (volume keys + playback priority).
     private AudioManager mAudioManager;
     private AudioFocusRequest mAudioFocusRequest;
-    // Socket path from the launch Intent; overrides the saved pref when non-null.
-    private String mSocketOverride = null;
     // Title shown in recents / freeform (setTaskDescription); default "anland".
     private String mWindowName = "anland";
     // Live windows keyed by their resolved socket path, so a launch that targets a
@@ -170,15 +110,11 @@ public class MainActivity extends Activity
             new java.util.HashMap<>();
     // The socket path this window is currently registered under in sWindowsBySocket.
     private String mRegisteredSocket = null;
-    // When on, the soft keyboard floats over the display instead of shrinking
-    // it, so the surface keeps its full size. See relayout().
-    private static final String KEY_KEEPALIVE_GUIDE_SHOWN = "keepalive_guide_shown";
-    private static final String KEY_AUTO_STRETCH = "auto_stretch";
-    private boolean autoStretch = true;
+    private static final String KEY_KEEPALIVE_GUIDE_SHOWN = AppSettingsStore.KEY_KEEPALIVE_GUIDE_SHOWN;
+    private static final String KEY_AUTO_STRETCH = AppSettingsStore.KEY_AUTO_STRETCH;
     private float surfaceOffsetX = 0f;
     private float surfaceOffsetY = 0f;
     private float surfaceScale = 1f;
-    private int displayScale120 = 120;
     private int mImeBottom = 0;   // last IME bottom inset
     private com.anland.consumer.hud.HudOverlayView mHudOverlay;
     private FrameLayout mRoot;    // content root, host of the HUD overlay
@@ -208,17 +144,18 @@ public class MainActivity extends Activity
             new KeyInputDispatcher.Host() {
                 @Override public Context getContext() { return MainActivity.this; }
                 @Override public SharedPreferences getPrefs() {
-                    return getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+                    return settingsStore != null ? settingsStore.raw()
+                            : getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
                 }
-                @Override public Native getNative() { return mNative; }
+                @Override public Native getNative() { return MainActivity.this.getNative(); }
                 @Override public ImmersiveInputController getImmersive() { return immersive; }
-                @Override public Clipboard getClipboard() { return clipboard; }
+                @Override public Clipboard getClipboard() { return MainActivity.this.getClipboard(); }
                 @Override public com.anland.consumer.hud.HudOverlayView getHudOverlay() {
                     return mHudOverlay;
                 }
                 @Override public View getRootView() { return mRoot; }
                 @Override public void switchSessionIfNeeded() {
-                    MainActivity.this.switchSessionIfNeeded();
+                    if (sessionController != null) sessionController.switchSessionIfNeeded();
                 }
                 @Override public void applyHudVisibility() {
                     MainActivity.this.applyHudVisibility();
@@ -286,7 +223,7 @@ public class MainActivity extends Activity
             new CapturedPointerController.Host() {
                 @Override public Context getContext() { return MainActivity.this; }
                 @Override public View getRootView() { return mRoot; }
-                @Override public Native getNative() { return mNative; }
+                @Override public Native getNative() { return MainActivity.this.getNative(); }
                 @Override public ImmersiveInputController getImmersive() { return immersive; }
                 @Override public int getPointerViewWidth() { return pointerViewWidth(); }
                 @Override public int getPointerViewHeight() { return pointerViewHeight(); }
@@ -358,7 +295,7 @@ public class MainActivity extends Activity
             @Override public void onDisplayChanged(int displayId) {
                 Display d = getDisplay();
                 if (d != null && d.getDisplayId() == displayId) {
-                    pushRefreshRate();
+                    if (sessionController != null) sessionController.pushRefreshRate();
                     updateDisplayRotation();
                 }
             }
@@ -398,7 +335,8 @@ public class MainActivity extends Activity
         if (hasFocus) {
             lifecycleHandler.removeCallbacks(delayedFocusStop);
             scheduleAutomaticImmersiveEntry();
-            if (mNative != null) mNative.setFocused(true);
+            Native n = getNative();
+            if (n != null) n.setFocused(true);
             // Automatic immersive entry can happen from onResume() before the
             // window has received its first focus callback. Sync the policy
             // lease (and preferred display mode) whenever focus/resumed state settles.
@@ -415,13 +353,15 @@ public class MainActivity extends Activity
             lifecycleHandler.postDelayed(delayedFocusStop, FOCUS_STOP_DELAY_MS);
         }
         if (!hasFocus) {
-            if (mNative != null) mNative.setFocused(false);
+            Native n = getNative();
+            if (n != null) n.setFocused(false);
             grabbedTouchRouter.cancelOverlayTouches();
             tabletBridge.cancelAll(SystemClock.uptimeMillis());
             releaseAllMouseButtons();
         }
-        if (hasFocus && clipboard != null) {
-            clipboard.pushClipboard();
+        Clipboard cb = getClipboard();
+        if (hasFocus && cb != null) {
+            cb.pushClipboard();
         }
         if (mRoot != null) {
             if (hasFocus)
@@ -431,13 +371,6 @@ public class MainActivity extends Activity
         }
     }
 
-    private void pushRefreshRate() {
-        Display d = getDisplay();
-        if (d != null && mNative != null)
-            mNative.setRefreshRate(d.getRefreshRate());
-    }
-
-    // Called by the native render thread on fatal display/surface error.
     public void onDisplayError(int error) {
         lifecycleHandler.post(() -> {
             if (displayFailed || isFinishing() || isDestroyed())
@@ -455,230 +388,31 @@ public class MainActivity extends Activity
         });
     }
 
-    // Push the current connection settings (socket path / root mode) to native
-    // before (re)connecting. The root helper is the executable bundled in the
-    // app's native lib dir; the bridge is a unix socket in our cache dir that
-    // the helper, launched via su, uses to hand back the daemon fd.
-    private void applyConnectionConfig() {
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        String sock = resolveSocketPath();
-        boolean useRoot = prefs.getBoolean(KEY_USE_ROOT, true);
-        String helperPath = getApplicationInfo().nativeLibraryDir + "/libfdhelper.so";
-        String bridgePath = getCacheDir().getAbsolutePath() + "/anland_fdbridge.sock";
-        boolean topApp = prefs.getBoolean(KEY_TOPAPP, false);
-        if (!prefs.contains(KEY_TOPAPP) && prefs.contains("topapp")) {
-            topApp = prefs.getBoolean("topapp", false);
-            prefs.edit().putBoolean(KEY_TOPAPP, topApp).remove("topapp").apply();
-        }
-        String topAppStops = prefs.getString(KEY_TOPAPP_STOPS, "").trim();
-        String topAppPath = getApplicationInfo().nativeLibraryDir + "/libsettopapp.so";
-        mNative.configure(sock, useRoot, helperPath, bridgePath, topApp, topAppPath,
-                topAppStops, false, false);
-        int customW = prefs.getInt("custom_width", 0);
-        int customH = prefs.getInt("custom_height", 0);
-        customScreenWidth = prefs.getInt("custom_width", 0);
-        customScreenHeight = prefs.getInt("custom_height", 0);
-        autoStretch = prefs.getBoolean(KEY_AUTO_STRETCH, true);
-        displayScale120 = prefs.getInt(SettingsActivity.KEY_DISPLAY_SCALE_120, 120);
-        mNative.setCustomResolution(customW, customH);
-        mNative.setDisplayScale(displayScale120);
-    }
-
-    // The daemon socket this window targets: the launch-Intent override if any,
-    // else the saved pref, else the built-in default. Never null/blank. This is
-    // both the native connection target and this window's dedup key.
-    private String resolveSocketPath() {
-        String sock = mSocketOverride;
-        if (sock != null && !sock.trim().isEmpty()) {
-            return sock.trim();
-        }
-        if (this instanceof SecondaryActivity) {
-            return new java.io.File(getCacheDir(), "wayland-anland-1").getAbsolutePath();
-        }
-        if (mSessionService != null) {
-            String latest = mSessionService.getLatestConnectedSocketPath();
-            if (latest != null) {
-                return latest;
-            }
-        }
-        return ContainerSessionStore.resolveSocketPath(
-                this, ContainerSessionStore.getActiveContainerId(this));
-    }
-
-    private boolean applyContainerIntent(Intent intent) {
-        if (intent == null || (this instanceof SecondaryActivity)) {
-            return false;
-        }
-        String sock = intent.getStringExtra(EXTRA_SOCKET_PATH);
-        if (sock != null && !sock.trim().isEmpty()) {
-            return false;
-        }
-        String cid = intent.getStringExtra(EXTRA_CONTAINER_ID);
-        if (cid == null || cid.trim().isEmpty()) {
-            return false;
-        }
-        mSocketOverride = null;
-        ContainerSessionStore.setActiveContainerId(this, cid);
-        if (mSessionService != null) {
-            mSessionService.promoteSession(ContainerSessionStore.resolveSocketPath(this, cid));
-        }
-        return true;
-    }
-
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (applyContainerIntent(intent)) {
-            switchSessionIfNeeded();
-        }
-    }
-
-    private void switchSessionIfNeeded() {
-        if (mSessionService == null || (this instanceof SecondaryActivity)) {
-            return;
-        }
-        if (mSocketOverride != null && !mSocketOverride.trim().isEmpty()) {
-            return;
-        }
-        String desiredSocket = resolveSocketPath();
-        if (mBoundSocketPath != null && mBoundSocketPath.equals(desiredSocket)) {
-            return;
-        }
-        cancelPendingReconnect();
-        if (mNative != null) {
-            mNative.setFocused(false);
-        }
-        if (mBoundSocketPath != null) {
-            mSessionService.detachSurface(mBoundSocketPath);
-            mSessionService.unbindActivity(mBoundSocketPath);
-        }
-        DisplaySessionService.SessionEntry newEntry = mSessionService.acquireSession(desiredSocket);
-        mBoundSocketPath = newEntry.socketPath;
-        mNative = newEntry.nativeHandle;
-        clipboard = newEntry.clipboard;
-        applyConnectionConfig();
-        mSessionService.syncConfiguredSessions();
-        if (surfaceReady && surfaceView != null
-                && surfaceView.getHolder().getSurface() != null
-                && surfaceView.getHolder().getSurface().isValid()) {
-            if (viewWidth > 0 && viewHeight > 0) {
-                mNative.setScreenSize(viewWidth, viewHeight);
-            }
-            startNative(surfaceView.getHolder().getSurface());
-            if (hasWindowFocus()) {
-                mNative.setFocused(true);
-                if (clipboard != null) {
-                    clipboard.pushClipboard();
-                }
-            }
-        }
-    }
-
-    private void startNative(android.view.Surface surface) {
-        if (displayFailed)
-            return;
-        if (viewWidth > 0 && viewHeight > 0)
-            mNative.setScreenSize(viewWidth, viewHeight);
-        android.view.SurfaceControl sc = (surfaceView != null)
-                ? surfaceView.getSurfaceControl() : null;
-        if (sc != null && !sc.isValid())
-            sc = null;
-        mNative.start(surface, sc, clipboard, this);
-        if (mSessionService != null && mBoundSocketPath != null) {
-            mSessionService.markSessionStarted(mBoundSocketPath);
-        }
-        if (hasWindowFocus()) {
-            mNative.setFocused(true);
-        }
-        connectedW = viewWidth;
-        connectedH = viewHeight;
-        lastReconnectTimeMs = android.os.SystemClock.uptimeMillis();
-    }
-
-    private void cancelPendingReconnect() {
-        if (pendingReconnect != null) {
-            lifecycleHandler.removeCallbacks(pendingReconnect);
-            pendingReconnect = null;
+        if (sessionController != null && sessionController.applyContainerIntent(intent)) {
+            sessionController.switchSessionIfNeeded();
         }
     }
 
     private void detachNativeSurface() {
         tabletBridge.cancelAll(SystemClock.uptimeMillis());
         grabbedTouchRouter.cancelOverlayTouches();
-        cancelPendingReconnect();
-        if (mNative != null)
-            mNative.detachSurface();
+        if (sessionController != null) {
+            sessionController.detachNativeSurface();
+        }
         tabletBridge.resetIdentitySession();
-        connectedW = 0;
-        connectedH = 0;
     }
 
     private void stopNativePipeline() {
         tabletBridge.cancelAll(SystemClock.uptimeMillis());
         grabbedTouchRouter.cancelOverlayTouches();
-        cancelPendingReconnect();
-        if (mNative != null)
-            mNative.stop();
+        if (sessionController != null) {
+            sessionController.stopNativePipeline();
+        }
         tabletBridge.resetIdentitySession();
-        connectedW = 0;
-        connectedH = 0;
-    }
-
-    private void scheduleReconnect(SurfaceHolder holder) {
-        if (displayFailed || mNative == null)
-            return;
-        final android.view.Surface surface = holder.getSurface();
-        if (surface == null || !surface.isValid())
-            return;
-        cancelPendingReconnect();
-        pendingReconnect = () -> {
-            pendingReconnect = null;
-            reconnectNow(surface);
-        };
-        if (connectedW == 0 && connectedH == 0)
-            lifecycleHandler.post(pendingReconnect);
-        else
-            lifecycleHandler.postDelayed(pendingReconnect, RECONNECT_DEBOUNCE_MS);
-    }
-
-    private void reconnectNow(android.view.Surface surface) {
-        if (displayFailed || !surfaceReady || mNative == null || surface == null || !surface.isValid())
-            return;
-        long now = android.os.SystemClock.uptimeMillis();
-        if (viewWidth == connectedW && viewHeight == connectedH
-                && now - lastReconnectTimeMs < RECONNECT_COOLDOWN_MS)
-            return;
-
-        updateDisplayRotation();
-        pointerController.ensurePointerPosition();
-        applyCameraState();
-        tabletBridge.cancelAll(SystemClock.uptimeMillis());
-        releaseScreenTouches();
-        tabletBridge.resetIdentitySession();
-        connectedW = 0;
-        connectedH = 0;
-        applyConnectionConfig();
-        startNative(surface);
-        pushRefreshRate();
-        applyMicState();
-        applyAudioLatency();
-        applyAudioKeepalive();
-    }
-
-    private void syncScreenSizeToSurface() {
-        if (!surfaceReady || mNative == null || surfaceView == null)
-            return;
-        int width = surfaceView.getWidth();
-        int height = surfaceView.getHeight();
-        if (width <= 0 || height <= 0 || (width == viewWidth && height == viewHeight))
-            return;
-        viewWidth = width;
-        viewHeight = height;
-        mNative.setScreenSize(width, height);
-        updateDisplayRotation();
-        updateTouchpadBounds(null);
-        scheduleReconnect(surfaceView.getHolder());
     }
 
     private final Handler lifecycleHandler = new Handler(Looper.getMainLooper());
@@ -736,7 +470,8 @@ public class MainActivity extends Activity
     // window with no Intent override resolves its socket from the saved pref, which
     // the user can change in Settings, so re-key whenever it may have moved.
     private void registerWindow() {
-        String sock = resolveSocketPath();
+        if (sessionController == null) return;
+        String sock = sessionController.resolveSocketPath();
         if (sock.equals(mRegisteredSocket)) return;
         if (mRegisteredSocket != null)
             sWindowsBySocket.remove(mRegisteredSocket, this);
@@ -753,6 +488,36 @@ public class MainActivity extends Activity
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        settingsStore = AppSettingsStore.from(this);
+        sessionController = new DisplaySessionController(new DisplaySessionController.Host() {
+            @Override public Activity getActivity() { return MainActivity.this; }
+            @Override public SurfaceView getSurfaceView() { return surfaceView; }
+            @Override public boolean isSecondaryWindow() { return MainActivity.this instanceof SecondaryActivity; }
+            @Override public boolean isSurfaceReady() { return surfaceReady; }
+            @Override public boolean isDisplayFailed() { return displayFailed; }
+            @Override public int getViewWidth() { return viewWidth; }
+            @Override public int getViewHeight() { return viewHeight; }
+            @Override public void setViewSize(int width, int height) {
+                viewWidth = width;
+                viewHeight = height;
+            }
+            @Override public void onDisplayRotationNeeded() { updateDisplayRotation(); }
+            @Override public void onBeforeReconnect() {
+                pointerController.ensurePointerPosition();
+                applyCameraState();
+                tabletBridge.cancelAll(SystemClock.uptimeMillis());
+                releaseScreenTouches();
+                tabletBridge.resetIdentitySession();
+            }
+            @Override public void onAfterReconnect() {
+                applyMicState();
+                applyAudioLatency();
+                applyAudioKeepalive();
+            }
+            @Override public void onTouchpadBoundsUpdate() { updateTouchpadBounds(null); }
+            @Override public void onWindowRegistrationNeeded() { registerWindow(); }
+        }, settingsStore, lifecycleHandler);
+
         setupMediaAudio();
 
         // Apply the launch parameters: socket path (overrides the saved pref) and
@@ -762,16 +527,16 @@ public class MainActivity extends Activity
         if (launch != null) {
             String sock = launch.getStringExtra(EXTRA_SOCKET_PATH);
             if (sock != null && !sock.trim().isEmpty())
-                mSocketOverride = sock.trim();
+                sessionController.setSocketOverride(sock.trim());
             String name = launch.getStringExtra(EXTRA_WINDOW_NAME);
             if (name != null && !name.trim().isEmpty())
                 mWindowName = name.trim();
-            applyContainerIntent(launch);
+            sessionController.applyContainerIntent(launch);
         }
 
         // Skip opening a duplicate: if another live window already targets this
         // socket, bring it to the front and drop this (freshly spawned) task.
-        MainActivity existing = sWindowsBySocket.get(resolveSocketPath());
+        MainActivity existing = sWindowsBySocket.get(sessionController.resolveSocketPath());
         if (existing != null && existing != this && !existing.isFinishing()) {
             ActivityManager am = getSystemService(ActivityManager.class);
             if (am != null) am.moveTaskToFront(existing.getTaskId(), 0);
@@ -779,11 +544,7 @@ public class MainActivity extends Activity
             return;
         }
 
-        // Bind to DisplaySessionService (ForegroundService) which owns wc_core across
-        // Activity lifecycle transitions and Recents swipe-aways.
-        Intent sessionIntent = new Intent(this, DisplaySessionService.class);
-        startForegroundService(sessionIntent);
-        mSessionBound = bindService(sessionIntent, mSessionConnection, BIND_AUTO_CREATE);
+        sessionController.bind();
         setTaskDescription(new ActivityManager.TaskDescription(mWindowName));
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -870,24 +631,28 @@ public class MainActivity extends Activity
         mRoot = root;
         mDensity = getResources().getDisplayMetrics().density;
 
-        SharedPreferences hudPrefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        SharedPreferences hudPrefs = settingsStore.raw();
         mHudOverlay = new com.anland.consumer.hud.HudOverlayView(this, hudPrefs,
                 new com.anland.consumer.hud.HudOverlayView.HudHost() {
             @Override public void sendKey(int action, int evdevCode) {
-                if (mNative != null) mNative.sendKey(action, evdevCode);
+                Native n = getNative();
+                if (n != null) n.sendKey(action, evdevCode);
             }
             @Override public void sendTextInput(byte[] utf8) {
-                if (mNative != null) mNative.sendTextInput(utf8);
+                Native n = getNative();
+                if (n != null) n.sendTextInput(utf8);
             }
             @Override public void sendMouseMotion(float dx, float dy) {
                 pointerController.sendCapturedTouchpadMotion(dx, dy);
             }
             @Override public void sendMouseButton(int button, boolean pressed) {
-                if (mNative != null) mNative.sendMouseButton(button, pressed);
+                Native n = getNative();
+                if (n != null) n.sendMouseButton(button, pressed);
             }
 
             @Override public void sendMouseScroll(int axis, float value) {
-                if (mNative != null) mNative.sendMouseScroll(axis, value);
+                Native n = getNative();
+                if (n != null) n.sendMouseScroll(axis, value);
             }
             @Override public void toggleSystemKeyboard() {
             }
@@ -907,7 +672,7 @@ public class MainActivity extends Activity
                 if (mRoot != null) relayout();
             }
             @Override public boolean isNativeReady() {
-                return mNative != null && surfaceReady;
+                return getNative() != null && surfaceReady;
             }
             @Override public void onEditModeExited() {}
         });
@@ -926,25 +691,30 @@ public class MainActivity extends Activity
         virtualKeyboardView.setOnKeyEventListener(new VirtualKeyboardView.OnKeyEventListener() {
             @Override
             public void onKeyDown(int scanCode) {
-                if (mNative != null) mNative.sendKey(0, scanCode);
+                Native n = getNative();
+                if (n != null) n.sendKey(0, scanCode);
             }
             @Override
             public void onKeyUp(int scanCode) {
-                if (mNative != null) mNative.sendKey(1, scanCode);
+                Native n = getNative();
+                if (n != null) n.sendKey(1, scanCode);
             }
             @Override
             public void onTextInput(String text) {
-                if (mNative != null && text != null && !text.isEmpty()) {
-                    mNative.sendTextInput(text.getBytes(StandardCharsets.UTF_8));
+                Native n = getNative();
+                if (n != null && text != null && !text.isEmpty()) {
+                    n.sendTextInput(text.getBytes(StandardCharsets.UTF_8));
                 }
             }
             @Override
             public void onScroll(float dy) {
-                if (mNative != null) mNative.sendMouseScroll(0, -dy * 0.5f);
+                Native n = getNative();
+                if (n != null) n.sendMouseScroll(0, -dy * 0.5f);
             }
             @Override
             public void onClipboardPush() {
-                if (clipboard != null && clipboard.forcePushClipboard()) {
+                Clipboard cb = getClipboard();
+                if (cb != null && cb.forcePushClipboard()) {
                     android.widget.Toast.makeText(MainActivity.this,
                             R.string.hud_clip_pushed, android.widget.Toast.LENGTH_SHORT).show();
                 } else {
@@ -954,7 +724,8 @@ public class MainActivity extends Activity
             }
             @Override
             public void onClipboardPull() {
-                if (clipboard != null && clipboard.applyRemoteClipboard()) {
+                Clipboard cb = getClipboard();
+                if (cb != null && cb.applyRemoteClipboard()) {
                     android.widget.Toast.makeText(MainActivity.this,
                             R.string.hud_clip_pulled, android.widget.Toast.LENGTH_SHORT).show();
                 } else {
@@ -981,8 +752,8 @@ public class MainActivity extends Activity
                     + " (was " + oldW + "x" + oldH + ")");
             if (newW != oldW || newH != oldH) {
                 relayout();
-                if (surfaceReady && mNative != null && surfaceView != null) {
-                    v.post(this::syncScreenSizeToSurface);
+                if (surfaceReady && getNative() != null && surfaceView != null && sessionController != null) {
+                    v.post(sessionController::syncScreenSizeToSurface);
                 }
                 if (virtualKeyboardView != null
                         && virtualKeyboardView.getVisibility() == View.VISIBLE) {
@@ -1009,12 +780,11 @@ public class MainActivity extends Activity
         setupCursorHiding();
 
         // ===== 加载触摸板设置 =====
-        switchSessionIfNeeded();
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        isTouchpadMode = prefs.getBoolean(KEY_TOUCHPAD_MODE, false);
+        sessionController.switchSessionIfNeeded();
+        isTouchpadMode = settingsStore.isTouchpadMode();
         screenTouchpad = new Touchpad(this, new TouchpadOutput(true), true);
         pointerController.initTouchpad(new Touchpad(this, new TouchpadOutput(false), false));
-        applyTouchpadPrefs(prefs);
+        applyTouchpadPrefs(settingsStore.raw());
         updateDisplayRotation();
         // Never starts a session by itself: the user has to enable it in Settings
         // and press the key they bound to it.
@@ -1053,13 +823,12 @@ public class MainActivity extends Activity
         if (isFinishing() || isDestroyed()) {
             return;
         }
-        switchSessionIfNeeded();
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        if (prefs.getBoolean(KEY_KEEPALIVE_GUIDE_SHOWN, false)) {
+        if (sessionController != null) sessionController.switchSessionIfNeeded();
+        if (settingsStore.isKeepaliveGuideShown()) {
             return;
         }
         SettingsActivity.showKeepaliveGuideDialog(this, () ->
-                prefs.edit().putBoolean(KEY_KEEPALIVE_GUIDE_SHOWN, true).apply());
+                settingsStore.setKeepaliveGuideShown(true));
     }
 
     // ADDED: Helper to position virtual keyboard at bottom-center
@@ -1116,7 +885,7 @@ public class MainActivity extends Activity
             return;
         }
         float x = (parentW - w) / 2f;
-        float y = parentH - h - M3.dp(this, 50);
+        float y = parentH - h - Math.round(50 * mDensity);
         // Clamp to visible area.
         x = Math.max(0, Math.min(x, parentW - w));
         y = Math.max(0, Math.min(y, parentH - h));
@@ -1165,28 +934,32 @@ public class MainActivity extends Activity
 
         @Override
         public void onScroll(int axis, float value) {
-            if (mNative != null)
-                mNative.sendMouseScroll(axis, value);
+            Native n = getNative();
+            if (n != null)
+                n.sendMouseScroll(axis, value);
         }
 
         @Override
         public void onButton(int button, boolean pressed) {
-            if (mNative != null)
-                mNative.sendMouseButton(button, pressed);
+            Native n = getNative();
+            if (n != null)
+                n.sendMouseButton(button, pressed);
         }
 
         @Override
         public void onTouch(int action, int pointerId, float x, float y) {
-            if (mNative == null)
+            Native n = getNative();
+            if (n == null)
                 return;
             float[] coords = convertToNativeCoords(x, y);
-            mNative.sendTouch(action, coords[0], coords[1], pointerId);
+            n.sendTouch(action, coords[0], coords[1], pointerId);
         }
 
         @Override
         public void onTouchFrame() {
-            if (mNative != null)
-                mNative.sendTouchFrame();
+            Native n = getNative();
+            if (n != null)
+                n.sendTouchFrame();
         }
 
         @Override
@@ -1283,21 +1056,25 @@ public class MainActivity extends Activity
     }
 
     private float pointerOriginX() {
-        return autoStretch ? 0f : surfaceOffsetX;
+        boolean stretch = sessionController == null || sessionController.isAutoStretch();
+        return stretch ? 0f : surfaceOffsetX;
     }
 
     private float pointerOriginY() {
-        return autoStretch ? 0f : surfaceOffsetY;
+        boolean stretch = sessionController == null || sessionController.isAutoStretch();
+        return stretch ? 0f : surfaceOffsetY;
     }
 
     private float pointerScaleX() {
-        return (customScreenWidth > 0 && pointerViewWidth() > 0)
-                ? (float) customScreenWidth / pointerViewWidth() : 1.0f;
+        int customW = sessionController != null ? sessionController.getCustomScreenWidth() : 0;
+        return (customW > 0 && pointerViewWidth() > 0)
+                ? (float) customW / pointerViewWidth() : 1.0f;
     }
 
     private float pointerScaleY() {
-        return (customScreenHeight > 0 && pointerViewHeight() > 0)
-                ? (float) customScreenHeight / pointerViewHeight() : 1.0f;
+        int customH = sessionController != null ? sessionController.getCustomScreenHeight() : 0;
+        return (customH > 0 && pointerViewHeight() > 0)
+                ? (float) customH / pointerViewHeight() : 1.0f;
     }
 
     /*
@@ -1368,23 +1145,8 @@ public class MainActivity extends Activity
             if (virtualKeyboardView.getVisibility() == View.VISIBLE)
                 virtualKeyboardView.post(this::positionVirtualKeyboard);
         }
-        switchSessionIfNeeded();
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        autoStretch = prefs.getBoolean(KEY_AUTO_STRETCH, true);
-        int newCustomW = prefs.getInt("custom_width", 0);
-        int newCustomH = prefs.getInt("custom_height", 0);
-        int newScale120 = prefs.getInt(SettingsActivity.KEY_DISPLAY_SCALE_120, 120);
-        if (mNative != null) {
-            if (newCustomW != customScreenWidth || newCustomH != customScreenHeight) {
-                customScreenWidth = newCustomW;
-                customScreenHeight = newCustomH;
-                mNative.setCustomResolution(customScreenWidth, customScreenHeight);
-            }
-            if (newScale120 != displayScale120) {
-                displayScale120 = newScale120;
-                mNative.setDisplayScale(displayScale120);
-            }
-        }
+        sessionController.switchSessionIfNeeded();
+        sessionController.syncDisplayPreferences();
         relayout();
 
         setupFullscreen();
@@ -1400,24 +1162,26 @@ public class MainActivity extends Activity
         if (surfaceReady) {
             int width = surfaceView.getWidth();
             int height = surfaceView.getHeight();
-            if (width > 0 && height > 0) {
+            Native n = getNative();
+            if (width > 0 && height > 0 && n != null) {
                 viewWidth = width;
                 viewHeight = height;
-                mNative.setScreenSize(width, height);
+                n.setScreenSize(width, height);
             }
-            if (connectedW != viewWidth || connectedH != viewHeight) {
-                cancelPendingReconnect();
-                reconnectNow(surfaceView.getHolder().getSurface());
+            if (sessionController.getConnectedWidth() != viewWidth
+                    || sessionController.getConnectedHeight() != viewHeight) {
+                sessionController.cancelPendingReconnect();
+                sessionController.reconnectNow(surfaceView.getHolder().getSurface());
             }
-            pushRefreshRate();
+            sessionController.pushRefreshRate();
             applyMicState();
             applyAudioLatency();
             applyAudioKeepalive();
         }
 
         // ===== 重新读取触摸板设置 =====
-        isTouchpadMode = prefs.getBoolean(KEY_TOUCHPAD_MODE, false);
-        applyTouchpadPrefs(prefs);
+        isTouchpadMode = settingsStore.isTouchpadMode();
+        applyTouchpadPrefs(settingsStore.raw());
         // A manual Back-key release lasts until the next click or lifecycle
         // transition. Returning from Settings starts a fresh capture session.
         pointerController.clearSuppressed();
@@ -1495,7 +1259,7 @@ public class MainActivity extends Activity
     @Override
     protected void onDestroy() {
         Log.i(TAG, "onDestroy: releasing native and immersive input");
-        cancelPendingReconnect();
+        if (sessionController != null) sessionController.cancelPendingReconnect();
         lifecycleHandler.removeCallbacks(delayedFocusStop);
         lifecycleHandler.removeCallbacks(delayedSurfaceStop);
         mResumed = false;
@@ -1518,19 +1282,9 @@ public class MainActivity extends Activity
         }
         // Detach only this Activity's callback reference; wc_core, audio, and camera
         // remain alive in DisplaySessionService for instant hot-restore.
-        if (mNative != null) {
-            mNative.setActivityTarget(null);
-            mNative = null;
+        if (sessionController != null) {
+            sessionController.unbind();
         }
-        clipboard = null;
-        if (mSessionService != null) {
-            mSessionService.removeSessionStateListener(mSessionStateListener);
-        }
-        if (mSessionBound) {
-            unbindService(mSessionConnection);
-            mSessionBound = false;
-        }
-        mSessionService = null;
         cameraInited = false;
         super.onDestroy();
     }
@@ -1544,8 +1298,7 @@ public class MainActivity extends Activity
      * onRequestPermissionsResult finishes the init.
      */
     private void applyCameraState() {
-        boolean want = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                .getBoolean(KEY_CAMERA_ENABLED, false);
+        boolean want = settingsStore.isCameraEnabled();
         if (!want) {
             if (cameraInited) {
                 CameraServices.nativeDestroyCameraService();
@@ -1564,39 +1317,37 @@ public class MainActivity extends Activity
         }
     }
 
-    /*
-     * Forward the mic only when the user enabled it AND RECORD_AUDIO is granted.
-     * If enabled but not yet granted, request it; onRequestPermissionsResult applies
-     * the result. Safe to call after every nativeStart (re)connect.
-     */
-    /* Push the speaker/mic latency presets to native (which forwards them to the
-     * producer's PipeWire nodes). Safe to call after every (re)connect and whenever
-     * the user changes a preset. */
     private void applyAudioLatency() {
-        switchSessionIfNeeded();
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        int speakerMs = prefs.getInt(KEY_SPEAKER_LATENCY_MS, 0);
-        int micMs = prefs.getInt(KEY_MIC_LATENCY_MS, 0);
-        mNative.setAudioLatency(speakerMs, micMs);
+        if (sessionController == null) return;
+        sessionController.switchSessionIfNeeded();
+        Native n = getNative();
+        if (n != null) {
+            n.setAudioLatency(settingsStore.getSpeakerLatencyMs(), settingsStore.getMicLatencyMs());
+        }
     }
 
     private void applyAudioKeepalive() {
-        switchSessionIfNeeded();
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        mNative.setAudioKeepalive(prefs.getBoolean(KEY_AUDIO_KEEPALIVE, false));
+        if (sessionController == null) return;
+        sessionController.switchSessionIfNeeded();
+        Native n = getNative();
+        if (n != null) {
+            n.setAudioKeepalive(settingsStore.isAudioKeepalive());
+        }
     }
 
     private void applyMicState() {
-        switchSessionIfNeeded();
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        boolean want = prefs.getBoolean(KEY_MIC_ENABLED, false);
+        if (sessionController == null) return;
+        sessionController.switchSessionIfNeeded();
+        Native n = getNative();
+        if (n == null) return;
+        boolean want = settingsStore.isMicEnabled();
         if (!want) {
-            mNative.setMicEnabled(false);
+            n.setMicEnabled(false);
             return;
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 == PackageManager.PERMISSION_GRANTED) {
-            mNative.setMicEnabled(true);
+            n.setMicEnabled(true);
         } else {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},
                                REQ_RECORD_AUDIO);
@@ -1610,12 +1361,12 @@ public class MainActivity extends Activity
         if (requestCode == REQ_RECORD_AUDIO) {
             boolean granted = grantResults.length > 0
                     && grantResults[0] == PackageManager.PERMISSION_GRANTED;
-            mNative.setMicEnabled(granted);
+            Native n = getNative();
+            if (n != null) n.setMicEnabled(granted);
         } else if (requestCode == REQ_CAMERA) {
             boolean granted = grantResults.length > 0
                     && grantResults[0] == PackageManager.PERMISSION_GRANTED;
-            if (granted && !cameraInited && getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                    .getBoolean(KEY_CAMERA_ENABLED, false)) {
+            if (granted && !cameraInited && settingsStore.isCameraEnabled()) {
                 CameraServices.nativeInitCameraService(this);
                 cameraInited = true;
             }
@@ -1632,19 +1383,24 @@ public class MainActivity extends Activity
         lifecycleHandler.removeCallbacks(delayedSurfaceStop);
         viewWidth = width;
         viewHeight = height;
-        if (width > 0 && height > 0 && mNative != null)
-            mNative.setScreenSize(width, height);
+        Native n = getNative();
+        if (width > 0 && height > 0 && n != null)
+            n.setScreenSize(width, height);
         updateDisplayRotation();
         pointerController.ensurePointerPosition();
         surfaceReady = true;
-        scheduleReconnect(holder);
+        if (sessionController != null) {
+            sessionController.scheduleReconnect(holder);
+        }
         scheduleAutomaticImmersiveEntry();
 
         // ===== 更新屏幕尺寸并重置平滑状态 =====
         updateTouchpadBounds(null);
         if (mRoot != null) {
             mRoot.post(pointerController::syncPointerCapture);
-            mRoot.postDelayed(this::syncScreenSizeToSurface, 500L);
+            if (sessionController != null) {
+                mRoot.postDelayed(sessionController::syncScreenSizeToSurface, 500L);
+            }
         }
     }
 
@@ -1687,7 +1443,9 @@ public class MainActivity extends Activity
                     positionVirtualKeyboard();
                 }
             });
-            mRoot.postDelayed(this::syncScreenSizeToSurface, 400L);
+            if (sessionController != null) {
+                mRoot.postDelayed(sessionController::syncScreenSizeToSurface, 400L);
+            }
         } else {
             relayout();
         }
@@ -1708,7 +1466,9 @@ public class MainActivity extends Activity
                 else
                     relayout();
             });
-            mRoot.postDelayed(this::syncScreenSizeToSurface, 200L);
+            if (sessionController != null) {
+                mRoot.postDelayed(sessionController::syncScreenSizeToSurface, 200L);
+            }
         } else {
             relayout();
         }
@@ -1751,32 +1511,27 @@ public class MainActivity extends Activity
         if (mHudOverlay == null) return;
         boolean keyboardUp = virtualKeyboardView != null
                 && virtualKeyboardView.getVisibility() == View.VISIBLE;
-        switchSessionIfNeeded();
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        boolean wantHud = prefs.getBoolean(KEY_USE_HUD_OVERLAY, true);
+        if (sessionController != null) sessionController.switchSessionIfNeeded();
+        boolean wantHud = settingsStore.isUseHudOverlay();
         mHudOverlay.setLayer(keyboardUp
                 ? com.anland.consumer.hud.HudOverlayView.LAYER_KEYBOARD
                 : com.anland.consumer.hud.HudOverlayView.LAYER_HUD);
         int next = wantHud ? View.VISIBLE : View.GONE;
         if (next == View.GONE && mHudOverlay.getVisibility() != View.GONE) {
-            // A widget hidden under the finger never sees its ACTION_UP, so the
-            // gesture has to be cancelled here instead of ending in limbo.
             grabbedTouchRouter.cancelOverlayTouches();
         }
         mHudOverlay.setVisibility(next);
     }
 
-    // Recompute the surface bottom margin from the current IME inset.
-    // Floating mode: the soft keyboard overlays the display, so the surface
-    // keeps its full size (target 0). Default mode: shrink it above the IME.
     private void relayout() {
         if (surfaceView == null) return;
         int target = mImeBottom;
+        boolean stretch = sessionController == null || sessionController.isAutoStretch();
 
         FrameLayout.LayoutParams lp =
             (FrameLayout.LayoutParams) surfaceView.getLayoutParams();
 
-        if (autoStretch) {
+        if (stretch) {
             boolean changed = lp.width != FrameLayout.LayoutParams.MATCH_PARENT
                     || lp.height != FrameLayout.LayoutParams.MATCH_PARENT
                     || lp.gravity != Gravity.NO_GRAVITY
@@ -1801,7 +1556,9 @@ public class MainActivity extends Activity
     }
 
     private void adjustSurfaceViewLayout(FrameLayout.LayoutParams lp, int bottomMargin) {
-        if (customScreenWidth <= 0 || customScreenHeight <= 0 || mRoot == null) {
+        int customW = sessionController != null ? sessionController.getCustomScreenWidth() : 0;
+        int customH = sessionController != null ? sessionController.getCustomScreenHeight() : 0;
+        if (customW <= 0 || customH <= 0 || mRoot == null) {
             boolean changed = lp.width != FrameLayout.LayoutParams.MATCH_PARENT
                     || lp.height != FrameLayout.LayoutParams.MATCH_PARENT
                     || lp.gravity != Gravity.NO_GRAVITY
@@ -1831,7 +1588,7 @@ public class MainActivity extends Activity
         }
         int availH = Math.max(1, parentH - bottomMargin);
 
-        float customRatio = (float) customScreenWidth / customScreenHeight;
+        float customRatio = (float) customW / customH;
         float screenRatio = (float) parentW / availH;
 
         int surfaceW, surfaceH;
@@ -1861,7 +1618,7 @@ public class MainActivity extends Activity
 
         surfaceOffsetX = (parentW - surfaceW) / 2f;
         surfaceOffsetY = (availH - surfaceH) / 2f;
-        surfaceScale = (float) surfaceW / customScreenWidth;
+        surfaceScale = (float) surfaceW / customW;
     }
 
     private void toggleVirtualKeyboard() {
@@ -1936,7 +1693,7 @@ public class MainActivity extends Activity
      */
     @Override
     public void onGrabbedTouch(MotionEvent ev) {
-        if (mNative == null)
+        if (getNative() == null)
             return;
         grabbedTouchRouter.routeGrabbedTouch(ev);
     }
@@ -2009,20 +1766,23 @@ public class MainActivity extends Activity
 
     @Override
     public void sendKey(int action, int evdev) {
-        if (mNative != null)
-            mNative.sendKey(action, evdev);
+        Native n = getNative();
+        if (n != null)
+            n.sendKey(action, evdev);
     }
 
     @Override
     public void sendMouseButton(int button, boolean pressed) {
-        if (mNative != null)
-            mNative.sendMouseButton(button, pressed);
+        Native n = getNative();
+        if (n != null)
+            n.sendMouseButton(button, pressed);
     }
 
     @Override
     public void sendMouseScroll(int axis, float value) {
-        if (mNative != null)
-            mNative.sendMouseScroll(axis, value);
+        Native n = getNative();
+        if (n != null)
+            n.sendMouseScroll(axis, value);
     }
 
     @Override
@@ -2030,22 +1790,13 @@ public class MainActivity extends Activity
         tabletBridge.cancelAll(SystemClock.uptimeMillis());
         immersiveActive = active;
         if (active) {
-            // A manual start consumes a pending automatic attempt too. Its exit
-            // must not be undone by an availability retry already on the queue.
             automaticImmersive.cancel();
             lifecycleHandler.removeCallbacks(automaticImmersiveEntry);
-            immersiveHudTouch = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                    .getBoolean(ImmersiveMode.KEY_HUD_TOUCH, ImmersiveMode.DEFAULT_HUD_TOUCH);
-            // The pointer is grabbed at the evdev level for the whole session, so
-            // Android's capture is dropped for its duration. The user's "capture
-            // external pointer" setting is left alone and takes effect again as
-            // soon as the session ends.
+            immersiveHudTouch = settingsStore.isImmersiveHudTouch();
             pointerController.releasePointerCapture(false);
             syncOplusRefreshRatePolicy();
         } else {
             syncOplusRefreshRatePolicy();
-            // A control held through the grabbed stream will never get its
-            // ACTION_UP once Android owns the panel again.
             grabbedTouchRouter.cancelOverlayTouches();
             if (mRoot != null)
                 mRoot.post(pointerController::syncPointerCapture);
@@ -2053,59 +1804,10 @@ public class MainActivity extends Activity
     }
 
     private void syncOplusRefreshRatePolicy() {
-        boolean want = immersiveActive && mResumed && hasWindowFocus()
-                && isOplusRefreshRateLockEnabled();
-        if (want) {
-            OplusRefreshRateLease.acquire(this);
-            setPreferredMaxRefreshRate(true);
-        } else {
-            OplusRefreshRateLease.release(this);
-            setPreferredMaxRefreshRate(false);
+        if (sessionController != null) {
+            sessionController.syncOplusRefreshRatePolicy(
+                    immersiveActive, mResumed, hasWindowFocus());
         }
-    }
-
-    private void setPreferredMaxRefreshRate(boolean enable) {
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.M)
-            return;
-        android.view.Window window = getWindow();
-        if (window == null)
-            return;
-        android.view.WindowManager.LayoutParams lp = window.getAttributes();
-        int targetModeId = 0;
-        if (enable) {
-            android.view.Display display = getWindowManager().getDefaultDisplay();
-            if (display != null) {
-                android.view.Display.Mode current = display.getMode();
-                float bestRate = current != null ? current.getRefreshRate() : 0f;
-                int bestId = 0;
-                for (android.view.Display.Mode m : display.getSupportedModes()) {
-                    if (current != null
-                            && (m.getPhysicalWidth() != current.getPhysicalWidth()
-                                || m.getPhysicalHeight() != current.getPhysicalHeight())) {
-                        continue;
-                    }
-                    if (m.getRefreshRate() > bestRate) {
-                        bestRate = m.getRefreshRate();
-                        bestId = m.getModeId();
-                    }
-                }
-                if (bestId != 0) {
-                    targetModeId = bestId;
-                } else if (current != null) {
-                    targetModeId = current.getModeId();
-                }
-            }
-        }
-        if (lp.preferredDisplayModeId != targetModeId) {
-            lp.preferredDisplayModeId = targetModeId;
-            window.setAttributes(lp);
-        }
-    }
-
-    private boolean isOplusRefreshRateLockEnabled() {
-        return getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                .getBoolean(OplusRefreshRateLease.KEY_ENABLED,
-                        OplusRefreshRateLease.DEFAULT_ENABLED);
     }
 
     // ================================================================
@@ -2161,18 +1863,24 @@ public class MainActivity extends Activity
             if (action == MotionEvent.ACTION_HOVER_MOVE) {
                 float[] nativeCoords = convertToNativeCoords(event.getX(), event.getY());
                 pointerController.setPointerPosition(event.getX(), event.getY());
-                mNative.sendMouseMotion(nativeCoords[0], nativeCoords[1],
+                Native n = getNative();
+                if (n != null) {
+                    n.sendMouseMotion(nativeCoords[0], nativeCoords[1],
                                       event.getAxisValue(MotionEvent.AXIS_RELATIVE_X),
                                       event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y));
+                }
                 return true;
             }
             if (action == MotionEvent.ACTION_SCROLL) {
                 float vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL);
                 float hScroll = event.getAxisValue(MotionEvent.AXIS_HSCROLL);
-                if (vScroll != 0)
-                    mNative.sendMouseScroll(0, -vScroll * 10);
-                if (hScroll != 0)
-                    mNative.sendMouseScroll(1, hScroll * 10);
+                Native n = getNative();
+                if (n != null) {
+                    if (vScroll != 0)
+                        n.sendMouseScroll(0, -vScroll * 10);
+                    if (hScroll != 0)
+                        n.sendMouseScroll(1, hScroll * 10);
+                }
                 return true;
             }
             if (action == MotionEvent.ACTION_BUTTON_PRESS
@@ -2227,11 +1935,12 @@ public class MainActivity extends Activity
     };
 
     private void updateMouseButtonState(int currentBS) {
+        Native n = getNative();
         for (int[] btn : BUTTON_MAP) {
             boolean wasDown = (savedBS & btn[0]) != 0;
             boolean isDown  = (currentBS & btn[0]) != 0;
-            if (wasDown != isDown && mNative != null)
-                mNative.sendMouseButton(btn[1], isDown);
+            if (wasDown != isDown && n != null)
+                n.sendMouseButton(btn[1], isDown);
         }
         savedBS = currentBS;
     }
@@ -2287,9 +1996,10 @@ public class MainActivity extends Activity
     private void releaseAllMouseButtons() {
         if (savedBS == 0)
             return;
+        Native n = getNative();
         for (int[] btn : BUTTON_MAP) {
-            if ((savedBS & btn[0]) != 0 && mNative != null)
-                mNative.sendMouseButton(btn[1], false);
+            if ((savedBS & btn[0]) != 0 && n != null)
+                n.sendMouseButton(btn[1], false);
         }
         savedBS = 0;
     }
@@ -2342,7 +2052,10 @@ public class MainActivity extends Activity
         if (Float.isFinite(event.getX()) && Float.isFinite(event.getY())) {
             pointerController.setPointerPosition(event.getX(), event.getY());
         }
-        mNative.sendMouseMotion(nativeCoords[0], nativeCoords[1], dx, dy);
+        Native n = getNative();
+        if (n != null) {
+            n.sendMouseMotion(nativeCoords[0], nativeCoords[1], dx, dy);
+        }
 
         updateMouseButtonStateFromEvent(event);
         return true;
@@ -2350,9 +2063,11 @@ public class MainActivity extends Activity
 
     private float touchpadScrollScale() {
         float nativeScale;
-        if (autoStretch) {
-            nativeScale = (customScreenHeight > 0 && viewHeight > 0)
-                    ? (float) customScreenHeight / viewHeight : 0.5f;
+        boolean stretch = sessionController == null || sessionController.isAutoStretch();
+        int customH = sessionController != null ? sessionController.getCustomScreenHeight() : 0;
+        if (stretch) {
+            nativeScale = (customH > 0 && viewHeight > 0)
+                    ? (float) customH / viewHeight : 0.5f;
         } else {
             nativeScale = (surfaceScale > 0f) ? (1.0f / surfaceScale) : 0.5f;
         }
@@ -2361,6 +2076,8 @@ public class MainActivity extends Activity
     }
 
     private boolean handleTouchpadScroll(MotionEvent event) {
+        Native n = getNative();
+        if (n == null) return true;
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_MOVE) {
             float scrollX = 0f;
@@ -2374,12 +2091,12 @@ public class MainActivity extends Activity
             scrollY += event.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE);
             float scale = touchpadScrollScale();
             if (scrollY != 0f)
-                mNative.sendMouseScroll(0, scrollY * scale);
+                n.sendMouseScroll(0, scrollY * scale);
             if (scrollX != 0f)
-                mNative.sendMouseScroll(1, scrollX * scale);
+                n.sendMouseScroll(1, scrollX * scale);
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-            mNative.sendMouseScroll(0, 0f);
-            mNative.sendMouseScroll(1, 0f);
+            n.sendMouseScroll(0, 0f);
+            n.sendMouseScroll(1, 0f);
         }
         return true;
     }
@@ -2432,27 +2149,33 @@ public class MainActivity extends Activity
     }
     
     private float nativeScaleX() {
-        if (!autoStretch)
+        boolean stretch = sessionController == null || sessionController.isAutoStretch();
+        int customW = sessionController != null ? sessionController.getCustomScreenWidth() : 0;
+        if (!stretch)
             return 1.0f / surfaceScale;
-        return (customScreenWidth > 0 && viewWidth > 0)
-                ? (float) customScreenWidth / viewWidth : 1.0f;
+        return (customW > 0 && viewWidth > 0)
+                ? (float) customW / viewWidth : 1.0f;
     }
 
     private float nativeScaleY() {
-        if (!autoStretch)
+        boolean stretch = sessionController == null || sessionController.isAutoStretch();
+        int customH = sessionController != null ? sessionController.getCustomScreenHeight() : 0;
+        if (!stretch)
             return 1.0f / surfaceScale;
-        return (customScreenHeight > 0 && viewHeight > 0)
-                ? (float) customScreenHeight / viewHeight : 1.0f;
+        return (customH > 0 && viewHeight > 0)
+                ? (float) customH / viewHeight : 1.0f;
     }
 
     private float[] convertToNativeCoords(float x, float y) {
-        if (!autoStretch && customScreenWidth > 0 && surfaceScale == 1f
-                && mRoot != null && mRoot.getWidth() > 0 && mRoot.getWidth() != customScreenWidth) {
+        boolean stretch = sessionController == null || sessionController.isAutoStretch();
+        int customW = sessionController != null ? sessionController.getCustomScreenWidth() : 0;
+        if (!stretch && customW > 0 && surfaceScale == 1f
+                && mRoot != null && mRoot.getWidth() > 0 && mRoot.getWidth() != customW) {
             relayout();
         }
         float scaleX = nativeScaleX();
         float scaleY = nativeScaleY();
-        if (autoStretch) {
+        if (stretch) {
             return new float[]{x * scaleX, y * scaleY};
         }
         return new float[]{(x - surfaceOffsetX) * scaleX, (y - surfaceOffsetY) * scaleY};
