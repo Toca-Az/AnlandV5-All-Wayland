@@ -523,6 +523,12 @@ struct DisplayDestroyGuard {
 
 }  // namespace wc
 
+struct AllocClientSession {
+    wc_core* core{nullptr};
+    wc::UniqueFd fd{};
+    wl_event_source* source{nullptr};
+};
+
 struct wc_core {
     /* Destruction order invariant (reverse of declaration order):
      * 1) protocol managers & renderer destroy/join worker threads first,
@@ -551,6 +557,7 @@ struct wc_core {
     std::string alloc_socket_path{};
     wc::UniqueFd alloc_listen_fd{};
     wl_event_source* alloc_listen_source{nullptr};
+    std::vector<AllocClientSession*> alloc_sessions{};
 
     wc::WakeupEventFd wakeup{};
     wl_event_source* wakeup_source{nullptr};
@@ -562,7 +569,7 @@ struct wc_core {
     std::vector<wc::PendingTextPayload> text_queue{};
 
     std::thread loop_thread{};
-    std::thread::id loop_thread_id{};
+    std::atomic<std::thread::id> loop_thread_id{};
     std::atomic<bool> running{false};
     std::atomic<bool> stop_requested{false};
     std::vector<wc_fd_watch_t*> fd_watches{};

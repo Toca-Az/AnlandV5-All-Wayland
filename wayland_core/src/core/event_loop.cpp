@@ -480,12 +480,6 @@ int on_wakeup_event(int /*fd*/, uint32_t /*mask*/, void* data) noexcept {
     return 0;
 }
 
-struct AllocClientSession {
-    wc_core* core{nullptr};
-    wc::UniqueFd fd{};
-    wl_event_source* source{nullptr};
-};
-
 void handle_alloc_client_request(wc_core* core, int cfd) noexcept {
     uint64_t req_bytes = 0;
     ssize_t n = ::recv(cfd, &req_bytes, sizeof(req_bytes), MSG_DONTWAIT);
@@ -533,8 +527,13 @@ int on_alloc_client_readable(int /*fd*/, uint32_t /*mask*/, void* data) noexcept
         wl_event_source_remove(sess->source);
         sess->source = nullptr;
     }
-    if (sess->core != nullptr && sess->fd.valid()) {
-        handle_alloc_client_request(sess->core, sess->fd.get());
+    if (sess->core != nullptr) {
+        auto& sessions = sess->core->alloc_sessions;
+        auto it = std::remove(sessions.begin(), sessions.end(), sess);
+        sessions.erase(it, sessions.end());
+        if (sess->fd.valid()) {
+            handle_alloc_client_request(sess->core, sess->fd.get());
+        }
     }
     delete sess;
     return 0;
@@ -564,16 +563,21 @@ int on_alloc_listen_event(int listen_fd, uint32_t /*mask*/, void* data) noexcept
             continue;
         }
         if (pn < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && core->loop != nullptr) {
-            auto* sess = new (std::nothrow) AllocClientSession();
-            if (sess != nullptr) {
-                sess->core = core;
-                sess->fd = std::move(owned_cfd);
-                sess->source = wl_event_loop_add_fd(
-                    core->loop, sess->fd.get(),
-                    WL_EVENT_READABLE | WL_EVENT_HANGUP | WL_EVENT_ERROR,
-                    on_alloc_client_readable, sess);
-                if (sess->source == nullptr) {
-                    delete sess;
+            constexpr size_t kMaxAllocSessions = 16U;
+            if (core->alloc_sessions.size() < kMaxAllocSessions) {
+                auto* sess = new (std::nothrow) AllocClientSession();
+                if (sess != nullptr) {
+                    sess->core = core;
+                    sess->fd = std::move(owned_cfd);
+                    sess->source = wl_event_loop_add_fd(
+                        core->loop, sess->fd.get(),
+                        WL_EVENT_READABLE | WL_EVENT_HANGUP | WL_EVENT_ERROR,
+                        on_alloc_client_readable, sess);
+                    if (sess->source == nullptr) {
+                        delete sess;
+                    } else {
+                        core->alloc_sessions.push_back(sess);
+                    }
                 }
             }
         }
@@ -615,7 +619,7 @@ void setup_alloc_socket(wc_core* core) noexcept {
 }
 
 void event_loop_thread_main(wc_core* core) noexcept {
-    core->loop_thread_id = std::this_thread::get_id();
+    core->loop_thread_id.store(std::this_thread::get_id(), std::memory_order_release);
     while (!core->stop_requested.load(std::memory_order_acquire)) {
         wl_display_flush_clients(core->display);
         int rc = wl_event_loop_dispatch(core->loop, -1);
@@ -907,6 +911,16 @@ WC_EXPORT void wc_destroy(wc_core_t* core) {
         core->alloc_listen_source = nullptr;
     }
     core->alloc_listen_fd.reset();
+    for (AllocClientSession* sess : core->alloc_sessions) {
+        if (sess != nullptr) {
+            if (sess->source != nullptr) {
+                wl_event_source_remove(sess->source);
+                sess->source = nullptr;
+            }
+            delete sess;
+        }
+    }
+    core->alloc_sessions.clear();
     if (!core->alloc_socket_path.empty()) {
         (void)::unlink(core->alloc_socket_path.c_str());
         core->alloc_socket_path.clear();
@@ -988,7 +1002,7 @@ WC_EXPORT void wc_stop(wc_core_t* core) {
     if (core->loop_thread.joinable()) {
         core->loop_thread.join();
     }
-    core->loop_thread_id = std::thread::id{};
+    core->loop_thread_id.store(std::thread::id{}, std::memory_order_release);
     core->running.store(false, std::memory_order_release);
 }
 
@@ -1196,7 +1210,7 @@ WC_EXPORT wc_fd_watch_t* wc_watch_fd(wc_core_t* core,
     watch->userdata = userdata;
 
     if (!core->running.load(std::memory_order_acquire) ||
-        std::this_thread::get_id() == core->loop_thread_id) {
+        std::this_thread::get_id() == core->loop_thread_id.load(std::memory_order_acquire)) {
         if (attach_fd_watch(core, watch) != WC_OK) {
             delete watch;
             return nullptr;
@@ -1221,7 +1235,7 @@ WC_EXPORT wc_status_t wc_update_watch_fd(wc_core_t* core,
         return WC_ERR_INVALID_ARG;
     }
     if (!core->running.load(std::memory_order_acquire) ||
-        std::this_thread::get_id() == core->loop_thread_id) {
+        std::this_thread::get_id() == core->loop_thread_id.load(std::memory_order_acquire)) {
         return update_fd_watch(watch, mask);
     }
     wc::CoreCommand cmd{};
@@ -1236,7 +1250,7 @@ WC_EXPORT void wc_unwatch_fd(wc_core_t* core, wc_fd_watch_t* watch) {
         return;
     }
     if (!core->running.load(std::memory_order_acquire) ||
-        std::this_thread::get_id() == core->loop_thread_id) {
+        std::this_thread::get_id() == core->loop_thread_id.load(std::memory_order_acquire)) {
         detach_fd_watch(core, watch);
         return;
     }
