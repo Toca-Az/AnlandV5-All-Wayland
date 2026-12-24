@@ -113,21 +113,20 @@ public final class HudTouchpadView extends View {
         float density = getResources().getDisplayMetrics().density;
         float w = getWidth();
         float h = getHeight();
-        float corner = (mModel.cornerRadiusDp > 0 ? mModel.cornerRadiusDp : 18f) * density;
+        float corner = mModel.cornerRadiusDp > 0 ? mModel.cornerRadiusDp * density : 0f;
         mBounds.set(2, 2, w - 2, h - 2);
 
-        // 1. Steam Deck Square Matte Surface with Rounded Corners
+        // 1. Flat Neutral Slate Surface
         mPaint.setStyle(Paint.Style.FILL);
-        int baseBg = mModel.bgColor != 0 ? mModel.bgColor : 0xFF424242;
+        int baseBg = mModel.bgColor != 0 ? mModel.bgColor : 0xBA3B3F4A;
         int variant = mModel.styleVariant; // 0=Precision Matte, 1=Laptop Trackpad, 2=Glass Outline
 
         if (variant == 2) {
             mPaint.setColor(0x00000000);
         } else {
-            int targetCol = mIsTouching ? 0xFFA39CB8 : baseBg;
-            int origAlpha = (targetCol >>> 24);
+            int origAlpha = (baseBg >>> 24);
             int finalAlpha = Math.round(mModel.opacity * origAlpha);
-            mPaint.setColor((targetCol & 0x00FFFFFF) | (finalAlpha << 24));
+            mPaint.setColor((baseBg & 0x00FFFFFF) | (finalAlpha << 24));
         }
         canvas.drawRoundRect(mBounds, corner, corner, mPaint);
 
@@ -135,18 +134,18 @@ public final class HudTouchpadView extends View {
         if (mModel.borderStrokeWidthDp > 0) {
             mPaint.setStyle(Paint.Style.STROKE);
             mPaint.setStrokeWidth(Math.max(1, Math.round(mModel.borderStrokeWidthDp * density)));
-            mPaint.setColor(mModel.borderColor);
+            mPaint.setColor(mIsTouching ? 0xFFB87BFF : mModel.borderColor);
             canvas.drawRoundRect(mBounds, corner, corner, mPaint);
         }
 
-        // 3. Inner Tactile Recessed Boundary (Only in Precision Matte)
+        // 3. Inner Recessed Boundary (Only in Precision Matte)
         if (variant == 0) {
             float inset = 6f * density;
             RectF innerBounds = new RectF(mBounds.left + inset, mBounds.top + inset, mBounds.right - inset, mBounds.bottom - inset);
-            float innerCorner = Math.max(4f * density, corner - inset * 0.7f);
+            float innerCorner = corner > 0 ? Math.max(0f, corner - inset * 0.7f) : 0f;
             mPaint.setStyle(Paint.Style.STROKE);
             mPaint.setStrokeWidth(Math.max(1, Math.round(1.0f * density)));
-            mPaint.setColor(mIsTouching ? 0x55A39CB8 : 0x22FFFFFF);
+            mPaint.setColor(mIsTouching ? 0x88B87BFF : 0x22FFFFFF);
             canvas.drawRoundRect(innerBounds, innerCorner, innerCorner, mPaint);
         }
 

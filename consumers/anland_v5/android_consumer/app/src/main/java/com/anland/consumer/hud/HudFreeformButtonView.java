@@ -6,6 +6,7 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.HapticFeedbackConstants;
@@ -87,9 +88,9 @@ public final class HudFreeformButtonView extends View {
         this.mModel = model;
         this.mListener = listener;
 
-        mTextPaint.setColor(Color.WHITE);
+        mTextPaint.setColor(0xFFF5F2F8);
         mTextPaint.setTextAlign(Paint.Align.CENTER);
-        mTextPaint.setFakeBoldText(true);
+        mTextPaint.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
     }
 
     public void setInEditMode(boolean editMode) {
@@ -202,18 +203,18 @@ public final class HudFreeformButtonView extends View {
         if (mModel.borderStrokeWidthDp > 0) {
             mPaint.setStyle(Paint.Style.STROKE);
             mPaint.setStrokeWidth(Math.max(1, Math.round(mModel.borderStrokeWidthDp * density)));
-            mPaint.setColor(mModel.borderColor);
+            mPaint.setColor(mIsPressed ? 0xFFB87BFF : mModel.borderColor);
             canvas.drawPath(mPath, mPaint);
         }
 
         // Text or Icon
         if (mModel.iconId != null && !HudVectorIcons.ICON_NONE.equals(mModel.iconId) && !mModel.iconId.isEmpty()) {
-            mPaint.setColor(mIsPressed ? 0xFF11111B : mModel.textColor);
+            mPaint.setColor(mIsPressed ? 0xFFFFFFFF : mModel.textColor);
             float iconSize = Math.min(w, h) * 0.46f;
             HudVectorIcons.drawIcon(canvas, mModel.iconId, w * 0.5f, h * 0.5f, iconSize, mPaint);
         } else {
             // Text with auto font scaling and alignment
-            mTextPaint.setColor(mIsPressed ? 0xFF11111B : mModel.textColor);
+            mTextPaint.setColor(mIsPressed ? 0xFFFFFFFF : mModel.textColor);
             String label = mModel.label != null ? mModel.label : "BTN";
             float maxTextWidth = w - 16 * density;
             float textSize = Math.min(w, h) * 0.35f;
@@ -238,11 +239,12 @@ public final class HudFreeformButtonView extends View {
             canvas.drawText(label, textX, textY, mTextPaint);
         }
 
-        // Secondary popup glyph dot if configured
+        // Secondary popup drafting square index mark if configured
         if (mModel.popupAction != null) {
             mPaint.setStyle(Paint.Style.FILL);
-            mPaint.setColor(0xCC80DEEA);
-            canvas.drawCircle(w - 7 * density, 7 * density, 2.5f * density, mPaint);
+            mPaint.setColor(mIsPressed ? 0xFFFFFFFF : 0xCCFFFFFF);
+            float sz = 3.5f * density;
+            canvas.drawRect(w - 5f * density - sz, 5f * density, w - 5f * density, 5f * density + sz, mPaint);
         }
     }
 

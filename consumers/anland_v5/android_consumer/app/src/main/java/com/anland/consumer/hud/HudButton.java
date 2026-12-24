@@ -59,15 +59,15 @@ public final class HudButton {
     public static final int CORNER_NONE = 8;
     public int cornerShape = CORNER_ALL;
 
-    public int cornerRadiusDp = 8;
+    public int cornerRadiusDp = 0;
     public float opacity = 0.85f;
 
-    // Styling colors (ARGB hex)
-    public int bgColor = 0xFF424242; // Alight Motion dark charcoal C23C479
-    public int textColor = 0xFFFFFFFF;
-    public int activeColor = 0xFFA39CB8; // Lilac pastel C23C479
+    // Styling colors (ARGB hex) — Clean Neutral Slate (Zero-Mud)
+    public int bgColor = 0xBA3B3F4A; // Clean cool mid-tone slate translucent
+    public int textColor = 0xFFF8FAFC;
+    public int activeColor = 0xFF7B2CBF; // Vivid Economist Violet active state
     public int borderStrokeWidthDp = 1;  // 0 = none, 1..10 dp
-    public int borderColor = 0xFFFFFFFF; // Clean white border default
+    public int borderColor = 0x99DCE0E8; // Crisp light silver hairline
     public String iconId = null;         // Pure vector icon identifier (e.g. "save", "copy", "up"...)
     public int styleVariant = 0;         // Widget-specific visual variant (0=default/minimal, 1=classic/matte, 2=outline/glass)
 
@@ -234,13 +234,13 @@ public final class HudButton {
         b.widthDp = obj.optInt("width_dp", 64);
         b.heightDp = obj.optInt("height_dp", 40);
         b.cornerShape = obj.optInt("corner_shape", CORNER_ALL);
-        b.cornerRadiusDp = obj.optInt("corner_radius_dp", 8);
+        b.cornerRadiusDp = obj.optInt("corner_radius_dp", 0);
         b.opacity = (float) obj.optDouble("opacity", 0.85);
-        b.bgColor = obj.optInt("bg_color", 0xFF424242);
-        b.textColor = obj.optInt("text_color", 0xFFFFFFFF);
-        b.activeColor = obj.optInt("active_color", 0xFFA39CB8);
+        b.bgColor = obj.optInt("bg_color", 0xBA3B3F4A);
+        b.textColor = obj.optInt("text_color", 0xFFF8FAFC);
+        b.activeColor = obj.optInt("active_color", 0xFF7B2CBF);
         b.borderStrokeWidthDp = obj.optInt("border_stroke_width_dp", 1);
-        b.borderColor = obj.optInt("border_color", 0xFFFFFFFF);
+        b.borderColor = obj.optInt("border_color", 0x99DCE0E8);
         if (obj.has("icon_id")) b.iconId = obj.optString("icon_id", null);
         b.styleVariant = obj.optInt("style_variant", 0);
         b.textAlign = obj.optInt("text_align", ALIGN_CENTER);
@@ -291,6 +291,27 @@ public final class HudButton {
         }
 
         return b;
+    }
+
+    /** Restyle an existing button (and any group children) to the Flat Pewter theme without altering geometry or bindings. */
+    public static void applyFlatPewterStyle(HudButton b) {
+        if (b == null) return;
+        if (!WIDGET_DPAD.equals(b.widgetType) && !WIDGET_TRACKPOINT.equals(b.widgetType)) {
+            b.cornerRadiusDp = 0;
+        }
+        if (b.opacity <= 0.15f) {
+            b.opacity = 0.85f;
+        }
+        b.bgColor = 0xBA3B3F4A;
+        b.textColor = 0xFFF8FAFC;
+        b.activeColor = 0xFF7B2CBF;
+        b.borderStrokeWidthDp = 1;
+        b.borderColor = 0x99DCE0E8;
+        if (b.children != null) {
+            for (HudButton child : b.children) {
+                applyFlatPewterStyle(child);
+            }
+        }
     }
 
     /** True for the on-screen KB key: tapping it toggles the virtual keyboard. */

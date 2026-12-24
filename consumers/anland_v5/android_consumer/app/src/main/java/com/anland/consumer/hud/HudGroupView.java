@@ -235,7 +235,7 @@ public final class HudGroupView extends FrameLayout {
         if (mDropTarget) {
             mBorderPaint.setPathEffect(null);
             mBorderPaint.setStrokeWidth(stroke);
-            mBorderPaint.setColor(0xFF80DEEA);
+            mBorderPaint.setColor(0xFF7B2CBF);
         } else if (mInEditMode) {
             mBorderPaint.setPathEffect(new DashPathEffect(new float[]{dp(6), dp(4)}, 0));
             mBorderPaint.setStrokeWidth(stroke);

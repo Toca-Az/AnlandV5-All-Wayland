@@ -79,30 +79,29 @@ public final class HudScrollBarView extends View {
         if (w <= 0 || h <= 0) return;
 
         boolean isHoriz = isHorizontal();
-        float corner = mModel.cornerRadiusDp > 0 ? mModel.cornerRadiusDp * density : Math.min(w, h) * 0.5f;
+        float corner = mModel.cornerRadiusDp > 0 ? mModel.cornerRadiusDp * density : 0f;
         mBounds.set(2, 2, w - 2, h - 2);
 
-        // 1. Background Track
+        // 1. Flat Background Track
         mPaint.setStyle(Paint.Style.FILL);
-        int baseBg = mModel.bgColor != 0 ? mModel.bgColor : 0xFF424242;
-        int targetCol = mIsTouching ? 0xFFA39CB8 : baseBg;
-        int origAlpha = (targetCol >>> 24);
+        int baseBg = mModel.bgColor != 0 ? mModel.bgColor : 0xBA3B3F4A;
+        int origAlpha = (baseBg >>> 24);
         int finalAlpha = Math.round(mModel.opacity * origAlpha);
-        mPaint.setColor((targetCol & 0x00FFFFFF) | (finalAlpha << 24));
+        mPaint.setColor((baseBg & 0x00FFFFFF) | (finalAlpha << 24));
         canvas.drawRoundRect(mBounds, corner, corner, mPaint);
 
-        // 2. Outer Border with clean white line C23C479
+        // 2. Outer Border
         if (mModel.borderStrokeWidthDp > 0) {
             mPaint.setStyle(Paint.Style.STROKE);
             mPaint.setStrokeWidth(Math.max(1, Math.round(mModel.borderStrokeWidthDp * density)));
-            mPaint.setColor(mModel.borderColor);
+            mPaint.setColor(mIsTouching ? 0xFFB87BFF : mModel.borderColor);
             canvas.drawRoundRect(mBounds, corner, corner, mPaint);
         }
 
-        // 3. Arrow indicators and sliding thumb
-        int activeAccent = mModel.activeColor != 0 ? mModel.activeColor : 0xFFA39CB8;
+        // 3. Arrow indicators and flat sliding thumb
+        int activeAccent = mModel.activeColor != 0 ? mModel.activeColor : 0xFF7B2CBF;
         mPaint.setStyle(Paint.Style.FILL);
-        mPaint.setColor(mIsTouching ? activeAccent : 0xAA80DEEA);
+        mPaint.setColor(mIsTouching ? 0xFFB87BFF : 0xCCFFFFFF);
 
         if (!isHoriz) {
             // ===== VERTICAL =====
@@ -137,11 +136,12 @@ public final class HudScrollBarView extends View {
             float thumbY = (h - thumbH) * 0.5f + mThumbOffset;
 
             mThumbBounds.set(4f * density, thumbY, 4f * density + thumbW, thumbY + thumbH);
-            mPaint.setColor(mIsTouching ? 0xEE80DEEA : 0x6680DEEA);
-            canvas.drawRoundRect(mThumbBounds, thumbW * 0.5f, thumbW * 0.5f, mPaint);
+            mPaint.setColor(mIsTouching ? activeAccent : 0x99DCE0E8);
+            float thumbCorner = corner > 0 ? Math.min(corner, thumbW * 0.5f) : 0f;
+            canvas.drawRoundRect(mThumbBounds, thumbCorner, thumbCorner, mPaint);
 
-            // Tactile grip grooves on thumb
-            mPaint.setColor(mIsTouching ? 0xFFFFFFFF : 0x88FFFFFF);
+            // Flat grip lines on thumb
+            mPaint.setColor(mIsTouching ? 0xFFFFFFFF : 0xCC121212);
             mPaint.setStyle(Paint.Style.STROKE);
             mPaint.setStrokeWidth(1.2f * density);
             float thumbCy = thumbY + thumbH * 0.5f;
@@ -183,11 +183,12 @@ public final class HudScrollBarView extends View {
             float thumbX = (w - thumbW) * 0.5f + mThumbOffset;
 
             mThumbBounds.set(thumbX, 4f * density, thumbX + thumbW, 4f * density + thumbH);
-            mPaint.setColor(mIsTouching ? 0xEE80DEEA : 0x6680DEEA);
-            canvas.drawRoundRect(mThumbBounds, thumbH * 0.5f, thumbH * 0.5f, mPaint);
+            mPaint.setColor(mIsTouching ? activeAccent : 0x99DCE0E8);
+            float thumbCorner = corner > 0 ? Math.min(corner, thumbH * 0.5f) : 0f;
+            canvas.drawRoundRect(mThumbBounds, thumbCorner, thumbCorner, mPaint);
 
-            // Tactile grip grooves on thumb
-            mPaint.setColor(mIsTouching ? 0xFFFFFFFF : 0x88FFFFFF);
+            // Flat grip lines on thumb
+            mPaint.setColor(mIsTouching ? 0xFFFFFFFF : 0xCC121212);
             mPaint.setStyle(Paint.Style.STROKE);
             mPaint.setStrokeWidth(1.2f * density);
             float thumbCx = thumbX + thumbW * 0.5f;

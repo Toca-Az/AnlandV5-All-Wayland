@@ -163,28 +163,26 @@ public class VirtualKeyboardView extends View {
     private int keyHeight;
     private int padding = 4;
 
-    // ---- Material 3 tokens (dark scheme, matches theme/M3.java) ----
-    // Keys are tonal surfaces with a state layer; the old build stroked every
-    // key with a 1px white outline, which is what read as "old Android".
-    private static final int MD_SURFACE                  = 0xF21B1B27; // keyboard backdrop
-    private static final int MD_SURFACE_CONTAINER_HIGH    = 0xFF34364C; // letter key
-    private static final int MD_SURFACE_CONTAINER         = 0xFF2A2B3B; // action key
-    private static final int MD_PRIMARY_CONTAINER         = 0xFF004F58; // pressed / latched
-    private static final int MD_ON_SURFACE                = 0xFFE6E0E9;
-    private static final int MD_ON_SURFACE_VARIANT        = 0xFFA9AFC4; // secondary glyphs
-    private static final int MD_ON_PRIMARY_CONTAINER      = 0xFF97F0FF;
-    private static final int MD_OUTLINE_VARIANT           = 0xFF494A5C;
+    // ---- Editorial Flat Mid-Tone Pewter tokens ----
+    private static final int MD_SURFACE                  = 0xD92B2830; // charcoal backdrop
+    private static final int MD_SURFACE_CONTAINER_HIGH    = 0xEB6E6B75; // neutral mid-tone slate-grey letter key
+    private static final int MD_SURFACE_CONTAINER         = 0xEB45424C; // darker slate action key
+    private static final int MD_PRIMARY_CONTAINER         = 0xFF7B2CBF; // vivid Economist Violet pressed / latched
+    private static final int MD_ON_SURFACE                = 0xFFFFFFFF; // crisp white glyphs
+    private static final int MD_ON_SURFACE_VARIANT        = 0xFFE2DCEB; // high-contrast light secondary glyphs
+    private static final int MD_ON_PRIMARY_CONTAINER      = 0xFFFFFFFF;
+    private static final int MD_OUTLINE_VARIANT           = 0xCC121212; // crisp dark ink hairline border
 
-    // MD3 shape scale: medium key radius, pill for wide keys, large backdrop.
-    private static final float KEY_CORNER_DP      = 12f;
-    private static final float WING_CORNER_DP     = 10f;
-    private static final float BACKDROP_CORNER_DP = 24f;
-    private static final float HANDLE_WIDTH_DP    = 34f;
-    private static final float HANDLE_HEIGHT_DP   = 4f;
+    // Editorial sharp 0dp geometry & hairline drag rule.
+    private static final float KEY_CORNER_DP      = 0f;
+    private static final float WING_CORNER_DP     = 0f;
+    private static final float BACKDROP_CORNER_DP = 0f;
+    private static final float HANDLE_WIDTH_DP    = 40f;
+    private static final float HANDLE_HEIGHT_DP   = 2f;
 
     private static final int COLOR_TEXT_MUTED = MD_ON_SURFACE_VARIANT;
-    private static final int COLOR_PRIMARY = 0xFF80DEEA;
-    private static final int COLOR_SECONDARY = 0xFFB4BEFE;
+    private static final int COLOR_PRIMARY = 0xFFB87BFF;
+    private static final int COLOR_SECONDARY = 0xFFD8C2FF;
 
     public interface OnKeyEventListener {
         void onKeyDown(int scanCode);
@@ -426,14 +424,15 @@ public class VirtualKeyboardView extends View {
     }
 
     private void initPaints() {
-        // MD3 text is flat: no drop shadow, no synthetic bold.
         textPaint.setTextAlign(Paint.Align.CENTER);
         textPaint.setAntiAlias(true);
+        textPaint.setTypeface(android.graphics.Typeface.MONOSPACE);
         textPaint.setColor(MD_ON_SURFACE);
         textPaint.clearShadowLayer();
 
         subTextPaint.setTextAlign(Paint.Align.CENTER);
         subTextPaint.setAntiAlias(true);
+        subTextPaint.setTypeface(android.graphics.Typeface.MONOSPACE);
         subTextPaint.setColor(MD_ON_SURFACE_VARIANT);
 
         keyBgPaint.setAntiAlias(true);
@@ -2168,9 +2167,8 @@ public class VirtualKeyboardView extends View {
             float keyRadius = dpToPx(KEY_CORNER_DP);
             for (KeyData k : keys) {
                 Rect r = k.rect;
-                boolean wide = r.width() > r.height() * 1.8f;
                 drawKeySurface(canvas, r.left, r.top, r.right, r.bottom,
-                        wide ? r.height() * 0.5f : keyRadius, k, 255);
+                        keyRadius, k, 255);
 
                 float density = getResources().getDisplayMetrics().density;
                 if (!drawKeyIcon(canvas, k, r.centerX(), r.centerY(),
@@ -2228,6 +2226,11 @@ public class VirtualKeyboardView extends View {
             keyBgPaint.setStyle(Paint.Style.FILL);
             keyBgPaint.setColor(resolveKeyBg(k, actionKey));
             canvas.drawRoundRect(l, t, r, b, radiusPx, radiusPx, keyBgPaint);
+            keyStrokePaint.setStyle(Paint.Style.STROKE);
+            keyStrokePaint.setStrokeWidth(Math.max(1f, dpToPx(1)));
+            keyStrokePaint.setColor(highlighted ? COLOR_PRIMARY : MD_OUTLINE_VARIANT);
+            keyStrokePaint.setAlpha(alpha);
+            canvas.drawRoundRect(l, t, r, b, radiusPx, radiusPx, keyStrokePaint);
         } else if (theme == THEME_BORDER_ONLY) {
             keyStrokePaint.setStyle(Paint.Style.STROKE);
             keyStrokePaint.setStrokeWidth(Math.max(1f, dpToPx(1)));
@@ -2242,10 +2245,7 @@ public class VirtualKeyboardView extends View {
         Rect r = k.rect;
         float top = r.top + slideOffset;
         float bottom = r.bottom + slideOffset;
-        // Space and other wide keys become MD3 pills.
-        boolean wide = k.isSpace || (r.width() > r.height() * 1.8f);
-        float radius = wide ? (bottom - top) * 0.5f : cr;
-        drawKeySurface(canvas, r.left, top, r.right, bottom, radius, k, alpha, true);
+        drawKeySurface(canvas, r.left, top, r.right, bottom, cr, k, alpha, true);
     }
 
     private void drawDismissIcon(Canvas canvas, float cx, float cy, int alpha, float density) {

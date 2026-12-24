@@ -58,7 +58,7 @@ public final class HudLayoutProfile {
         HudLayout layout = new HudLayout();
         layout.dockEnabled = false;
 
-        // 1. Super Gesture Bar (Round Pill on right side)
+        // 1. Super Gesture Bar
         HudButton gesture = new HudButton();
         gesture.widgetType = HudButton.WIDGET_SUPER_GESTURE;
         gesture.label = "";
@@ -66,11 +66,8 @@ public final class HudLayoutProfile {
         gesture.posYPercent = 0.397f;
         gesture.widthDp = 120;
         gesture.heightDp = 30;
-        gesture.cornerRadiusDp = 29;
-        gesture.opacity = 0.10f;
-        gesture.bgColor = 0xE62A2B3D;
-        gesture.textColor = 0xFFFFFFFF;
-        gesture.activeColor = 0xFF80DEEA;
+        gesture.cornerRadiusDp = 0;
+        gesture.opacity = 0.85f;
         gesture.action = HudAction.key(0);
         gesture.swipeLeftAction = HudAction.combo(125, 105);   // Super + Left
         gesture.swipeRightAction = HudAction.combo(125, 106);  // Super + Right
@@ -86,11 +83,8 @@ public final class HudLayoutProfile {
         btnQ.posYPercent = 0.437f;
         btnQ.widthDp = 36;
         btnQ.heightDp = 36;
-        btnQ.cornerRadiusDp = 8;
-        btnQ.opacity = 0.10f;
-        btnQ.bgColor = 0xE62A2B3D;
-        btnQ.textColor = 0xFFFFFFFF;
-        btnQ.activeColor = 0xFF80DEEA;
+        btnQ.cornerRadiusDp = 0;
+        btnQ.opacity = 0.85f;
         btnQ.action = HudAction.combo(125, 16); // Super + Q (Close window)
         btnQ.popupAction = HudAction.system("open_settings");
         btnQ.sendOnRelease = true;
@@ -103,11 +97,8 @@ public final class HudLayoutProfile {
         btnOv.posYPercent = 0.437f;
         btnOv.widthDp = 36;
         btnOv.heightDp = 36;
-        btnOv.cornerRadiusDp = 8;
-        btnOv.opacity = 0.10f;
-        btnOv.bgColor = 0xE62A2B3D;
-        btnOv.textColor = 0xFFFFFFFF;
-        btnOv.activeColor = 0xFF80DEEA;
+        btnOv.cornerRadiusDp = 0;
+        btnOv.opacity = 0.85f;
         btnOv.action = HudAction.combo(125, 24); // Super + O (Overview)
         btnOv.sendOnRelease = true;
         btnOv.popupAction = HudAction.key(28);   // Enter
@@ -120,11 +111,8 @@ public final class HudLayoutProfile {
         btnCp.posYPercent = 0.437f;
         btnCp.widthDp = 36;
         btnCp.heightDp = 36;
-        btnCp.cornerRadiusDp = 8;
-        btnCp.opacity = 0.10f;
-        btnCp.bgColor = 0xE62A2B3D;
-        btnCp.textColor = 0xFFFFFFFF;
-        btnCp.activeColor = 0xFF80DEEA;
+        btnCp.cornerRadiusDp = 0;
+        btnCp.opacity = 0.85f;
         btnCp.action = HudAction.combo(29, 42, 47);      // Ctrl + Shift + V (Paste)
         btnCp.sendOnRelease = true;
         btnCp.popupAction = HudAction.combo(29, 42, 46); // Ctrl + Shift + C (Copy)
@@ -481,6 +469,33 @@ public final class HudLayoutProfile {
             return p;
         } catch (Exception e) {
             return new HudLayoutProfile();
+        }
+    }
+
+    /** Apply Flat Pewter UI styling across all layouts in this profile, preserving positions, sizes, and actions. */
+    public void applyFlatPewterTheme() {
+        applyToLayout(portraitLayout);
+        applyToLayout(landscapeLayout);
+        applyToLayout(keyboardPortraitLayout);
+        applyToLayout(keyboardLandscapeLayout);
+        for (HudLayout[] slotLayouts : extraLayouts) {
+            for (HudLayout l : slotLayouts) {
+                applyToLayout(l);
+            }
+        }
+    }
+
+    private static void applyToLayout(HudLayout layout) {
+        if (layout == null) return;
+        if (layout.floatingButtons != null) {
+            for (HudButton b : layout.floatingButtons) {
+                HudButton.applyFlatPewterStyle(b);
+            }
+        }
+        if (layout.dockItems != null) {
+            for (HudButton b : layout.dockItems) {
+                HudButton.applyFlatPewterStyle(b);
+            }
         }
     }
 }

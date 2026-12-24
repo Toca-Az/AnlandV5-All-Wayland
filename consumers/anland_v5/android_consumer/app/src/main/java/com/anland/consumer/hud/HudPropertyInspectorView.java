@@ -1051,7 +1051,7 @@ public final class HudPropertyInspectorView extends LinearLayout {
 
     private LinearLayout createBorderColorPresetsRow() {
         return createColorSwatchRow(
-                new int[]{0xFFFFFFFF, 0xFFA39CB8, 0xFF80DEEA, 0xFFFFD54F, 0xFFF38BA8, 0x00000000},
+                new int[]{0x99DCE0E8, 0xFFFFFFFF, 0xCC121212, 0xFF7B2CBF, 0xFFA39CB8, 0x00000000},
                 26, 8, true,
                 c -> mActiveButton.borderColor = c);
     }
@@ -1295,7 +1295,7 @@ public final class HudPropertyInspectorView extends LinearLayout {
 
     private LinearLayout createColorPresetsRow() {
         return createColorSwatchRow(
-                new int[]{0xE62A2B3D, 0xE61E1E2E, 0xE6313244, 0xE645475A, 0xE6585B70},
+                new int[]{0xBA3B3F4A, 0xCC22252C, 0xBA525866, 0xCCF5F2F8, 0xCC5B1987},
                 28, 10, false,
                 c -> mActiveButton.bgColor = c);
     }

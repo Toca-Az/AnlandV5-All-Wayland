@@ -108,11 +108,11 @@ public final class HudDpadView extends View {
         mPaint.setAlpha(Math.round(mModel.opacity * 255));
         canvas.drawCircle(cx, cy, radius, mPaint);
 
-        // Outer Bezel Rim
+        // Outer Bezel Rim (white at rest, purple when touched)
         if (mModel.borderStrokeWidthDp > 0) {
             mPaint.setStyle(Paint.Style.STROKE);
             mPaint.setStrokeWidth(Math.max(1, Math.round(mModel.borderStrokeWidthDp * density)));
-            mPaint.setColor(mModel.borderColor);
+            mPaint.setColor(mIsPressed ? 0xFFB87BFF : mModel.borderColor);
             canvas.drawCircle(cx, cy, radius, mPaint);
         }
 
@@ -139,24 +139,10 @@ public final class HudDpadView extends View {
         mArmRect.set(cx - armLength, cy - armWidth * 0.5f, cx + armLength, cy + armWidth * 0.5f);
         canvas.drawRoundRect(mArmRect, armCorner, armCorner, mArmPaint);
 
-        // Draw Active Arm Highlights
-        if (mUpActive) {
-            drawActiveArmSegment(canvas, cx - armWidth * 0.5f, cy - armLength, cx + armWidth * 0.5f, cy, armCorner, activeAccent);
-        }
-        if (mDownActive) {
-            drawActiveArmSegment(canvas, cx - armWidth * 0.5f, cy, cx + armWidth * 0.5f, cy + armLength, armCorner, activeAccent);
-        }
-        if (mLeftActive) {
-            drawActiveArmSegment(canvas, cx - armLength, cy - armWidth * 0.5f, cx, cy + armWidth * 0.5f, armCorner, activeAccent);
-        }
-        if (mRightActive) {
-            drawActiveArmSegment(canvas, cx, cy - armWidth * 0.5f, cx + armLength, cy + armWidth * 0.5f, armCorner, activeAccent);
-        }
-
-        // Cross Arm Outlines
+        // Draw Cross Bar Outlines (white at rest, purple when touched)
         mArmPaint.setStyle(Paint.Style.STROKE);
         mArmPaint.setStrokeWidth(1.2f * density);
-        mArmPaint.setColor(0x44FFFFFF);
+        mArmPaint.setColor(mIsPressed ? 0x999D4EDD : 0x55FFFFFF);
         mArmRect.set(cx - armWidth * 0.5f, cy - armLength, cx + armWidth * 0.5f, cy + armLength);
         canvas.drawRoundRect(mArmRect, armCorner, armCorner, mArmPaint);
         mArmRect.set(cx - armLength, cy - armWidth * 0.5f, cx + armLength, cy + armWidth * 0.5f);
@@ -175,28 +161,20 @@ public final class HudDpadView extends View {
         // RIGHT
         drawChevron(canvas, cx + arrowOffset, cy, arrowSize, 90, mRightActive, activeAccent);
 
-        // 4. Center Concave Pivot Dish
+        // 4. Center Concave Pivot Dish (clean grey + white ring & dot)
         float pivotR = armWidth * 0.36f;
         mPaint.setStyle(Paint.Style.FILL);
-        mPaint.setColor(mIsPressed ? 0x6622283A : 0xDD1B1D2B);
+        mPaint.setColor(mIsPressed ? 0xCC3B3F4A : 0xDD2A2D34);
         canvas.drawCircle(cx, cy, pivotR, mPaint);
         mPaint.setStyle(Paint.Style.STROKE);
         mPaint.setStrokeWidth(1.2f * density);
-        mPaint.setColor(mIsPressed ? activeAccent : 0x4480DEEA);
+        mPaint.setColor(mIsPressed ? 0xFFB87BFF : 0xBBFFFFFF);
         canvas.drawCircle(cx, cy, pivotR, mPaint);
 
         // Center jewel dot
         mPaint.setStyle(Paint.Style.FILL);
-        mPaint.setColor(mIsPressed ? activeAccent : 0x66FFFFFF);
+        mPaint.setColor(mIsPressed ? 0xFFB87BFF : 0xEEFFFFFF);
         canvas.drawCircle(cx, cy, 3f * density, mPaint);
-    }
-
-    private void drawActiveArmSegment(Canvas canvas, float l, float t, float r, float b, float corner, int color) {
-        mArmRect.set(l, t, r, b);
-        mArmPaint.setStyle(Paint.Style.FILL);
-        mArmPaint.setColor(color);
-        mArmPaint.setAlpha(100);
-        canvas.drawRoundRect(mArmRect, corner, corner, mArmPaint);
     }
 
     private void drawChevron(Canvas canvas, float cx, float cy, float size, float rotation, boolean active, int activeColor) {
@@ -212,7 +190,7 @@ public final class HudDpadView extends View {
         canvas.save();
         canvas.translate(cx, cy);
         canvas.rotate(rotation);
-        mArrowPaint.setColor(active ? activeColor : 0xDDFFFFFF);
+        mArrowPaint.setColor(active ? 0xFFB87BFF : 0xEEFFFFFF);
         canvas.drawPath(path, mArrowPaint);
         canvas.restore();
     }

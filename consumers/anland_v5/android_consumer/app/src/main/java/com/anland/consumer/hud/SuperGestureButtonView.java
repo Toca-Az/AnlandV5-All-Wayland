@@ -5,6 +5,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
@@ -45,9 +46,9 @@ public final class SuperGestureButtonView extends View {
         this.mModel = model;
         this.mListener = listener;
 
-        mTextPaint.setColor(Color.WHITE);
+        mTextPaint.setColor(0xFFF5F2F8);
         mTextPaint.setTextAlign(Paint.Align.CENTER);
-        mTextPaint.setFakeBoldText(true);
+        mTextPaint.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
     }
 
     public void setInEditMode(boolean editMode) {
@@ -76,7 +77,7 @@ public final class SuperGestureButtonView extends View {
 
         // Background
         mPaint.setStyle(Paint.Style.FILL);
-        int targetCol = mIsPressed ? 0xFF80DEEA : mModel.bgColor;
+        int targetCol = mIsPressed ? 0xFF5B1987 : mModel.bgColor;
         int origAlpha = (targetCol >>> 24);
         int finalAlpha = Math.round(mModel.opacity * origAlpha);
         mPaint.setColor((targetCol & 0x00FFFFFF) | (finalAlpha << 24));
@@ -85,12 +86,12 @@ public final class SuperGestureButtonView extends View {
 
         // Border Stroke
         mPaint.setStyle(Paint.Style.STROKE);
-        mPaint.setStrokeWidth(Math.max(1, Math.round(1.5f * density)));
-        mPaint.setColor(0x88FFFFFF);
+        mPaint.setStrokeWidth(Math.max(1, Math.round(1f * density)));
+        mPaint.setColor(mIsPressed ? 0xFF5B1987 : mModel.borderColor);
         canvas.drawRoundRect(mBounds, corner, corner, mPaint);
 
         // Main Center Text with safe auto font scaling away from chevrons
-        mTextPaint.setColor(mIsPressed ? 0xFF11111B : mModel.textColor);
+        mTextPaint.setColor(mIsPressed ? 0xFFFFFFFF : mModel.textColor);
         String label = mModel.label != null ? mModel.label : "SUPER";
         float maxTextWidth = Math.max(10 * density, w - 30 * density);
         float textSize = Math.min(w * 0.20f, Math.min(h * 0.24f, 14 * density));
@@ -115,7 +116,7 @@ public final class SuperGestureButtonView extends View {
         canvas.drawText(label, textX, textY, mTextPaint);
 
         // 4-way outward vector chevrons (Top, Bottom, Left, Right)
-        mPaint.setColor(0xCC80DEEA);
+        mPaint.setColor(mIsPressed ? 0xFFFFFFFF : 0xCCF5F2F8);
         mPaint.setStyle(Paint.Style.STROKE);
         mPaint.setStrokeWidth(1.8f * density);
         mPaint.setStrokeCap(Paint.Cap.ROUND);
