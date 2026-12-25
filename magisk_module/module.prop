@@ -1,0 +1,6 @@
+id=wayshim-sepolicy
+name=Wayshim SELinux Policy
+version=1.0
+versionCode=1
+author=wayshim
+description=SELinux policy for Wayshim to receive Wayland shm/dmabuf FDs from DroidSpaces containers
