@@ -310,8 +310,8 @@ struct TabletManager::Impl {
             wl_resource_set_implementation(
                 tab, &kTabletInterface, self, on_tablet_destroy);
             zwp_tablet_seat_v2_send_tablet_added(tseat, tab);
-            zwp_tablet_v2_send_name(tab, "Anland Stylus");
-            zwp_tablet_v2_send_path(tab, "/dev/anland-stylus");
+            zwp_tablet_v2_send_name(tab, "Wayshim Stylus");
+            zwp_tablet_v2_send_path(tab, "/dev/wayshim-stylus");
             zwp_tablet_v2_send_done(tab);
             entry.tablet_res = tab;
         }

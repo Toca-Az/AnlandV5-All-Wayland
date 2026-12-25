@@ -101,14 +101,14 @@ jobs:
           if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
             KS_PATH="${{ runner.temp }}/release.jks"
             printf '%s' "$KEYSTORE_B64" | base64 -d > "$KS_PATH"
-            echo "ANLAND_KEYSTORE_FILE=${KS_PATH}" >> "$GITHUB_ENV"
-            echo "ANLAND_KEYSTORE_PASSWORD=${KEYSTORE_PASS}" >> "$GITHUB_ENV"
-            echo "ANLAND_KEY_ALIAS=${KEY_ALIAS}" >> "$GITHUB_ENV"
-            echo "ANLAND_KEY_PASSWORD=${KEY_PASS}" >> "$GITHUB_ENV"
+            echo "WAYSHIM_KEYSTORE_FILE=${KS_PATH}" >> "$GITHUB_ENV"
+            echo "WAYSHIM_KEYSTORE_PASSWORD=${KEYSTORE_PASS}" >> "$GITHUB_ENV"
+            echo "WAYSHIM_KEY_ALIAS=${KEY_ALIAS}" >> "$GITHUB_ENV"
+            echo "WAYSHIM_KEY_PASSWORD=${KEY_PASS}" >> "$GITHUB_ENV"
           fi
 
       - name: Run unit tests and build APKs
-        working-directory: consumers/anland_v5/android_consumer
+        working-directory: consumers/wayshim_v5/android_consumer
         run: |
           chmod +x gradlew
           ./gradlew testPlainDebugUnitTest assemblePlainDebug assemblePlainRelease --no-daemon --console=plain
@@ -120,20 +120,20 @@ jobs:
         run: |
           mkdir -p dist
           cp build_wayland_android/wayland_core/libwayland_core.so dist/
-          cp consumers/anland_v5/android_consumer/app/build/outputs/apk/plain/debug/app-plain-debug.apk dist/
-          if [ -f consumers/anland_v5/android_consumer/app/build/outputs/apk/plain/release/app-plain-release.apk ]; then
-            cp consumers/anland_v5/android_consumer/app/build/outputs/apk/plain/release/app-plain-release.apk dist/
+          cp consumers/wayshim_v5/android_consumer/app/build/outputs/apk/plain/debug/app-plain-debug.apk dist/
+          if [ -f consumers/wayshim_v5/android_consumer/app/build/outputs/apk/plain/release/app-plain-release.apk ]; then
+            cp consumers/wayshim_v5/android_consumer/app/build/outputs/apk/plain/release/app-plain-release.apk dist/
           else
-            cp consumers/anland_v5/android_consumer/app/build/outputs/apk/plain/release/app-plain-release-unsigned.apk dist/
+            cp consumers/wayshim_v5/android_consumer/app/build/outputs/apk/plain/release/app-plain-release-unsigned.apk dist/
           fi
-          if [ -f consumers/anland_v5/android_consumer/app/build/outputs/apk/tracy/debug/app-tracy-debug.apk ]; then
-            cp consumers/anland_v5/android_consumer/app/build/outputs/apk/tracy/debug/app-tracy-debug.apk dist/
+          if [ -f consumers/wayshim_v5/android_consumer/app/build/outputs/apk/tracy/debug/app-tracy-debug.apk ]; then
+            cp consumers/wayshim_v5/android_consumer/app/build/outputs/apk/tracy/debug/app-tracy-debug.apk dist/
           fi
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v6
         with:
-          name: anland-v5-android-arm64
+          name: wayshim-v5-android-arm64
           path: dist/*
 
       - name: Publish GitHub Release

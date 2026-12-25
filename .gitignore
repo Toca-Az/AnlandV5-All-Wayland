@@ -7,7 +7,7 @@ cmake-build-*/
 *.a
 *.so
 *.out
-anland-daemon.zip
+wayshim-daemon.zip
 *.log
 
 # CMake
@@ -65,7 +65,7 @@ third_party/
 
 # Build outputs & Magisk package artifacts
 build_wayland_android/
-anland-*.zip
+wayshim-*.zip
 magisk_module/libwayland_core.so
 
 # Local agent instructions & handoff notes

@@ -135,7 +135,7 @@ void send_output_state(wc_core* core, wl_resource* resource) noexcept {
         core->config.physical_width_mm,
         core->config.physical_height_mm,
         WL_OUTPUT_SUBPIXEL_UNKNOWN,
-        "Anland",
+        "Wayshim",
         "VirtualDisplay",
         WL_OUTPUT_TRANSFORM_NORMAL);
     wl_output_send_mode(
