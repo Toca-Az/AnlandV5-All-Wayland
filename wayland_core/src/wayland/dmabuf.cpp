@@ -310,7 +310,7 @@ void DmabufManager::Impl::create_buffer_common(wl_client* client,
     if (params == nullptr || params->mgr == nullptr) {
         return;
     }
-    if (width <= 0 || height <= 0 || params->num_planes == 0) {
+    if (width <= 0 || height <= 0 || params->num_planes == 0 || params->num_planes > 4) {
         if (immediate) {
             wl_resource_post_error(params_res,
                                    ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_DIMENSIONS,
@@ -321,9 +321,34 @@ void DmabufManager::Impl::create_buffer_common(wl_client* client,
         return;
     }
 
+    /* Validate plane continuity, valid FDs, and non-zero strides. */
+    for (uint32_t i = 0; i < params->num_planes; ++i) {
+        if (!params->plane_set[i] || !params->planes[i].fd.valid()) {
+            if (immediate) {
+                wl_resource_post_error(params_res,
+                                       ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INCOMPLETE,
+                                       "missing dmabuf plane %u", i);
+            } else {
+                zwp_linux_buffer_params_v1_send_failed(params_res);
+            }
+            return;
+        }
+        if (params->planes[i].stride == 0U) {
+            if (immediate) {
+                wl_resource_post_error(params_res,
+                                       ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_DIMENSIONS,
+                                       "zero stride on dmabuf plane %u", i);
+            } else {
+                zwp_linux_buffer_params_v1_send_failed(params_res);
+            }
+            return;
+        }
+    }
+
+    constexpr uint64_t kDrmFormatModLinear = 0ULL;
     constexpr uint64_t kDrmFormatModInvalid = 0x00ffffffffffffffULL;
     bool format_supported = false;
-    if (format != 0u) {
+    if (format != 0u && params->modifier_set) {
         for (const auto& fm : params->mgr->formats) {
             if (fm.format == format &&
                 (fm.modifier == params->modifier || params->modifier == kDrmFormatModInvalid)) {
@@ -332,15 +357,34 @@ void DmabufManager::Impl::create_buffer_common(wl_client* client,
             }
         }
     }
-    if (!format_supported) {
+    if (!format_supported || params->num_planes != 1U) {
         if (immediate) {
             wl_resource_post_error(params_res,
                                    ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_FORMAT,
-                                   "Format 0x%x is not supported", format);
+                                   "Format 0x%x (planes=%u) is not supported",
+                                   format, params->num_planes);
         } else {
             zwp_linux_buffer_params_v1_send_failed(params_res);
         }
         return;
+    }
+
+    /* For explicit linear layout, verify stride covers width * 4 bytes and no overflow. */
+    if (params->modifier == kDrmFormatModLinear) {
+        const uint64_t min_stride = static_cast<uint64_t>(width) * 4ULL;
+        const uint64_t stride64 = static_cast<uint64_t>(params->planes[0].stride);
+        const uint64_t offset64 = static_cast<uint64_t>(params->planes[0].offset);
+        if (stride64 < min_stride ||
+            stride64 > (UINT64_MAX - offset64) / static_cast<uint64_t>(height)) {
+            if (immediate) {
+                wl_resource_post_error(params_res,
+                                       ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_OUT_OF_BOUNDS,
+                                       "dmabuf plane 0 stride/offset out of bounds");
+            } else {
+                zwp_linux_buffer_params_v1_send_failed(params_res);
+            }
+            return;
+        }
     }
 
     constexpr size_t kMaxDmabufBuffers = 512U;

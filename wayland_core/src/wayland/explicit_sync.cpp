@@ -107,6 +107,12 @@ struct ExplicitSyncManager::Impl {
         } else if (pending_commit.buffer_res != nullptr) {
             wl_buffer_send_release(pending_commit.buffer_res);
         }
+        wl_resource* cb = nullptr;
+        wl_resource* tmp = nullptr;
+        wl_resource_for_each_safe(cb, tmp, &pending_commit.frame_callbacks) {
+            wl_list_remove(wl_resource_get_link(cb));
+            wl_resource_destroy(cb);
+        }
         pending_commit = PendingCommit{};
         has_pending_commit = false;
     }

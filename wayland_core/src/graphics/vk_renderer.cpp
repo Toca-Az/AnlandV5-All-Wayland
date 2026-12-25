@@ -6,17 +6,16 @@ namespace wc {
 
 void VkRenderer::Impl::destroy_swapchain_only() noexcept {
     if (device != VK_NULL_HANDLE) {
+        if (swapchain != VK_NULL_HANDLE || !render_done_sems.empty()) {
+            vkDeviceWaitIdle(device);
+        }
         for (VkSemaphore sem : render_done_sems) {
             if (sem != VK_NULL_HANDLE) {
-                if (swapchain != VK_NULL_HANDLE) {
-                    vkDeviceWaitIdle(device);
-                }
                 vkDestroySemaphore(device, sem, nullptr);
             }
         }
         render_done_sems.clear();
         if (swapchain != VK_NULL_HANDLE) {
-            vkDeviceWaitIdle(device);
             vkDestroySwapchainKHR(device, swapchain, nullptr);
             swapchain = VK_NULL_HANDLE;
         }

@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <mutex>
 #include <sys/socket.h>
+#include <thread>
 #include <unistd.h>
 
 namespace {
@@ -153,6 +154,120 @@ bool test_client_adopt_and_disconnect() noexcept {
     return true;
 }
 
+void on_connected_stop_self(void* userdata, uint64_t session_id) noexcept {
+    auto* core_ptr = static_cast<wc_core_t**>(userdata);
+    (void)session_id;
+    if (core_ptr != nullptr && *core_ptr != nullptr) {
+        wc_stop(*core_ptr);
+    }
+}
+
+bool test_concurrent_stop_and_commands() noexcept {
+    wc_config_t cfg{};
+    cfg.initial_listen_fd = -1;
+    cfg.width_px = 1280U;
+    cfg.height_px = 720U;
+    cfg.refresh_mhz = 60000U;
+    cfg.physical_width_mm = 200;
+    cfg.physical_height_mm = 120;
+
+    wc_core_t* core = wc_create(&cfg);
+    if (core == nullptr) {
+        std::fprintf(stderr, "wc_create failed in concurrent stop test\n");
+        return false;
+    }
+
+    for (int iter = 0; iter < 5; ++iter) {
+        if (wc_start(core) != WC_OK) {
+            std::fprintf(stderr, "wc_start failed in iter %d\n", iter);
+            wc_destroy(core);
+            return false;
+        }
+        /* Double start must return WC_ERR_STATE */
+        if (wc_start(core) != WC_ERR_STATE) {
+            std::fprintf(stderr, "double wc_start did not return WC_ERR_STATE\n");
+            wc_destroy(core);
+            return false;
+        }
+
+        std::thread stopper1([core]() noexcept { wc_stop(core); });
+        std::thread stopper2([core]() noexcept { wc_stop(core); });
+        std::thread poster([core]() noexcept {
+            for (int i = 0; i < 20; ++i) {
+                (void)wc_resize_output(core, 1280U, 720U, 60000U);
+                (void)wc_set_output_scale(core, 120U);
+                (void)wc_reset_input_state(core);
+            }
+        });
+        stopper1.join();
+        stopper2.join();
+        poster.join();
+
+        /* Async commands submitted after stop must be rejected */
+        if (wc_resize_output(core, 800U, 600U, 60000U) != WC_ERR_STATE) {
+            std::fprintf(stderr, "wc_resize_output after stop should return WC_ERR_STATE\n");
+            wc_destroy(core);
+            return false;
+        }
+        int sv[2]{-1, -1};
+        if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) == 0) {
+            if (wc_adopt_client_fd(core, sv[0]) != WC_ERR_STATE) {
+                std::fprintf(stderr, "wc_adopt_client_fd after stop should return WC_ERR_STATE\n");
+                ::close(sv[1]);
+                wc_destroy(core);
+                return false;
+            }
+            ::close(sv[0]);
+            ::close(sv[1]);
+        }
+    }
+
+    wc_destroy(core);
+    return true;
+}
+
+bool test_self_thread_stop_in_callback() noexcept {
+    wc_core_t* core = nullptr;
+    wc_config_t cfg{};
+    cfg.initial_listen_fd = -1;
+    cfg.width_px = 1280U;
+    cfg.height_px = 720U;
+    cfg.refresh_mhz = 60000U;
+    cfg.physical_width_mm = 200;
+    cfg.physical_height_mm = 120;
+    cfg.callbacks.on_client_connected = on_connected_stop_self;
+    cfg.userdata = &core;
+
+    core = wc_create(&cfg);
+    if (core == nullptr) {
+        std::fprintf(stderr, "wc_create failed in self-stop test\n");
+        return false;
+    }
+    if (wc_start(core) != WC_OK) {
+        std::fprintf(stderr, "wc_start failed in self-stop test\n");
+        wc_destroy(core);
+        return false;
+    }
+
+    int sv[2]{-1, -1};
+    if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
+        wc_destroy(core);
+        return false;
+    }
+    if (wc_adopt_client_fd(core, sv[0]) != WC_OK) {
+        ::close(sv[0]);
+        ::close(sv[1]);
+        wc_destroy(core);
+        return false;
+    }
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    wc_stop(core);
+    ::close(sv[1]);
+    wc_destroy(core);
+    return true;
+}
+
 }  // namespace
 
 int main() {
@@ -160,6 +275,12 @@ int main() {
         return 1;
     }
     if (!test_client_adopt_and_disconnect()) {
+        return 1;
+    }
+    if (!test_concurrent_stop_and_commands()) {
+        return 1;
+    }
+    if (!test_self_thread_stop_in_callback()) {
         return 1;
     }
     return 0;

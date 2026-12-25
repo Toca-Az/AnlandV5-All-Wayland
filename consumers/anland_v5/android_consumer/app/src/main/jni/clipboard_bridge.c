@@ -353,7 +353,9 @@ void clipboard_bridge_start(clipboard_bridge *b, wc_core_t *core)
         return;
     }
 
+    pthread_mutex_lock(&b->tx_lock);
     b->running = true;
+    pthread_mutex_unlock(&b->tx_lock);
     b->wake_watch = wc_watch_fd(core, b->wake_efd, WC_EVENT_READABLE,
                                 on_clip_wake_event, b);
     b->listen_watch = wc_watch_fd(core, b->listen_fd, WC_EVENT_READABLE,
@@ -369,7 +371,9 @@ void clipboard_bridge_stop(clipboard_bridge *b)
 {
     if (!b)
         return;
+    pthread_mutex_lock(&b->tx_lock);
     b->running = false;
+    pthread_mutex_unlock(&b->tx_lock);
     disconnect_client(b);
 
     if (b->core) {
@@ -389,15 +393,17 @@ void clipboard_bridge_stop(clipboard_bridge *b)
         if (b->socket_path[0] != '\0')
             unlink(b->socket_path);
     }
+    pthread_mutex_lock(&b->tx_lock);
     if (b->wake_efd >= 0) {
         close(b->wake_efd);
         b->wake_efd = -1;
     }
+    pthread_mutex_unlock(&b->tx_lock);
 }
 
 bool clipboard_bridge_send_utf8(clipboard_bridge *b, const char *utf8, size_t len)
 {
-    if (!b || !b->running || !utf8 || len == 0 || len > CLIP_MAX_BYTES)
+    if (!b || !utf8 || len == 0 || len > CLIP_MAX_BYTES)
         return false;
 
     size_t frame_len = CLIP_HDR_BYTES + len;

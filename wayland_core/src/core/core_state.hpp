@@ -211,6 +211,15 @@ struct WindowSync {
     }
 };
 
+enum class CoreLifecycleState : uint8_t {
+    kCreated = 0,
+    kStarting = 1,
+    kRunning = 2,
+    kStopping = 3,
+    kStopped = 4,
+    kDestroyed = 5
+};
+
 enum class CoreCommandType : uint8_t {
     kSetNativeWindow = 1,
     kResizeOutput = 2,
@@ -568,8 +577,10 @@ struct wc_core {
     std::mutex text_queue_mtx{};
     std::vector<wc::PendingTextPayload> text_queue{};
 
+    std::mutex lifecycle_mtx{};
     std::thread loop_thread{};
     std::atomic<std::thread::id> loop_thread_id{};
+    std::atomic<wc::CoreLifecycleState> lifecycle_state{wc::CoreLifecycleState::kCreated};
     std::atomic<bool> running{false};
     std::atomic<bool> stop_requested{false};
     std::vector<wc_fd_watch_t*> fd_watches{};
