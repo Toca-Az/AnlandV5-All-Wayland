@@ -154,12 +154,27 @@ bool test_client_adopt_and_disconnect() noexcept {
     return true;
 }
 
+struct SelfStopState {
+    std::mutex mtx{};
+    std::condition_variable cv{};
+    wc_core_t* core{nullptr};
+    bool callback_called{false};
+};
+
 void on_connected_stop_self(void* userdata, uint64_t session_id) noexcept {
-    auto* core_ptr = static_cast<wc_core_t**>(userdata);
+    auto* state = static_cast<SelfStopState*>(userdata);
     (void)session_id;
-    if (core_ptr != nullptr && *core_ptr != nullptr) {
-        wc_stop(*core_ptr);
+    if (state == nullptr) {
+        return;
     }
+    if (state->core != nullptr) {
+        /* Calling wc_destroy from the event loop thread must be a safe no-op. */
+        wc_destroy(state->core);
+        wc_stop(state->core);
+    }
+    std::lock_guard<std::mutex> lock(state->mtx);
+    state->callback_called = true;
+    state->cv.notify_all();
 }
 
 bool test_concurrent_stop_and_commands() noexcept {
@@ -227,7 +242,7 @@ bool test_concurrent_stop_and_commands() noexcept {
 }
 
 bool test_self_thread_stop_in_callback() noexcept {
-    wc_core_t* core = nullptr;
+    SelfStopState state{};
     wc_config_t cfg{};
     cfg.initial_listen_fd = -1;
     cfg.width_px = 1280U;
@@ -236,35 +251,47 @@ bool test_self_thread_stop_in_callback() noexcept {
     cfg.physical_width_mm = 200;
     cfg.physical_height_mm = 120;
     cfg.callbacks.on_client_connected = on_connected_stop_self;
-    cfg.userdata = &core;
+    cfg.userdata = &state;
 
-    core = wc_create(&cfg);
-    if (core == nullptr) {
+    state.core = wc_create(&cfg);
+    if (state.core == nullptr) {
         std::fprintf(stderr, "wc_create failed in self-stop test\n");
         return false;
     }
-    if (wc_start(core) != WC_OK) {
+    if (wc_start(state.core) != WC_OK) {
         std::fprintf(stderr, "wc_start failed in self-stop test\n");
-        wc_destroy(core);
+        wc_destroy(state.core);
         return false;
     }
 
     int sv[2]{-1, -1};
     if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
-        wc_destroy(core);
+        wc_destroy(state.core);
         return false;
     }
-    if (wc_adopt_client_fd(core, sv[0]) != WC_OK) {
+    if (wc_adopt_client_fd(state.core, sv[0]) != WC_OK) {
         ::close(sv[0]);
         ::close(sv[1]);
-        wc_destroy(core);
+        wc_destroy(state.core);
         return false;
     }
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    wc_stop(core);
+    {
+        std::unique_lock<std::mutex> lock(state.mtx);
+        const bool ok = state.cv.wait_for(
+            lock, std::chrono::seconds(2),
+            [&state]() { return state.callback_called; });
+        if (!ok) {
+            std::fprintf(stderr, "on_connected_stop_self was not invoked\n");
+            ::close(sv[1]);
+            wc_destroy(state.core);
+            return false;
+        }
+    }
+
+    wc_stop(state.core);
     ::close(sv[1]);
-    wc_destroy(core);
+    wc_destroy(state.core);
     return true;
 }
 

@@ -136,6 +136,7 @@ typedef struct wc_config {
 
 wc_core_t *wc_create(const wc_config_t *cfg);
 /* Stops the loop if running and frees all core resources.
+ * Must NOT be called from inside an event loop callback thread.
  * Callers must unwatch/detach all external wc_fd_watch_t handles via
  * wc_unwatch_fd() before calling wc_destroy(). */
 void wc_destroy(wc_core_t *core);

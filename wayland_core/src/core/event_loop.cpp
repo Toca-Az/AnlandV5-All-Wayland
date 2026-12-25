@@ -627,10 +627,8 @@ void cancel_command(wc_core* core, wc::CoreCommand& cmd) noexcept {
             }
             break;
         case wc::CoreCommandType::kWatchFd:
-            if (cmd.fd_watch != nullptr) {
-                delete cmd.fd_watch;
-                cmd.fd_watch = nullptr;
-            }
+            /* Ownership remains with wc_watch_fd() until push_sync_command() returns WC_OK. */
+            cmd.fd_watch = nullptr;
             break;
         case wc::CoreCommandType::kUnwatchFd:
             if (cmd.fd_watch != nullptr) {
@@ -941,6 +939,11 @@ WC_EXPORT wc_core_t* wc_create(const wc_config_t* cfg) {
 
 WC_EXPORT void wc_destroy(wc_core_t* core) {
     if (core == nullptr) {
+        return;
+    }
+    const std::thread::id self_id = std::this_thread::get_id();
+    if (self_id != std::thread::id{} &&
+        self_id == core->loop_thread_id.load(std::memory_order_acquire)) {
         return;
     }
     wc_stop(core);
@@ -1309,11 +1312,19 @@ WC_EXPORT wc_fd_watch_t* wc_watch_fd(wc_core_t* core,
     watch->cb = cb;
     watch->userdata = userdata;
 
+    if (std::this_thread::get_id() == core->loop_thread_id.load(std::memory_order_acquire)) {
+        if (attach_fd_watch(core, watch) != WC_OK) {
+            delete watch;
+            return nullptr;
+        }
+        return watch;
+    }
+
+    std::lock_guard<std::mutex> life_lock(core->lifecycle_mtx);
     const wc::CoreLifecycleState state =
         core->lifecycle_state.load(std::memory_order_acquire);
     if (state == wc::CoreLifecycleState::kCreated ||
-        state == wc::CoreLifecycleState::kStopped ||
-        std::this_thread::get_id() == core->loop_thread_id.load(std::memory_order_acquire)) {
+        state == wc::CoreLifecycleState::kStopped) {
         if (attach_fd_watch(core, watch) != WC_OK) {
             delete watch;
             return nullptr;
@@ -1341,11 +1352,14 @@ WC_EXPORT wc_status_t wc_update_watch_fd(wc_core_t* core,
     if (core == nullptr || watch == nullptr) {
         return WC_ERR_INVALID_ARG;
     }
+    if (std::this_thread::get_id() == core->loop_thread_id.load(std::memory_order_acquire)) {
+        return update_fd_watch(watch, mask);
+    }
+    std::lock_guard<std::mutex> life_lock(core->lifecycle_mtx);
     const wc::CoreLifecycleState state =
         core->lifecycle_state.load(std::memory_order_acquire);
     if (state == wc::CoreLifecycleState::kCreated ||
-        state == wc::CoreLifecycleState::kStopped ||
-        std::this_thread::get_id() == core->loop_thread_id.load(std::memory_order_acquire)) {
+        state == wc::CoreLifecycleState::kStopped) {
         return update_fd_watch(watch, mask);
     }
     if (state != wc::CoreLifecycleState::kRunning) {
@@ -1362,11 +1376,15 @@ WC_EXPORT void wc_unwatch_fd(wc_core_t* core, wc_fd_watch_t* watch) {
     if (core == nullptr || watch == nullptr) {
         return;
     }
+    if (std::this_thread::get_id() == core->loop_thread_id.load(std::memory_order_acquire)) {
+        detach_fd_watch(core, watch);
+        return;
+    }
+    std::lock_guard<std::mutex> life_lock(core->lifecycle_mtx);
     const wc::CoreLifecycleState state =
         core->lifecycle_state.load(std::memory_order_acquire);
     if (state == wc::CoreLifecycleState::kCreated ||
-        state == wc::CoreLifecycleState::kStopped ||
-        std::this_thread::get_id() == core->loop_thread_id.load(std::memory_order_acquire)) {
+        state == wc::CoreLifecycleState::kStopped) {
         detach_fd_watch(core, watch);
         return;
     }
