@@ -61,9 +61,8 @@ public class MainActivity extends Activity
     static final String KEY_SPEAKER_LATENCY_MS = AppSettingsStore.KEY_SPEAKER_LATENCY_MS;
     static final String KEY_MIC_LATENCY_MS = AppSettingsStore.KEY_MIC_LATENCY_MS;
     static final String KEY_AUDIO_KEEPALIVE = AppSettingsStore.KEY_AUDIO_KEEPALIVE;
-    private static final int REQ_RECORD_AUDIO = 1001;
-    private static final int REQ_CAMERA = 1002;
-    private boolean cameraInited = false;
+    private final MainActivityLayoutHelper mLayoutHelper = new MainActivityLayoutHelper();
+    private final MainActivityMediaHelper mMediaHelper = new MainActivityMediaHelper();
     static final String EXTRA_SOCKET_PATH = "socket_path";
     static final String EXTRA_WINDOW_NAME = "window_name";
     static final String EXTRA_CONTAINER_ID = "container_id";
@@ -83,16 +82,13 @@ public class MainActivity extends Activity
         @Override public DisplaySessionController getSessionController() { return sessionController; }
         @Override public int getViewWidth() { return viewWidth; }
         @Override public int getViewHeight() { return viewHeight; }
-        @Override public float getSurfaceOffsetX() { return surfaceOffsetX; }
-        @Override public float getSurfaceOffsetY() { return surfaceOffsetY; }
-        @Override public float getSurfaceScale() { return surfaceScale; }
+        @Override public float getSurfaceOffsetX() { return mLayoutHelper.surfaceOffsetX; }
+        @Override public float getSurfaceOffsetY() { return mLayoutHelper.surfaceOffsetY; }
+        @Override public float getSurfaceScale() { return mLayoutHelper.surfaceScale; }
         @Override public int getPointerViewWidth() { return pointerViewWidth(); }
         @Override public int getPointerViewHeight() { return pointerViewHeight(); }
         @Override public void relayout() { MainActivity.this.relayout(); }
     });
-    // Media audio focus for this window (volume keys + playback priority).
-    private AudioManager mAudioManager;
-    private AudioFocusRequest mAudioFocusRequest;
     // Title shown in recents / freeform (setTaskDescription); default "wayshim".
     private String mWindowName = "wayshim";
     // Live windows keyed by their resolved socket path, so a launch that targets a
@@ -104,9 +100,6 @@ public class MainActivity extends Activity
     private String mRegisteredSocket = null;
     private static final String KEY_KEEPALIVE_GUIDE_SHOWN = AppSettingsStore.KEY_KEEPALIVE_GUIDE_SHOWN;
     private static final String KEY_AUTO_STRETCH = AppSettingsStore.KEY_AUTO_STRETCH;
-    private float surfaceOffsetX = 0f;
-    private float surfaceOffsetY = 0f;
-    private float surfaceScale = 1f;
     private com.wayshim.consumer.hud.HudOverlayView mHudOverlay;
     private FrameLayout mRoot;    // content root, host of the HUD overlay
     // Cached "immersive_hud_touch" preference: read once per session instead of
@@ -789,83 +782,16 @@ public class MainActivity extends Activity
                 settingsStore.setKeepaliveGuideShown(true));
     }
 
-    // ADDED: Helper to position virtual keyboard at bottom-center
     private void positionVirtualKeyboard() {
-        if (virtualKeyboardView == null || mRoot == null) return;
-        virtualKeyboardView.updateScreenSize();
-        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams)
-                virtualKeyboardView.getLayoutParams();
-        if (lp == null) return;
-
-        if (virtualKeyboardView.isSplitArcMode()) {
-            if (lp.width != FrameLayout.LayoutParams.MATCH_PARENT
-                    || lp.height != FrameLayout.LayoutParams.MATCH_PARENT) {
-                lp.width = FrameLayout.LayoutParams.MATCH_PARENT;
-                lp.height = FrameLayout.LayoutParams.MATCH_PARENT;
-                virtualKeyboardView.setLayoutParams(lp);
-            }
-            virtualKeyboardView.setTranslationX(0f);
-            virtualKeyboardView.setTranslationY(0f);
-            return;
-        }
-
-        if (lp.width != FrameLayout.LayoutParams.WRAP_CONTENT
-                || lp.height != FrameLayout.LayoutParams.WRAP_CONTENT) {
-            lp.width = FrameLayout.LayoutParams.WRAP_CONTENT;
-            lp.height = FrameLayout.LayoutParams.WRAP_CONTENT;
-            virtualKeyboardView.setLayoutParams(lp);
-            if (virtualKeyboardView.getVisibility() == View.VISIBLE)
-                virtualKeyboardView.post(this::positionVirtualKeyboard);
-            return;
-        }
-
-        int w = virtualKeyboardView.getMeasuredWidth();
-        int h = virtualKeyboardView.getMeasuredHeight();
-        if (w <= 0 || h <= 0) {
-            // Only retry while the keyboard is actually visible. A GONE view is
-            // never measured (width/height stay 0), so reposting unconditionally
-            // would re-queue this Runnable on the main thread every frame forever
-            // and cause global jank/卡顿 even while the keyboard is hidden.
-            if (virtualKeyboardView.getVisibility() == View.VISIBLE) {
-                virtualKeyboardView.post(this::positionVirtualKeyboard);
-            }
-            return;
-        }
-        // Use the root layout's dimensions instead of DisplayMetrics so that
-        // positioning is correct in freeform / small-window mode.
-        int parentW = mRoot.getWidth();
-        int parentH = mRoot.getHeight();
-        if (parentW <= 0 || parentH <= 0) {
-            // Root not laid out yet — retry next frame.
-            if (virtualKeyboardView.getVisibility() == View.VISIBLE) {
-                virtualKeyboardView.post(this::positionVirtualKeyboard);
-            }
-            return;
-        }
-        float x = (parentW - w) / 2f;
-        float y = parentH - h - Math.round(50 * mDensity);
-        // Clamp to visible area.
-        x = Math.max(0, Math.min(x, parentW - w));
-        y = Math.max(0, Math.min(y, parentH - h));
-        virtualKeyboardView.setTranslationX(x);
-        virtualKeyboardView.setTranslationY(y);
-        Log.d("VirtualKeyboard", "positionVirtualKeyboard: x=" + x + ", y=" + y
-                + " parent=" + parentW + "x" + parentH + " view=" + w + "x" + h);
+        mLayoutHelper.positionVirtualKeyboard(virtualKeyboardView, mRoot, mDensity);
     }
 
     private void setupFullscreen() {
-        WindowInsetsController ctrl = getWindow().getInsetsController();
-        if (ctrl != null) {
-            ctrl.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
-            ctrl.setSystemBarsBehavior(
-                WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-        }
-        getWindow().getAttributes().layoutInDisplayCutoutMode =
-            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        mLayoutHelper.setupFullscreen(this);
     }
 
     private void setupCursorHiding() {
-        surfaceView.setPointerIcon(PointerIcon.getSystemIcon(this, PointerIcon.TYPE_NULL));
+        mLayoutHelper.setupCursorHiding(this, surfaceView);
     }
 
     /**
@@ -900,12 +826,12 @@ public class MainActivity extends Activity
 
     private float pointerOriginX() {
         boolean stretch = sessionController == null || sessionController.isAutoStretch();
-        return stretch ? 0f : surfaceOffsetX;
+        return stretch ? 0f : mLayoutHelper.surfaceOffsetX;
     }
 
     private float pointerOriginY() {
         boolean stretch = sessionController == null || sessionController.isAutoStretch();
-        return stretch ? 0f : surfaceOffsetY;
+        return stretch ? 0f : mLayoutHelper.surfaceOffsetY;
     }
 
     private float pointerScaleX() {
@@ -920,42 +846,16 @@ public class MainActivity extends Activity
                 ? (float) customH / pointerViewHeight() : 1.0f;
     }
 
-    /*
-     * Bind hardware/system volume and media audio focus to the MUSIC stream while
-     * this window is focused. Without focus, short Linux UI sounds (volume ticks,
-     * key clicks) can be throttled or silenced by the audio policy; with
-     * STREAM_MUSIC + USAGE_MEDIA the volume keys adjust the media stream and the
-     * AAudio output keeps priority alongside music/video playback.
-     */
     private void setupMediaAudio() {
-        setVolumeControlStream(AudioManager.STREAM_MUSIC);
-        mAudioManager = getSystemService(AudioManager.class);
-        if (mAudioManager == null)
-            return;
-
-        AudioAttributes attrs = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                .build();
-        mAudioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(attrs)
-                .setWillPauseWhenDucked(false)
-                .setOnAudioFocusChangeListener(change ->
-                        Log.i(TAG, "audio focus change: " + change))
-                .build();
+        mMediaHelper.setupMediaAudio(this);
     }
 
     private void requestMediaAudioFocus() {
-        if (mAudioManager == null || mAudioFocusRequest == null)
-            return;
-        int result = mAudioManager.requestAudioFocus(mAudioFocusRequest);
-        if (result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
-            Log.w(TAG, "media audio focus not granted: " + result);
+        mMediaHelper.requestMediaAudioFocus();
     }
 
     private void abandonMediaAudioFocus() {
-        if (mAudioManager != null && mAudioFocusRequest != null)
-            mAudioManager.abandonAudioFocusRequest(mAudioFocusRequest);
+        mMediaHelper.abandonMediaAudioFocus();
     }
 
     @Override
@@ -1128,92 +1028,32 @@ public class MainActivity extends Activity
         if (sessionController != null) {
             sessionController.unbind();
         }
-        cameraInited = false;
+        mMediaHelper.resetCameraFlag();
         super.onDestroy();
     }
 
-    /*
-     * Bring the camera service up only when the user enabled it AND CAMERA is
-     * granted. The native fds/threads are created once and persist across transport
-     * restarts, so this is idempotent (guarded by cameraInited). When the toggle is
-     * off we never init, so do_connect() never registers SERVICE_TYPE_CAMERA and the
-     * producer never sees it. Request the permission if enabled but not yet granted;
-     * onRequestPermissionsResult finishes the init.
-     */
     private void applyCameraState() {
-        boolean want = settingsStore.isCameraEnabled();
-        if (!want) {
-            if (cameraInited) {
-                CameraServices.nativeDestroyCameraService();
-                cameraInited = false;
-            }
-            return;
-        }
-        if (cameraInited)
-            return;
-        if (checkSelfPermission(Manifest.permission.CAMERA)
-                == PackageManager.PERMISSION_GRANTED) {
-            CameraServices.nativeInitCameraService(this);
-            cameraInited = true;
-        } else {
-            requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
-        }
+        mMediaHelper.applyCameraState(this, settingsStore);
     }
 
     private void applyAudioLatency() {
-        if (sessionController == null) return;
-        sessionController.switchSessionIfNeeded();
-        Native n = getNative();
-        if (n != null) {
-            n.setAudioLatency(settingsStore.getSpeakerLatencyMs(), settingsStore.getMicLatencyMs());
-        }
+        mMediaHelper.applyAudioLatency(settingsStore, sessionController, getNative());
     }
 
     private void applyAudioKeepalive() {
-        if (sessionController == null) return;
-        sessionController.switchSessionIfNeeded();
-        Native n = getNative();
-        if (n != null) {
-            n.setAudioKeepalive(settingsStore.isAudioKeepalive());
-        }
+        mMediaHelper.applyAudioKeepalive(settingsStore, sessionController, getNative());
     }
 
     private void applyMicState() {
-        if (sessionController == null) return;
-        sessionController.switchSessionIfNeeded();
-        Native n = getNative();
-        if (n == null) return;
-        boolean want = settingsStore.isMicEnabled();
-        if (!want) {
-            n.setMicEnabled(false);
-            return;
-        }
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-                == PackageManager.PERMISSION_GRANTED) {
-            n.setMicEnabled(true);
-        } else {
-            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},
-                               REQ_RECORD_AUDIO);
-        }
+        mMediaHelper.applyMicState(this, settingsStore, sessionController, getNative());
     }
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions,
                                            int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == REQ_RECORD_AUDIO) {
-            boolean granted = grantResults.length > 0
-                    && grantResults[0] == PackageManager.PERMISSION_GRANTED;
-            Native n = getNative();
-            if (n != null) n.setMicEnabled(granted);
-        } else if (requestCode == REQ_CAMERA) {
-            boolean granted = grantResults.length > 0
-                    && grantResults[0] == PackageManager.PERMISSION_GRANTED;
-            if (granted && !cameraInited && settingsStore.isCameraEnabled()) {
-                CameraServices.nativeInitCameraService(this);
-                cameraInited = true;
-            }
-        }
+        mMediaHelper.onRequestPermissionsResult(this, settingsStore, getNative(),
+                requestCode, grantResults);
     }
 
     @Override
@@ -1347,100 +1187,7 @@ public class MainActivity extends Activity
     }
 
     private void relayout() {
-        if (surfaceView == null) return;
-        boolean stretch = sessionController == null || sessionController.isAutoStretch();
-
-        FrameLayout.LayoutParams lp =
-            (FrameLayout.LayoutParams) surfaceView.getLayoutParams();
-
-        if (stretch) {
-            boolean changed = lp.width != FrameLayout.LayoutParams.MATCH_PARENT
-                    || lp.height != FrameLayout.LayoutParams.MATCH_PARENT
-                    || lp.gravity != Gravity.NO_GRAVITY
-                    || lp.leftMargin != 0
-                    || lp.topMargin != 0
-                    || lp.bottomMargin != 0;
-            lp.width = FrameLayout.LayoutParams.MATCH_PARENT;
-            lp.height = FrameLayout.LayoutParams.MATCH_PARENT;
-            lp.gravity = Gravity.NO_GRAVITY;
-            lp.leftMargin = 0;
-            lp.topMargin = 0;
-            lp.bottomMargin = 0;
-            surfaceOffsetX = 0f;
-            surfaceOffsetY = 0f;
-            surfaceScale = 1f;
-            if (changed) {
-                surfaceView.setLayoutParams(lp);
-            }
-        } else {
-            adjustSurfaceViewLayout(lp);
-        }
-    }
-
-    private void adjustSurfaceViewLayout(FrameLayout.LayoutParams lp) {
-        int customW = sessionController != null ? sessionController.getCustomScreenWidth() : 0;
-        int customH = sessionController != null ? sessionController.getCustomScreenHeight() : 0;
-        if (customW <= 0 || customH <= 0 || mRoot == null) {
-            boolean changed = lp.width != FrameLayout.LayoutParams.MATCH_PARENT
-                    || lp.height != FrameLayout.LayoutParams.MATCH_PARENT
-                    || lp.gravity != Gravity.NO_GRAVITY
-                    || lp.leftMargin != 0
-                    || lp.topMargin != 0
-                    || lp.bottomMargin != 0;
-            lp.width = FrameLayout.LayoutParams.MATCH_PARENT;
-            lp.height = FrameLayout.LayoutParams.MATCH_PARENT;
-            lp.gravity = Gravity.NO_GRAVITY;
-            lp.leftMargin = 0;
-            lp.topMargin = 0;
-            lp.bottomMargin = 0;
-            if (changed) {
-                surfaceView.setLayoutParams(lp);
-            }
-            surfaceOffsetX = 0f;
-            surfaceOffsetY = 0f;
-            surfaceScale = 1f;
-            return;
-        }
-
-        int parentW = mRoot.getWidth();
-        int parentH = mRoot.getHeight();
-        if (parentW <= 0 || parentH <= 0) {
-            mRoot.post(this::relayout);
-            return;
-        }
-        int availH = Math.max(1, parentH);
-
-        float customRatio = (float) customW / customH;
-        float screenRatio = (float) parentW / availH;
-
-        int surfaceW, surfaceH;
-        if (customRatio > screenRatio) {
-            surfaceW = parentW;
-            surfaceH = Math.max(1, (int) (parentW / customRatio));
-        } else {
-            surfaceH = availH;
-            surfaceW = Math.max(1, (int) (availH * customRatio));
-        }
-
-        boolean changed = lp.width != surfaceW
-                || lp.height != surfaceH
-                || lp.gravity != Gravity.CENTER
-                || lp.leftMargin != 0
-                || lp.topMargin != 0
-                || lp.bottomMargin != 0;
-        lp.width = surfaceW;
-        lp.height = surfaceH;
-        lp.gravity = Gravity.CENTER;
-        lp.leftMargin = 0;
-        lp.topMargin = 0;
-        lp.bottomMargin = 0;
-        if (changed) {
-            surfaceView.setLayoutParams(lp);
-        }
-
-        surfaceOffsetX = (parentW - surfaceW) / 2f;
-        surfaceOffsetY = (availH - surfaceH) / 2f;
-        surfaceScale = (float) surfaceW / customW;
+        mLayoutHelper.relayout(surfaceView, mRoot, sessionController);
     }
 
     private void toggleVirtualKeyboard() {
