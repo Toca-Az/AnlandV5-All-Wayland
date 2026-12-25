@@ -1117,8 +1117,18 @@ WC_EXPORT wc_status_t wc_set_native_window(wc_core_t* core,
     if (core == nullptr) {
         return WC_ERR_INVALID_ARG;
     }
-    if (!core->running.load(std::memory_order_acquire)) {
+    if (std::this_thread::get_id() == core->loop_thread_id.load(std::memory_order_acquire)) {
         return core->renderer.set_window(window, width, height);
+    }
+    std::lock_guard<std::mutex> life_lock(core->lifecycle_mtx);
+    const wc::CoreLifecycleState state =
+        core->lifecycle_state.load(std::memory_order_acquire);
+    if (state == wc::CoreLifecycleState::kCreated ||
+        state == wc::CoreLifecycleState::kStopped) {
+        return core->renderer.set_window(window, width, height);
+    }
+    if (state != wc::CoreLifecycleState::kRunning) {
+        return WC_ERR_STATE;
     }
     wc::CoreCommand cmd{};
     cmd.type = wc::CoreCommandType::kSetNativeWindow;
@@ -1141,10 +1151,22 @@ WC_EXPORT wc_status_t wc_set_surface_control(wc_core_t* core,
     if (core == nullptr) {
         return WC_ERR_INVALID_ARG;
     }
-    if (!core->running.load(std::memory_order_acquire)) {
+    if (std::this_thread::get_id() == core->loop_thread_id.load(std::memory_order_acquire)) {
         return core->renderer.set_surface_control(
             surface_control, window, width, height,
             dst_width, dst_height, refresh_mhz, hdr_enabled);
+    }
+    std::lock_guard<std::mutex> life_lock(core->lifecycle_mtx);
+    const wc::CoreLifecycleState state =
+        core->lifecycle_state.load(std::memory_order_acquire);
+    if (state == wc::CoreLifecycleState::kCreated ||
+        state == wc::CoreLifecycleState::kStopped) {
+        return core->renderer.set_surface_control(
+            surface_control, window, width, height,
+            dst_width, dst_height, refresh_mhz, hdr_enabled);
+    }
+    if (state != wc::CoreLifecycleState::kRunning) {
+        return WC_ERR_STATE;
     }
     wc::CoreCommand cmd{};
     cmd.type = wc::CoreCommandType::kSetSurfaceControl;

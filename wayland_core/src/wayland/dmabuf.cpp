@@ -369,12 +369,33 @@ void DmabufManager::Impl::create_buffer_common(wl_client* client,
         return;
     }
 
-    /* For explicit linear layout, verify stride covers width * 4 bytes and no overflow. */
+    /* For explicit linear layout, verify stride covers width * bpp and no overflow. */
     if (params->modifier == kDrmFormatModLinear) {
-        const uint64_t min_stride = static_cast<uint64_t>(width) * 4ULL;
+        uint64_t bpp = 0ULL;
+        switch (format) {
+            case 0x36314752u:  // RGB565
+            case 0x36314742u:  // BGR565
+                bpp = 2ULL;
+                break;
+            case 0x30334241u:  // ABGR2101010
+            case 0x30334258u:  // XBGR2101010
+            case 0x34324241u:  // ABGR8888
+            case 0x34324258u:  // XBGR8888
+            case 0x34325241u:  // ARGB8888
+            case 0x34325258u:  // XRGB8888
+                bpp = 4ULL;
+                break;
+            case 0x48344241u:  // ABGR16161616F
+                bpp = 8ULL;
+                break;
+            default:
+                bpp = 0ULL;
+                break;
+        }
+        const uint64_t min_stride = static_cast<uint64_t>(width) * bpp;
         const uint64_t stride64 = static_cast<uint64_t>(params->planes[0].stride);
         const uint64_t offset64 = static_cast<uint64_t>(params->planes[0].offset);
-        if (stride64 < min_stride ||
+        if (bpp == 0ULL || stride64 < min_stride ||
             stride64 > (UINT64_MAX - offset64) / static_cast<uint64_t>(height)) {
             if (immediate) {
                 wl_resource_post_error(params_res,

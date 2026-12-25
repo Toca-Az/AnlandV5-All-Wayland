@@ -224,6 +224,14 @@ bool test_concurrent_stop_and_commands() noexcept {
             wc_destroy(core);
             return false;
         }
+        /* Window/surface clear in stopped state must succeed synchronously */
+        if (wc_set_native_window(core, nullptr, 800U, 600U, 60000U) != WC_OK ||
+            wc_set_surface_control(core, nullptr, nullptr, 800U, 600U,
+                                   800U, 600U, 60000U, false) != WC_OK) {
+            std::fprintf(stderr, "wc_set_native_window/surface_control in stopped state failed\n");
+            wc_destroy(core);
+            return false;
+        }
         int sv[2]{-1, -1};
         if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) == 0) {
             if (wc_adopt_client_fd(core, sv[0]) != WC_ERR_STATE) {
