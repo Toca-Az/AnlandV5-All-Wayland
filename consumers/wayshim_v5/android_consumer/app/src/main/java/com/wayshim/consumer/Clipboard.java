@@ -17,7 +17,7 @@ import java.nio.charset.StandardCharsets;
  * {@link #nativeClipListening} directly on it (resolved by name via JNI) — those
  * names and signatures must stay in sync with {@code jni/native_consumer.c}.
  */
-public final class Clipboard {
+public final class Clipboard implements Native.ClipboardCallbacks {
     private final Context context;
     private final Native mNative;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());

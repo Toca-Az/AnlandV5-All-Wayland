@@ -41,7 +41,7 @@ import android.widget.FrameLayout;
 import java.nio.charset.StandardCharsets;
 
 public class MainActivity extends Activity
-        implements SurfaceHolder.Callback, ImmersiveMode.Host {
+        implements SurfaceHolder.Callback, ImmersiveMode.Host, Native.ActivityCallbacks {
     private static final String TAG = "Wayshim";
     private static final String KEY_USE_HUD_OVERLAY = "use_hud_overlay";
 

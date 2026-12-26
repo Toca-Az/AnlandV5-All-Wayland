@@ -6,10 +6,11 @@ import android.os.Binder;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.RemoteException;
+import android.os.SystemClock;
 import android.util.Log;
 import android.util.LongSparseArray;
 
-import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -17,9 +18,10 @@ import java.util.concurrent.TimeUnit;
 /**
  * App-side Binder client for {@link WayshimRootHost}.
  *
- * <p>Lazily spawns {@link WayshimRootHost} via {@code su} + {@code app_process}
- * and waits for the {@link WayshimHostProvider} Binder rendezvous. If {@code su}
- * is unavailable or times out, callers fall back seamlessly to in-process JNI.
+ * <p>Lazily (or asynchronously via {@link #prewarmAsync(Context)}) spawns
+ * {@link WayshimRootHost} via {@code su} + {@code app_process} and waits for the
+ * {@link WayshimHostProvider} Binder rendezvous. If {@code su} is unavailable or
+ * times out, callers fall back seamlessly to in-process JNI.
  */
 final class WayshimHostClient {
     private static final String TAG = "WayshimHostClient";
@@ -28,18 +30,41 @@ final class WayshimHostClient {
 
     static final class CallbackTargets {
         volatile Runnable stateTarget;
-        volatile Object activityTarget;
-        volatile Object clipboardTarget;
+        volatile Native.ActivityCallbacks activityTarget;
+        volatile Native.ClipboardCallbacks clipboardTarget;
     }
 
     private static final Object lock = new Object();
     private static IBinder hostBinder;
     private static Process hostProcess;
     private static long lastFailureElapsedMs = 0L;
+    private static boolean prewarming = false;
     private static final LongSparseArray<CallbackTargets> callbackMap = new LongSparseArray<>();
     private static final ClientBinder clientBinder = new ClientBinder();
 
     private WayshimHostClient() {}
+
+    static void prewarmAsync(Context context) {
+        if (context == null) return;
+        final Context appCtx = context.getApplicationContext();
+        synchronized (lock) {
+            if ((hostBinder != null && hostBinder.isBinderAlive()) || prewarming) {
+                return;
+            }
+            prewarming = true;
+        }
+        Thread t = new Thread(() -> {
+            try {
+                getOrStart(appCtx);
+            } finally {
+                synchronized (lock) {
+                    prewarming = false;
+                }
+            }
+        }, "WayshimHostPrewarm");
+        t.setDaemon(true);
+        t.start();
+    }
 
     static IBinder getOrStart(Context context) {
         if (context == null) {
@@ -49,13 +74,13 @@ final class WayshimHostClient {
             if (hostBinder != null && hostBinder.isBinderAlive()) {
                 return hostBinder;
             }
-            long now = android.os.SystemClock.elapsedRealtime();
+            long now = SystemClock.elapsedRealtime();
             if (lastFailureElapsedMs != 0L && (now - lastFailureElapsedMs) < RETRY_COOLDOWN_MS) {
                 return null;
             }
             IBinder connected = startLocked(context.getApplicationContext());
             if (connected == null) {
-                lastFailureElapsedMs = android.os.SystemClock.elapsedRealtime();
+                lastFailureElapsedMs = SystemClock.elapsedRealtime();
             } else {
                 lastFailureElapsedMs = 0L;
             }
@@ -125,7 +150,7 @@ final class WayshimHostClient {
     }
 
     private static void notifyAllHostDied() {
-        java.util.ArrayList<Object> targets = new java.util.ArrayList<>();
+        ArrayList<Native.ActivityCallbacks> targets = new ArrayList<>();
         synchronized (callbackMap) {
             for (int i = 0; i < callbackMap.size(); i++) {
                 CallbackTargets t = callbackMap.valueAt(i);
@@ -134,8 +159,8 @@ final class WayshimHostClient {
                 }
             }
         }
-        for (Object act : targets) {
-            invokeVoid(act, "onFallback");
+        for (Native.ActivityCallbacks act : targets) {
+            act.onFallback();
         }
     }
 
@@ -166,83 +191,38 @@ final class WayshimHostClient {
                     return true;
                 }
                 case WayshimHostBridge.CB_ON_FALLBACK: {
-                    invokeVoid(targets.activityTarget, "onFallback");
+                    Native.ActivityCallbacks act = targets.activityTarget;
+                    if (act != null) act.onFallback();
                     return true;
                 }
                 case WayshimHostBridge.CB_ON_DISPLAY_ERROR: {
                     int err = data.readInt();
-                    invokeInt(targets.activityTarget, "onDisplayError", err);
+                    Native.ActivityCallbacks act = targets.activityTarget;
+                    if (act != null) act.onDisplayError(err);
                     return true;
                 }
                 case WayshimHostBridge.CB_SET_CONSUMER_VAR: {
                     int var = data.readInt();
                     int val = data.readInt();
-                    invokeTwoInts(targets.activityTarget, "nativeSetConsumerVar", var, val);
+                    Native.ActivityCallbacks act = targets.activityTarget;
+                    if (act != null) act.nativeSetConsumerVar(var, val);
                     return true;
                 }
                 case WayshimHostBridge.CB_CLIP_LISTENING: {
                     boolean enable = data.readInt() != 0;
-                    invokeBool(targets.clipboardTarget, "nativeClipListening", enable);
+                    Native.ClipboardCallbacks cb = targets.clipboardTarget;
+                    if (cb != null) cb.nativeClipListening(enable);
                     return true;
                 }
                 case WayshimHostBridge.CB_CLIP_UTF8: {
                     byte[] utf8 = data.createByteArray();
-                    invokeBytes(targets.clipboardTarget, "nativeSetClipboardUtf8", utf8);
+                    Native.ClipboardCallbacks cb = targets.clipboardTarget;
+                    if (cb != null) cb.nativeSetClipboardUtf8(utf8);
                     return true;
                 }
                 default:
                     return super.onTransact(code, data, reply, flags);
             }
-        }
-    }
-
-    private static void invokeVoid(Object target, String name) {
-        if (target == null) return;
-        try {
-            Method m = target.getClass().getMethod(name);
-            m.invoke(target);
-        } catch (Throwable t) {
-            Log.w(TAG, "Callback failed: " + name, t);
-        }
-    }
-
-    private static void invokeInt(Object target, String name, int arg) {
-        if (target == null) return;
-        try {
-            Method m = target.getClass().getMethod(name, int.class);
-            m.invoke(target, arg);
-        } catch (Throwable t) {
-            Log.w(TAG, "Callback failed: " + name, t);
-        }
-    }
-
-    private static void invokeTwoInts(Object target, String name, int a, int b) {
-        if (target == null) return;
-        try {
-            Method m = target.getClass().getMethod(name, int.class, int.class);
-            m.invoke(target, a, b);
-        } catch (Throwable t) {
-            Log.w(TAG, "Callback failed: " + name, t);
-        }
-    }
-
-    private static void invokeBool(Object target, String name, boolean arg) {
-        if (target == null) return;
-        try {
-            Method m = target.getClass().getMethod(name, boolean.class);
-            m.invoke(target, arg);
-        } catch (Throwable t) {
-            Log.w(TAG, "Callback failed: " + name, t);
-        }
-    }
-
-    private static void invokeBytes(Object target, String name, byte[] arg) {
-        if (target == null) return;
-        try {
-            Method m = target.getClass().getMethod(name, byte[].class);
-            m.invoke(target, new Object[]{arg});
-        } catch (Throwable t) {
-            Log.w(TAG, "Callback failed: " + name, t);
         }
     }
 }

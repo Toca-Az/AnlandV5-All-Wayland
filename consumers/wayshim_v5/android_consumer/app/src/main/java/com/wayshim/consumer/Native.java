@@ -13,9 +13,8 @@ import android.view.SurfaceControl;
  * {@code Java_com_wayshim_consumer_Native_*} in {@code jni/native_consumer.c}.
  *
  * <p>When {@link #initHostContext(Context, boolean)} enables root host mode and {@code su}
- * is available, calls are transparently proxied over Binder to {@link WayshimRootHost}
- * so {@code libwayland_core.so} runs in the {@code su} domain and receives container
- * {@code SCM_RIGHTS} FDs without requiring any SELinux policy module.
+ * is available, calls are transparently routed through {@link BinderTransport} to
+ * {@link WayshimRootHost}; otherwise {@link LocalTransport} invokes in-process JNI directly.
  */
 public final class Native {
     private static final String TAG = "WayshimNative";
@@ -23,419 +22,310 @@ public final class Native {
     private static volatile boolean rootHostEnabled = false;
     private static volatile Context appContext;
 
-    private long handle;
-    private IBinder hostBinder;
-    private long remoteSessionId;
+    public interface ActivityCallbacks {
+        void onFallback();
+        void onDisplayError(int error);
+        void nativeSetConsumerVar(int var, int value);
+    }
+
+    public interface ClipboardCallbacks {
+        void nativeClipListening(boolean enable);
+        void nativeSetClipboardUtf8(byte[] utf8);
+    }
+
+    private interface Transport {
+        void destroy();
+        void configure(String socketPath, boolean useRoot, String helperPath, String bridgePath,
+                       boolean topAppEnable, String topAppPath, String topAppStops,
+                       boolean hdrEnabled, boolean hdr10Supported);
+        void start(Surface surface, SurfaceControl surfaceControl,
+                   Object clipboardTarget, Object activityTarget);
+        void stop();
+        void detachSurface();
+        void setActivityTarget(Object activityTarget);
+        void setStateTarget(Runnable stateTarget);
+        void disconnectClient();
+        int getClientPid();
+        void setFocused(boolean focused);
+        void setCustomResolution(int width, int height);
+        void setDisplayScale(int scale120);
+        void setScreenSize(int width, int height);
+        void sendTouch(int action, float x, float y, int pointerId);
+        void sendTouchFrame();
+        void sendKey(int action, int keycode);
+        void sendMouseMotion(float x, float y, float dx, float dy);
+        void sendMouseButton(int button, boolean pressed);
+        void sendMouseScroll(int axis, float value);
+        void sendTabletSample(int toolId, int toolType, int capabilities, int deviceId,
+                              float x, float y, float pressure, float tiltX, float tiltY,
+                              float distance, int flags, int buttons, long timeMsec);
+        void setRefreshRate(float hz);
+        void sendClipboard(byte[] data);
+        void sendTextInput(byte[] data);
+        void setMicEnabled(boolean enabled);
+        void setAudioLatency(int speakerMs, int micMs);
+        void setAudioKeepalive(boolean enabled);
+    }
+
+    private final Transport transport;
 
     static void markInHostProcess() {
         inHostProcess = true;
     }
 
     static void initHostContext(Context context, boolean enableRootHost) {
-        appContext = context != null ? context.getApplicationContext() : null;
+        Context app = context != null ? context.getApplicationContext() : null;
+        appContext = app;
         rootHostEnabled = enableRootHost;
+        if (!inHostProcess && enableRootHost && app != null) {
+            WayshimHostClient.prewarmAsync(app);
+        }
     }
 
     public Native() {
+        Transport selected = null;
         if (!inHostProcess && rootHostEnabled && appContext != null) {
             IBinder binder = WayshimHostClient.getOrStart(appContext);
             if (binder != null) {
-                long id = remoteCreate(binder);
+                long id = BinderTransport.remoteCreate(binder);
                 if (id > 0) {
-                    this.hostBinder = binder;
-                    this.remoteSessionId = id;
-                    return;
+                    selected = new BinderTransport(binder, id);
                 }
             }
         }
-        handle = nativeCreate();
+        this.transport = selected != null ? selected : new LocalTransport(nativeCreate());
     }
 
-    /** Release the native instance. Idempotent; the object is unusable afterwards. */
-    public void destroy() {
-        if (remoteSessionId != 0) {
-            final long id = remoteSessionId;
-            if (hostBinder != null && hostBinder.isBinderAlive()) {
-                transactVoid(WayshimHostBridge.TX_DESTROY, false, p -> p.writeLong(id));
-            }
-            WayshimHostClient.removeTargets(id);
-            remoteSessionId = 0;
-            hostBinder = null;
-            return;
-        }
-        if (handle != 0) {
-            nativeDestroy(handle);
-            handle = 0;
-        }
-    }
-
-    // ---- instance API (delegates to remote host or local JNI) ----
-
-    /** Full configure, including the foreground-scheduling (top-app) helper. */
+    public void destroy() { transport.destroy(); }
     public void configure(String socketPath, boolean useRoot, String helperPath, String bridgePath,
-                          boolean topAppEnable, String topAppPath,
-                          String topAppStops, boolean hdrEnabled, boolean hdr10Supported) {
-        if (remoteSessionId != 0 && hostBinder != null) {
-            transactVoid(WayshimHostBridge.TX_CONFIGURE, false, p -> {
-                p.writeLong(remoteSessionId);
-                p.writeString(socketPath);
-                p.writeInt(useRoot ? 1 : 0);
-                p.writeString(helperPath);
-                p.writeString(bridgePath);
-                p.writeInt(topAppEnable ? 1 : 0);
-                p.writeString(topAppPath);
-                p.writeString(topAppStops);
-                p.writeInt(hdrEnabled ? 1 : 0);
-                p.writeInt(hdr10Supported ? 1 : 0);
-            });
-            return;
-        }
-        nativeConfigure(handle, socketPath, useRoot, helperPath, bridgePath,
-                        topAppEnable, topAppPath, topAppStops,
-                        hdrEnabled, hdr10Supported);
+                          boolean topAppEnable, String topAppPath, String topAppStops,
+                          boolean hdrEnabled, boolean hdr10Supported) {
+        transport.configure(socketPath, useRoot, helperPath, bridgePath,
+                topAppEnable, topAppPath, topAppStops, hdrEnabled, hdr10Supported);
     }
-
     public void start(Surface surface, SurfaceControl surfaceControl, Object clipboardTarget, Object activityTarget) {
-        if (remoteSessionId != 0 && hostBinder != null) {
-            WayshimHostClient.CallbackTargets targets = WayshimHostClient.getTargets(remoteSessionId);
-            targets.clipboardTarget = clipboardTarget;
-            targets.activityTarget = activityTarget;
-            transactVoid(WayshimHostBridge.TX_START, false, p -> {
-                p.writeLong(remoteSessionId);
-                WayshimHostBridge.writeSurface(p, surface);
-                WayshimHostBridge.writeSurfaceControl(p, surfaceControl);
-                p.writeInt(clipboardTarget != null ? 1 : 0);
-                p.writeInt(activityTarget != null ? 1 : 0);
-            });
-            return;
-        }
-        nativeStart(handle, surface, surfaceControl, clipboardTarget, activityTarget);
+        transport.start(surface, surfaceControl, clipboardTarget, activityTarget);
     }
-
-    public void stop() {
-        if (remoteSessionId != 0 && hostBinder != null) {
-            transactVoid(WayshimHostBridge.TX_STOP, false, p -> p.writeLong(remoteSessionId));
-            return;
-        }
-        nativeStop(handle);
-    }
-
-    public void detachSurface() {
-        if (remoteSessionId != 0 && hostBinder != null) {
-            transactVoid(WayshimHostBridge.TX_DETACH_SURFACE, false, p -> p.writeLong(remoteSessionId));
-            return;
-        }
-        if (handle != 0) nativeDetachSurface(handle);
-    }
-
-    public void setActivityTarget(Object activityTarget) {
-        if (remoteSessionId != 0 && hostBinder != null) {
-            WayshimHostClient.getTargets(remoteSessionId).activityTarget = activityTarget;
-            transactVoid(WayshimHostBridge.TX_HAS_ACTIVITY_TARGET, false, p -> {
-                p.writeLong(remoteSessionId);
-                p.writeInt(activityTarget != null ? 1 : 0);
-            });
-            return;
-        }
-        if (handle != 0) nativeSetActivityTarget(handle, activityTarget);
-    }
-
-    public void setStateTarget(Runnable stateTarget) {
-        if (remoteSessionId != 0 && hostBinder != null) {
-            WayshimHostClient.getTargets(remoteSessionId).stateTarget = stateTarget;
-            return;
-        }
-        if (handle != 0) nativeSetStateTarget(handle, stateTarget);
-    }
-
-    public void disconnectClient() {
-        if (remoteSessionId != 0 && hostBinder != null) {
-            transactVoid(WayshimHostBridge.TX_DISCONNECT_CLIENT, false, p -> p.writeLong(remoteSessionId));
-            return;
-        }
-        if (handle != 0) nativeDisconnectClient(handle);
-    }
-
-    public int getClientPid() {
-        if (remoteSessionId != 0 && hostBinder != null) {
-            return transactInt(WayshimHostBridge.TX_GET_CLIENT_PID, p -> p.writeLong(remoteSessionId), 0);
-        }
-        return handle != 0 ? nativeGetClientPid(handle) : 0;
-    }
-
-    /** Mark this instance focused: its camera client receives real frames, others blank. */
-    public void setFocused(boolean focused) {
-        if (remoteSessionId != 0 && hostBinder != null) {
-            transactVoid(WayshimHostBridge.TX_SET_FOCUSED, false, p -> {
-                p.writeLong(remoteSessionId);
-                p.writeInt(focused ? 1 : 0);
-            });
-            return;
-        }
-        nativeSetFocused(handle, focused);
-    }
-
-    public void setCustomResolution(int width, int height) {
-        if (remoteSessionId != 0 && hostBinder != null) {
-            transactVoid(WayshimHostBridge.TX_SET_CUSTOM_RES, false, p -> {
-                p.writeLong(remoteSessionId);
-                p.writeInt(width);
-                p.writeInt(height);
-            });
-            return;
-        }
-        nativeSetCustomResolution(handle, width, height);
-    }
-
-    public void setDisplayScale(int scale120) {
-        if (remoteSessionId != 0 && hostBinder != null) {
-            transactVoid(WayshimHostBridge.TX_SET_DISPLAY_SCALE, false, p -> {
-                p.writeLong(remoteSessionId);
-                p.writeInt(scale120);
-            });
-            return;
-        }
-        nativeSetDisplayScale(handle, scale120);
-    }
-
-    public void setScreenSize(int width, int height) {
-        if (remoteSessionId != 0 && hostBinder != null) {
-            transactVoid(WayshimHostBridge.TX_SET_SCREEN_SIZE, false, p -> {
-                p.writeLong(remoteSessionId);
-                p.writeInt(width);
-                p.writeInt(height);
-            });
-            return;
-        }
-        nativeSetScreenSize(handle, width, height);
-    }
-
-    public void sendTouch(int action, float x, float y, int pointerId) {
-        if (remoteSessionId != 0 && hostBinder != null) {
-            transactVoid(WayshimHostBridge.TX_SEND_TOUCH, true, p -> {
-                p.writeLong(remoteSessionId);
-                p.writeInt(action);
-                p.writeFloat(x);
-                p.writeFloat(y);
-                p.writeInt(pointerId);
-            });
-            return;
-        }
-        nativeSendTouch(handle, action, x, y, pointerId);
-    }
-
-    public void sendTouchFrame() {
-        if (remoteSessionId != 0 && hostBinder != null) {
-            transactVoid(WayshimHostBridge.TX_SEND_TOUCH_FRAME, true, p -> p.writeLong(remoteSessionId));
-            return;
-        }
-        nativeSendTouchFrame(handle);
-    }
-
-    public void sendKey(int action, int keycode) {
-        if (remoteSessionId != 0 && hostBinder != null) {
-            transactVoid(WayshimHostBridge.TX_SEND_KEY, true, p -> {
-                p.writeLong(remoteSessionId);
-                p.writeInt(action);
-                p.writeInt(keycode);
-            });
-            return;
-        }
-        nativeSendKey(handle, action, keycode);
-    }
-
-    public void sendMouseMotion(float x, float y, float dx, float dy) {
-        if (remoteSessionId != 0 && hostBinder != null) {
-            transactVoid(WayshimHostBridge.TX_SEND_MOUSE_MOTION, true, p -> {
-                p.writeLong(remoteSessionId);
-                p.writeFloat(x);
-                p.writeFloat(y);
-                p.writeFloat(dx);
-                p.writeFloat(dy);
-            });
-            return;
-        }
-        nativeSendMouseMotion(handle, x, y, dx, dy);
-    }
-
-    public void sendMouseButton(int button, boolean pressed) {
-        if (remoteSessionId != 0 && hostBinder != null) {
-            transactVoid(WayshimHostBridge.TX_SEND_MOUSE_BUTTON, true, p -> {
-                p.writeLong(remoteSessionId);
-                p.writeInt(button);
-                p.writeInt(pressed ? 1 : 0);
-            });
-            return;
-        }
-        nativeSendMouseButton(handle, button, pressed);
-    }
-
-    public void sendMouseScroll(int axis, float value) {
-        if (remoteSessionId != 0 && hostBinder != null) {
-            transactVoid(WayshimHostBridge.TX_SEND_MOUSE_SCROLL, true, p -> {
-                p.writeLong(remoteSessionId);
-                p.writeInt(axis);
-                p.writeFloat(value);
-            });
-            return;
-        }
-        nativeSendMouseScroll(handle, axis, value);
-    }
-
+    public void stop() { transport.stop(); }
+    public void detachSurface() { transport.detachSurface(); }
+    public void setActivityTarget(Object activityTarget) { transport.setActivityTarget(activityTarget); }
+    public void setStateTarget(Runnable stateTarget) { transport.setStateTarget(stateTarget); }
+    public void disconnectClient() { transport.disconnectClient(); }
+    public int getClientPid() { return transport.getClientPid(); }
+    public void setFocused(boolean focused) { transport.setFocused(focused); }
+    public void setCustomResolution(int width, int height) { transport.setCustomResolution(width, height); }
+    public void setDisplayScale(int scale120) { transport.setDisplayScale(scale120); }
+    public void setScreenSize(int width, int height) { transport.setScreenSize(width, height); }
+    public void sendTouch(int action, float x, float y, int pointerId) { transport.sendTouch(action, x, y, pointerId); }
+    public void sendTouchFrame() { transport.sendTouchFrame(); }
+    public void sendKey(int action, int keycode) { transport.sendKey(action, keycode); }
+    public void sendMouseMotion(float x, float y, float dx, float dy) { transport.sendMouseMotion(x, y, dx, dy); }
+    public void sendMouseButton(int button, boolean pressed) { transport.sendMouseButton(button, pressed); }
+    public void sendMouseScroll(int axis, float value) { transport.sendMouseScroll(axis, value); }
     public void sendTabletSample(int toolId, int toolType, int capabilities, int deviceId,
                                  float x, float y, float pressure, float tiltX, float tiltY,
                                  float distance, int flags, int buttons, long timeMsec) {
-        if (remoteSessionId != 0 && hostBinder != null) {
-            transactVoid(WayshimHostBridge.TX_SEND_TABLET_SAMPLE, true, p -> {
-                p.writeLong(remoteSessionId);
-                p.writeInt(toolId);
-                p.writeInt(toolType);
-                p.writeInt(capabilities);
-                p.writeInt(deviceId);
-                p.writeFloat(x);
-                p.writeFloat(y);
-                p.writeFloat(pressure);
-                p.writeFloat(tiltX);
-                p.writeFloat(tiltY);
-                p.writeFloat(distance);
-                p.writeInt(flags);
-                p.writeInt(buttons);
-                p.writeLong(timeMsec);
-            });
-            return;
-        }
-        nativeSendTabletSample(handle, toolId, toolType, capabilities, deviceId,
+        transport.sendTabletSample(toolId, toolType, capabilities, deviceId,
                 x, y, pressure, tiltX, tiltY, distance, flags, buttons, timeMsec);
     }
+    public void setRefreshRate(float hz) { transport.setRefreshRate(hz); }
+    public void sendClipboard(byte[] data) { transport.sendClipboard(data); }
+    public void sendTextInput(byte[] data) { transport.sendTextInput(data); }
+    public void setMicEnabled(boolean enabled) { transport.setMicEnabled(enabled); }
+    public void setAudioLatency(int speakerMs, int micMs) { transport.setAudioLatency(speakerMs, micMs); }
+    public void setAudioKeepalive(boolean enabled) { transport.setAudioKeepalive(enabled); }
 
-    public void setRefreshRate(float hz) {
-        if (remoteSessionId != 0 && hostBinder != null) {
-            transactVoid(WayshimHostBridge.TX_SET_REFRESH_RATE, false, p -> {
-                p.writeLong(remoteSessionId);
-                p.writeFloat(hz);
-            });
-            return;
-        }
-        nativeSetRefreshRate(handle, hz);
-    }
+    // ---- In-process JNI transport ----
 
-    public void sendClipboard(byte[] data) {
-        if (remoteSessionId != 0 && hostBinder != null) {
-            transactVoid(WayshimHostBridge.TX_SEND_CLIPBOARD, false, p -> {
-                p.writeLong(remoteSessionId);
-                p.writeByteArray(data);
-            });
-            return;
-        }
-        nativeSendClipboard(handle, data);
-    }
+    private static final class LocalTransport implements Transport {
+        private long handle;
 
-    public void sendTextInput(byte[] data) {
-        if (remoteSessionId != 0 && hostBinder != null) {
-            transactVoid(WayshimHostBridge.TX_SEND_TEXT_INPUT, false, p -> {
-                p.writeLong(remoteSessionId);
-                p.writeByteArray(data);
-            });
-            return;
-        }
-        nativeSendTextInput(handle, data);
-    }
+        LocalTransport(long handle) { this.handle = handle; }
 
-    public void setMicEnabled(boolean enabled) {
-        if (remoteSessionId != 0 && hostBinder != null) {
-            transactVoid(WayshimHostBridge.TX_SET_MIC_ENABLED, false, p -> {
-                p.writeLong(remoteSessionId);
-                p.writeInt(enabled ? 1 : 0);
-            });
-            return;
-        }
-        nativeSetMicEnabled(handle, enabled);
-    }
-
-    public void setAudioLatency(int speakerMs, int micMs) {
-        if (remoteSessionId != 0 && hostBinder != null) {
-            transactVoid(WayshimHostBridge.TX_SET_AUDIO_LATENCY, false, p -> {
-                p.writeLong(remoteSessionId);
-                p.writeInt(speakerMs);
-                p.writeInt(micMs);
-            });
-            return;
-        }
-        nativeSetAudioLatency(handle, speakerMs, micMs);
-    }
-
-    public void setAudioKeepalive(boolean enabled) {
-        if (remoteSessionId != 0 && hostBinder != null) {
-            transactVoid(WayshimHostBridge.TX_SET_AUDIO_KEEPALIVE, false, p -> {
-                p.writeLong(remoteSessionId);
-                p.writeInt(enabled ? 1 : 0);
-            });
-            return;
-        }
-        nativeSetAudioKeepalive(handle, enabled);
-    }
-
-    // ---- Binder helpers ----
-
-    private interface ParcelWriter {
-        void write(Parcel p);
-    }
-
-    private static long remoteCreate(IBinder binder) {
-        Parcel data = Parcel.obtain();
-        Parcel reply = Parcel.obtain();
-        try {
-            data.writeInterfaceToken(WayshimHostBridge.HOST_DESCRIPTOR);
-            binder.transact(WayshimHostBridge.TX_CREATE, data, reply, 0);
-            reply.readException();
-            return reply.readLong();
-        } catch (RemoteException e) {
-            Log.w(TAG, "remoteCreate failed", e);
-            return 0;
-        } finally {
-            data.recycle();
-            reply.recycle();
-        }
-    }
-
-    private void transactVoid(int code, boolean oneway, ParcelWriter writer) {
-        IBinder binder = hostBinder;
-        if (binder == null) return;
-        Parcel data = Parcel.obtain();
-        Parcel reply = oneway ? null : Parcel.obtain();
-        try {
-            data.writeInterfaceToken(WayshimHostBridge.HOST_DESCRIPTOR);
-            writer.write(data);
-            binder.transact(code, data, reply, oneway ? IBinder.FLAG_ONEWAY : 0);
-            if (reply != null) {
-                reply.readException();
+        @Override public void destroy() {
+            if (handle != 0) {
+                nativeDestroy(handle);
+                handle = 0;
             }
-        } catch (RemoteException e) {
-            Log.w(TAG, "Remote call failed code=" + code, e);
-        } finally {
-            data.recycle();
-            if (reply != null) reply.recycle();
         }
+        @Override public void configure(String s, boolean r, String h, String b, boolean te, String tp, String ts, boolean hdr, boolean h10) {
+            nativeConfigure(handle, s, r, h, b, te, tp, ts, hdr, h10);
+        }
+        @Override public void start(Surface s, SurfaceControl sc, Object cb, Object act) { nativeStart(handle, s, sc, cb, act); }
+        @Override public void stop() { nativeStop(handle); }
+        @Override public void detachSurface() { if (handle != 0) nativeDetachSurface(handle); }
+        @Override public void setActivityTarget(Object act) { if (handle != 0) nativeSetActivityTarget(handle, act); }
+        @Override public void setStateTarget(Runnable st) { if (handle != 0) nativeSetStateTarget(handle, st); }
+        @Override public void disconnectClient() { if (handle != 0) nativeDisconnectClient(handle); }
+        @Override public int getClientPid() { return handle != 0 ? nativeGetClientPid(handle) : 0; }
+        @Override public void setFocused(boolean f) { nativeSetFocused(handle, f); }
+        @Override public void setCustomResolution(int w, int h) { nativeSetCustomResolution(handle, w, h); }
+        @Override public void setDisplayScale(int sc) { nativeSetDisplayScale(handle, sc); }
+        @Override public void setScreenSize(int w, int h) { nativeSetScreenSize(handle, w, h); }
+        @Override public void sendTouch(int a, float x, float y, int id) { nativeSendTouch(handle, a, x, y, id); }
+        @Override public void sendTouchFrame() { nativeSendTouchFrame(handle); }
+        @Override public void sendKey(int a, int k) { nativeSendKey(handle, a, k); }
+        @Override public void sendMouseMotion(float x, float y, float dx, float dy) { nativeSendMouseMotion(handle, x, y, dx, dy); }
+        @Override public void sendMouseButton(int b, boolean p) { nativeSendMouseButton(handle, b, p); }
+        @Override public void sendMouseScroll(int ax, float v) { nativeSendMouseScroll(handle, ax, v); }
+        @Override public void sendTabletSample(int tid, int tt, int cap, int did, float x, float y, float p,
+                                               float tx, float ty, float d, int fl, int btn, long tm) {
+            nativeSendTabletSample(handle, tid, tt, cap, did, x, y, p, tx, ty, d, fl, btn, tm);
+        }
+        @Override public void setRefreshRate(float hz) { nativeSetRefreshRate(handle, hz); }
+        @Override public void sendClipboard(byte[] d) { nativeSendClipboard(handle, d); }
+        @Override public void sendTextInput(byte[] d) { nativeSendTextInput(handle, d); }
+        @Override public void setMicEnabled(boolean e) { nativeSetMicEnabled(handle, e); }
+        @Override public void setAudioLatency(int s, int m) { nativeSetAudioLatency(handle, s, m); }
+        @Override public void setAudioKeepalive(boolean e) { nativeSetAudioKeepalive(handle, e); }
     }
 
-    private int transactInt(int code, ParcelWriter writer, int fallback) {
-        IBinder binder = hostBinder;
-        if (binder == null) return fallback;
-        Parcel data = Parcel.obtain();
-        Parcel reply = Parcel.obtain();
-        try {
-            data.writeInterfaceToken(WayshimHostBridge.HOST_DESCRIPTOR);
-            writer.write(data);
-            binder.transact(code, data, reply, 0);
-            reply.readException();
-            return reply.readInt();
-        } catch (RemoteException e) {
-            Log.w(TAG, "Remote int call failed code=" + code, e);
-            return fallback;
-        } finally {
-            data.recycle();
-            reply.recycle();
+    // ---- Remote Binder transport (WayshimRootHost) ----
+
+    private static final class BinderTransport implements Transport {
+        private interface ParcelWriter { void write(Parcel p); }
+
+        private IBinder hostBinder;
+        private long sessionId;
+
+        BinderTransport(IBinder hostBinder, long sessionId) {
+            this.hostBinder = hostBinder;
+            this.sessionId = sessionId;
         }
+
+        static long remoteCreate(IBinder binder) {
+            Parcel data = Parcel.obtain();
+            Parcel reply = Parcel.obtain();
+            try {
+                data.writeInterfaceToken(WayshimHostBridge.HOST_DESCRIPTOR);
+                binder.transact(WayshimHostBridge.TX_CREATE, data, reply, 0);
+                reply.readException();
+                return reply.readLong();
+            } catch (RemoteException e) {
+                Log.w(TAG, "remoteCreate failed", e);
+                return 0;
+            } finally {
+                data.recycle();
+                reply.recycle();
+            }
+        }
+
+        private void transactVoid(int code, boolean oneway, ParcelWriter writer) {
+            IBinder binder = hostBinder;
+            long id = sessionId;
+            if (binder == null || id == 0) return;
+            Parcel data = Parcel.obtain();
+            Parcel reply = oneway ? null : Parcel.obtain();
+            try {
+                data.writeInterfaceToken(WayshimHostBridge.HOST_DESCRIPTOR);
+                data.writeLong(id);
+                if (writer != null) writer.write(data);
+                binder.transact(code, data, reply, oneway ? IBinder.FLAG_ONEWAY : 0);
+                if (reply != null) reply.readException();
+            } catch (RemoteException e) {
+                Log.w(TAG, "Remote call failed code=" + code, e);
+            } finally {
+                data.recycle();
+                if (reply != null) reply.recycle();
+            }
+        }
+
+        private int transactInt(int code, int fallback) {
+            IBinder binder = hostBinder;
+            long id = sessionId;
+            if (binder == null || id == 0) return fallback;
+            Parcel data = Parcel.obtain();
+            Parcel reply = Parcel.obtain();
+            try {
+                data.writeInterfaceToken(WayshimHostBridge.HOST_DESCRIPTOR);
+                data.writeLong(id);
+                binder.transact(code, data, reply, 0);
+                reply.readException();
+                return reply.readInt();
+            } catch (RemoteException e) {
+                Log.w(TAG, "Remote int call failed code=" + code, e);
+                return fallback;
+            } finally {
+                data.recycle();
+                reply.recycle();
+            }
+        }
+
+        @Override public void destroy() {
+            long id = sessionId;
+            if (id != 0) {
+                if (hostBinder != null && hostBinder.isBinderAlive()) {
+                    transactVoid(WayshimHostBridge.TX_DESTROY, false, null);
+                }
+                WayshimHostClient.removeTargets(id);
+                sessionId = 0;
+                hostBinder = null;
+            }
+        }
+
+        @Override public void configure(String s, boolean r, String h, String b, boolean te, String tp, String ts, boolean hdr, boolean h10) {
+            transactVoid(WayshimHostBridge.TX_CONFIGURE, false, p -> {
+                p.writeString(s);
+                p.writeInt(r ? 1 : 0);
+                p.writeString(h);
+                p.writeString(b);
+                p.writeInt(te ? 1 : 0);
+                p.writeString(tp);
+                p.writeString(ts);
+                p.writeInt(hdr ? 1 : 0);
+                p.writeInt(h10 ? 1 : 0);
+            });
+        }
+
+        @Override public void start(Surface s, SurfaceControl sc, Object cb, Object act) {
+            WayshimHostClient.CallbackTargets targets = WayshimHostClient.getTargets(sessionId);
+            targets.clipboardTarget = cb instanceof ClipboardCallbacks ? (ClipboardCallbacks) cb : null;
+            targets.activityTarget = act instanceof ActivityCallbacks ? (ActivityCallbacks) act : null;
+            transactVoid(WayshimHostBridge.TX_START, false, p -> {
+                WayshimHostBridge.writeSurface(p, s);
+                WayshimHostBridge.writeSurfaceControl(p, sc);
+                p.writeInt(targets.clipboardTarget != null ? 1 : 0);
+                p.writeInt(targets.activityTarget != null ? 1 : 0);
+            });
+        }
+
+        @Override public void stop() { transactVoid(WayshimHostBridge.TX_STOP, false, null); }
+        @Override public void detachSurface() { transactVoid(WayshimHostBridge.TX_DETACH_SURFACE, false, null); }
+
+        @Override public void setActivityTarget(Object act) {
+            ActivityCallbacks cb = act instanceof ActivityCallbacks ? (ActivityCallbacks) act : null;
+            WayshimHostClient.getTargets(sessionId).activityTarget = cb;
+            transactVoid(WayshimHostBridge.TX_HAS_ACTIVITY_TARGET, false, p -> p.writeInt(cb != null ? 1 : 0));
+        }
+
+        @Override public void setStateTarget(Runnable st) { WayshimHostClient.getTargets(sessionId).stateTarget = st; }
+        @Override public void disconnectClient() { transactVoid(WayshimHostBridge.TX_DISCONNECT_CLIENT, false, null); }
+        @Override public int getClientPid() { return transactInt(WayshimHostBridge.TX_GET_CLIENT_PID, 0); }
+        @Override public void setFocused(boolean f) { transactVoid(WayshimHostBridge.TX_SET_FOCUSED, false, p -> p.writeInt(f ? 1 : 0)); }
+        @Override public void setCustomResolution(int w, int h) { transactVoid(WayshimHostBridge.TX_SET_CUSTOM_RES, false, p -> { p.writeInt(w); p.writeInt(h); }); }
+        @Override public void setDisplayScale(int sc) { transactVoid(WayshimHostBridge.TX_SET_DISPLAY_SCALE, false, p -> p.writeInt(sc)); }
+        @Override public void setScreenSize(int w, int h) { transactVoid(WayshimHostBridge.TX_SET_SCREEN_SIZE, false, p -> { p.writeInt(w); p.writeInt(h); }); }
+        @Override public void sendTouch(int a, float x, float y, int id) { transactVoid(WayshimHostBridge.TX_SEND_TOUCH, true, p -> { p.writeInt(a); p.writeFloat(x); p.writeFloat(y); p.writeInt(id); }); }
+        @Override public void sendTouchFrame() { transactVoid(WayshimHostBridge.TX_SEND_TOUCH_FRAME, true, null); }
+        @Override public void sendKey(int a, int k) { transactVoid(WayshimHostBridge.TX_SEND_KEY, true, p -> { p.writeInt(a); p.writeInt(k); }); }
+        @Override public void sendMouseMotion(float x, float y, float dx, float dy) { transactVoid(WayshimHostBridge.TX_SEND_MOUSE_MOTION, true, p -> { p.writeFloat(x); p.writeFloat(y); p.writeFloat(dx); p.writeFloat(dy); }); }
+        @Override public void sendMouseButton(int b, boolean pr) { transactVoid(WayshimHostBridge.TX_SEND_MOUSE_BUTTON, true, p -> { p.writeInt(b); p.writeInt(pr ? 1 : 0); }); }
+        @Override public void sendMouseScroll(int ax, float v) { transactVoid(WayshimHostBridge.TX_SEND_MOUSE_SCROLL, true, p -> { p.writeInt(ax); p.writeFloat(v); }); }
+        @Override public void sendTabletSample(int tid, int tt, int cap, int did, float x, float y, float pr,
+                                               float tx, float ty, float d, int fl, int btn, long tm) {
+            transactVoid(WayshimHostBridge.TX_SEND_TABLET_SAMPLE, true, p -> {
+                p.writeInt(tid); p.writeInt(tt); p.writeInt(cap); p.writeInt(did);
+                p.writeFloat(x); p.writeFloat(y); p.writeFloat(pr);
+                p.writeFloat(tx); p.writeFloat(ty); p.writeFloat(d);
+                p.writeInt(fl); p.writeInt(btn); p.writeLong(tm);
+            });
+        }
+        @Override public void setRefreshRate(float hz) { transactVoid(WayshimHostBridge.TX_SET_REFRESH_RATE, false, p -> p.writeFloat(hz)); }
+        @Override public void sendClipboard(byte[] d) { transactVoid(WayshimHostBridge.TX_SEND_CLIPBOARD, false, p -> p.writeByteArray(d)); }
+        @Override public void sendTextInput(byte[] d) { transactVoid(WayshimHostBridge.TX_SEND_TEXT_INPUT, false, p -> p.writeByteArray(d)); }
+        @Override public void setMicEnabled(boolean e) { transactVoid(WayshimHostBridge.TX_SET_MIC_ENABLED, false, p -> p.writeInt(e ? 1 : 0)); }
+        @Override public void setAudioLatency(int s, int m) { transactVoid(WayshimHostBridge.TX_SET_AUDIO_LATENCY, false, p -> { p.writeInt(s); p.writeInt(m); }); }
+        @Override public void setAudioKeepalive(boolean e) { transactVoid(WayshimHostBridge.TX_SET_AUDIO_KEEPALIVE, false, p -> p.writeInt(e ? 1 : 0)); }
     }
 
     // ---- native handle lifecycle + handle-taking entry points ----
