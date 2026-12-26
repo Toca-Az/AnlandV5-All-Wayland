@@ -80,5 +80,10 @@
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
             android:screenOrientation="fullUser"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+
+        <provider
+            android:name=".WayshimHostProvider"
+            android:authorities="${applicationId}.host_bridge"
+            android:exported="true" />
     </application>
 </manifest>

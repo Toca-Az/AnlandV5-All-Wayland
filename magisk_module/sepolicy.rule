@@ -1,6 +1,0 @@
-typeattribute droidspacesd mlstrustedsubject
-typeattribute tmpfs mlstrustedobject
-allow untrusted_app droidspacesd fd use
-allow untrusted_app_34 droidspacesd fd use
-allow untrusted_app tmpfs file { read write getattr map }
-allow untrusted_app_34 tmpfs file { read write getattr map }

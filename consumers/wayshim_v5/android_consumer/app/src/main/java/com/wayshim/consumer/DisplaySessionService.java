@@ -81,6 +81,7 @@ public final class DisplaySessionService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        Native.initHostContext(getApplicationContext(), new AppSettingsStore(this).isUseRoot());
         startContainersObserver();
     }
 
