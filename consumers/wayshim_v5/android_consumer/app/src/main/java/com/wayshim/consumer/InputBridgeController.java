@@ -104,14 +104,14 @@ final class InputBridgeController {
 
     void applyTouchpadPrefs(SharedPreferences prefs) {
         float capturedTouchpadAccel = Math.max(0.5f,
-                Math.min(10.0f, prefs.getFloat(MainActivity.KEY_MOUSE_ACCEL, 1.0f)));
+                Math.min(10.0f, prefs.getFloat(AppSettingsStore.KEY_MOUSE_SPEED, 1.0f)));
         float evdevMouseSpeed = Math.max(0.5f,
-                Math.min(10.0f, prefs.getFloat(MainActivity.KEY_EVDEV_MOUSE_SPEED, MainActivity.DEFAULT_EVDEV_MOUSE_SPEED)));
-        pointerAccelEnabled = prefs.getBoolean(MainActivity.KEY_POINTER_ACCEL, false);
+                Math.min(10.0f, prefs.getFloat(AppSettingsStore.KEY_EVDEV_MOUSE_SPEED, AppSettingsStore.DEFAULT_EVDEV_MOUSE_SPEED)));
+        pointerAccelEnabled = prefs.getBoolean(AppSettingsStore.KEY_POINTER_ACCEL, false);
         touchpadScrollSpeed = Math.max(0.05f,
-                Math.min(5.0f, prefs.getFloat(MainActivity.KEY_SCROLL_SPEED, Touchpad.DEFAULT_SCROLL_SPEED)));
-        touchpadScrollReversed = prefs.getBoolean(MainActivity.KEY_SCROLL_REVERSE, false);
-        disableMultiFingerGestures = prefs.getBoolean(MainActivity.KEY_DISABLE_MULTI_FINGER_GESTURES, false);
+                Math.min(5.0f, prefs.getFloat(AppSettingsStore.KEY_SCROLL_SPEED, Touchpad.DEFAULT_SCROLL_SPEED)));
+        touchpadScrollReversed = prefs.getBoolean(AppSettingsStore.KEY_SCROLL_REVERSE, false);
+        disableMultiFingerGestures = prefs.getBoolean(AppSettingsStore.KEY_DISABLE_MULTI_FINGER_GESTURES, false);
         CapturedPointerController pointer = host.getPointerController();
         pointer.applyPrefs(prefs, capturedTouchpadAccel, evdevMouseSpeed, pointerAccelEnabled);
         applyTouchpadPrefs(prefs, screenTouchpad);
@@ -121,20 +121,20 @@ final class InputBridgeController {
     private void applyTouchpadPrefs(SharedPreferences prefs, Touchpad pad) {
         if (pad == null) return;
         if (pad != screenTouchpad) {
-            pad.setTapFilter(prefs.getBoolean(MainActivity.KEY_PAD_TAP, true),
-                    prefs.getInt(MainActivity.KEY_PAD_SCROLL_GUARD_MS, 0),
+            pad.setTapFilter(prefs.getBoolean(AppSettingsStore.KEY_PAD_TAP, true),
+                    prefs.getInt(AppSettingsStore.KEY_PAD_SCROLL_GUARD_MS, 0),
                     false);
         }
         pad.setAccelStrength(Math.max(0.5f,
-                Math.min(10.0f, prefs.getFloat(MainActivity.KEY_MOUSE_ACCEL, 1.0f))));
+                Math.min(10.0f, prefs.getFloat(AppSettingsStore.KEY_MOUSE_SPEED, 1.0f))));
         pad.setAccelEnabled(pointerAccelEnabled);
-        pad.setScrollSpeed(prefs.getFloat(MainActivity.KEY_SCROLL_SPEED, Touchpad.DEFAULT_SCROLL_SPEED));
-        pad.setScrollReversed(prefs.getBoolean(MainActivity.KEY_SCROLL_REVERSE, false));
+        pad.setScrollSpeed(prefs.getFloat(AppSettingsStore.KEY_SCROLL_SPEED, Touchpad.DEFAULT_SCROLL_SPEED));
+        pad.setScrollReversed(prefs.getBoolean(AppSettingsStore.KEY_SCROLL_REVERSE, false));
         pad.setGestureThresholds(
-                prefs.getFloat(MainActivity.KEY_SCROLL_THRESHOLD, Touchpad.DEFAULT_SCROLL_THRESHOLD_FACTOR),
-                prefs.getFloat(MainActivity.KEY_MOVE_THRESHOLD, Touchpad.DEFAULT_MOVE_THRESHOLD_FACTOR));
-        pad.setGestureScale(prefs.getFloat(MainActivity.KEY_GESTURE_SCALE, Touchpad.DEFAULT_GESTURE_SCALE));
-        pad.setMultiFingerGesturesDisabled(prefs.getBoolean(MainActivity.KEY_DISABLE_MULTI_FINGER_GESTURES, false));
+                prefs.getFloat(AppSettingsStore.KEY_SCROLL_THRESHOLD, Touchpad.DEFAULT_SCROLL_THRESHOLD_FACTOR),
+                prefs.getFloat(AppSettingsStore.KEY_MOVE_THRESHOLD, Touchpad.DEFAULT_MOVE_THRESHOLD_FACTOR));
+        pad.setGestureScale(prefs.getFloat(AppSettingsStore.KEY_GESTURE_SCALE, Touchpad.DEFAULT_GESTURE_SCALE));
+        pad.setMultiFingerGesturesDisabled(prefs.getBoolean(AppSettingsStore.KEY_DISABLE_MULTI_FINGER_GESTURES, false));
     }
 
     void updateTouchpadBounds(MotionEvent capturedEvent) {

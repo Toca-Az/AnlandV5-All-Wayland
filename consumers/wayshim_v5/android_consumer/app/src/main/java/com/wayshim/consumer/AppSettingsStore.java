@@ -46,6 +46,7 @@ public final class AppSettingsStore {
     public static final String KEY_TOUCHPAD_MODE = "touchpad_mode";
     public static final String KEY_MOUSE_SPEED = "mouse_speed";
     public static final String KEY_EVDEV_MOUSE_SPEED = "evdev_mouse_speed";
+    public static final float DEFAULT_EVDEV_MOUSE_SPEED = 1.5f;
     public static final String KEY_POINTER_CAPTURE = "pointer_capture";
     public static final String KEY_POINTER_ACCEL = "pointer_acceleration";
     public static final String KEY_SCROLL_SPEED = "scroll_speed";

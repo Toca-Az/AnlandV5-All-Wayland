@@ -141,7 +141,7 @@ final class SettingsDisplayAudioTouchpadPages {
                 null, AppSettingsStore.KEY_MOUSE_SPEED, 0.5f, 10.0f, 0.05f, 1.0f);
 
         EditorialUi.addFloatSliderRow(root, store, R.string.mouse_pointer_speed_title, R.string.mouse_accel_value,
-                null, AppSettingsStore.KEY_EVDEV_MOUSE_SPEED, 0.5f, 10.0f, 0.05f, MainActivity.DEFAULT_EVDEV_MOUSE_SPEED);
+                null, AppSettingsStore.KEY_EVDEV_MOUSE_SPEED, 0.5f, 10.0f, 0.05f, AppSettingsStore.DEFAULT_EVDEV_MOUSE_SPEED);
 
         EditorialUi.addPrefSwitchRow(root, store, R.string.pointer_accel_switch, R.string.pointer_accel_hint,
                 AppSettingsStore.KEY_POINTER_ACCEL, false);

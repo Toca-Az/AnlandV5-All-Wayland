@@ -27,24 +27,14 @@ import android.widget.FrameLayout;
 public class MainActivity extends Activity
         implements SurfaceHolder.Callback, ImmersiveMode.Host, Native.ActivityCallbacks {
     private static final String TAG = "Wayshim";
-    private static final String KEY_USE_HUD_OVERLAY = "use_hud_overlay";
 
     private SurfaceView surfaceView;
     private boolean surfaceReady = false;
     private boolean displayFailed;
-    private static final String PREFS_NAME = AppSettingsStore.PREFS_NAME;
     private AppSettingsStore settingsStore;
     private DisplaySessionController sessionController;
     private int viewWidth = 0;
     private int viewHeight = 0;
-    private static final String KEY_USE_ROOT = AppSettingsStore.KEY_USE_ROOT;
-    static final String KEY_TOPAPP = AppSettingsStore.KEY_TOPAPP_SCHEDULING;
-    static final String KEY_TOPAPP_STOPS = AppSettingsStore.KEY_TOPAPP_STOPS;
-    private static final String KEY_MIC_ENABLED = AppSettingsStore.KEY_MIC_ENABLED;
-    private static final String KEY_CAMERA_ENABLED = AppSettingsStore.KEY_CAMERA_ENABLED;
-    static final String KEY_SPEAKER_LATENCY_MS = AppSettingsStore.KEY_SPEAKER_LATENCY_MS;
-    static final String KEY_MIC_LATENCY_MS = AppSettingsStore.KEY_MIC_LATENCY_MS;
-    static final String KEY_AUDIO_KEEPALIVE = AppSettingsStore.KEY_AUDIO_KEEPALIVE;
     private final MainActivityLayoutHelper mLayoutHelper = new MainActivityLayoutHelper();
     private final MainActivityMediaHelper mMediaHelper = new MainActivityMediaHelper();
     private final MainActivityOverlayHelper mOverlayHelper = new MainActivityOverlayHelper(
@@ -104,8 +94,6 @@ public class MainActivity extends Activity
             new java.util.HashMap<>();
     // The socket path this window is currently registered under in sWindowsBySocket.
     private String mRegisteredSocket = null;
-    private static final String KEY_KEEPALIVE_GUIDE_SHOWN = AppSettingsStore.KEY_KEEPALIVE_GUIDE_SHOWN;
-    private static final String KEY_AUTO_STRETCH = AppSettingsStore.KEY_AUTO_STRETCH;
     private FrameLayout mRoot;    // content root, host of the HUD overlay
     // Cached "immersive_hud_touch" preference: read once per session instead of
     // once per evdev frame.
@@ -129,7 +117,7 @@ public class MainActivity extends Activity
                 @Override public Context getContext() { return MainActivity.this; }
                 @Override public SharedPreferences getPrefs() {
                     return settingsStore != null ? settingsStore.raw()
-                            : getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+                            : getSharedPreferences(AppSettingsStore.PREFS_NAME, MODE_PRIVATE);
                 }
                 @Override public Native getNative() { return MainActivity.this.getNative(); }
                 @Override public ImmersiveInputController getImmersive() { return immersive; }
@@ -163,33 +151,6 @@ public class MainActivity extends Activity
                     MainActivity.this.runOnUiThread(action);
                 }
             });
-    // ==================== 触摸板相关设置 ====================
-    public static final String KEY_TOUCHPAD_MODE = "touchpad_mode";
-    public static final String KEY_MOUSE_ACCEL = "mouse_speed"; // 名称仍为 speed，实际控制加速度强度
-    public static final String KEY_EVDEV_MOUSE_SPEED = "evdev_mouse_speed";
-    public static final float DEFAULT_EVDEV_MOUSE_SPEED = 1.5f;
-    // Two-finger scroll tuning, shared by the on-screen and captured touchpads.
-    public static final String KEY_SCROLL_SPEED = "scroll_speed";
-    public static final String KEY_SCROLL_REVERSE = "scroll_reverse";
-    // Multiples of touchSlop; see Touchpad.setGestureThresholds.
-    public static final String KEY_SCROLL_THRESHOLD = "touchpad_scroll_threshold";
-    public static final String KEY_MOVE_THRESHOLD = "touchpad_move_threshold";
-    // Magnifies declined gestures forwarded as touch; see Touchpad.setGestureScale.
-    public static final String KEY_GESTURE_SCALE = "touchpad_gesture_scale";
-    // Disable pinch (two-finger spread) and three-or-more-finger gestures: they
-    // are swallowed instead of being forwarded to the desktop as touch.
-    public static final String KEY_DISABLE_MULTI_FINGER_GESTURES =
-            "disable_multi_finger_gestures";
-    // Physical touchpad tap filtering. The scroll guard is measured from the
-    // last scrolling event until the next deliberate tap.
-    public static final String KEY_PAD_TAP = "pad_tap";
-    public static final String KEY_PAD_SCROLL_GUARD_MS = "pad_scroll_guard_ms";
-    // Capture an external mouse/touchpad as a relative pointer so it cannot reach
-    // the Android screen edges. This is deliberately opt-in: existing installations
-    // keep the old absolute-pointer behaviour until the user enables it.
-    public static final String KEY_POINTER_CAPTURE = "pointer_capture";
-    public static final String KEY_POINTER_ACCEL = "pointer_acceleration";
-
     private final CapturedPointerController pointerController = new CapturedPointerController(
             new CapturedPointerController.Host() {
                 @Override public Context getContext() { return MainActivity.this; }
@@ -606,8 +567,7 @@ public class MainActivity extends Activity
         mResumed = true;
         // Cached while the screen is up: the immersive routing must never read
         // shared preferences from an evdev frame.
-        immersiveHudTouch = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                .getBoolean(ImmersiveMode.KEY_HUD_TOUCH, ImmersiveMode.DEFAULT_HUD_TOUCH);
+        immersiveHudTouch = settingsStore.isImmersiveHudTouch();
 
         inputBridge.tabletBridge.registerDeviceListener(this, lifecycleHandler);
 
@@ -969,7 +929,8 @@ public class MainActivity extends Activity
 
     @Override
     public Touchpad newGrabbedPad() {
-        Touchpad pad = inputBridge.newGrabbedPad(this, getSharedPreferences(PREFS_NAME, MODE_PRIVATE));
+        Touchpad pad = inputBridge.newGrabbedPad(this, settingsStore != null ? settingsStore.raw()
+                : getSharedPreferences(AppSettingsStore.PREFS_NAME, MODE_PRIVATE));
         pad.setOutputSize(pointerViewWidth(), pointerViewHeight());
         return pad;
     }

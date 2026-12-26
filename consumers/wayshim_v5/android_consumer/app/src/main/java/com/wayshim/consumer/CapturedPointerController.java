@@ -59,7 +59,7 @@ final class CapturedPointerController {
     private float pointerY = Float.NaN;
 
     private float capturedTouchpadAccel = 1.0f;
-    private float evdevMouseSpeed = MainActivity.DEFAULT_EVDEV_MOUSE_SPEED;
+    private float evdevMouseSpeed = AppSettingsStore.DEFAULT_EVDEV_MOUSE_SPEED;
     private boolean pointerAccelEnabled = false;
 
     private boolean capturedTouchpadBaselineValid = false;
@@ -92,7 +92,7 @@ final class CapturedPointerController {
         this.capturedTouchpadAccel = capturedTouchpadAccel;
         this.evdevMouseSpeed = evdevMouseSpeed;
         this.pointerAccelEnabled = pointerAccelEnabled;
-        this.pointerCaptureEnabled = prefs.getBoolean(MainActivity.KEY_POINTER_CAPTURE, false);
+        this.pointerCaptureEnabled = prefs.getBoolean(AppSettingsStore.KEY_POINTER_CAPTURE, false);
     }
 
     void setPointerCaptureEnabled(boolean enabled) {
