@@ -1,10 +1,10 @@
-# Wayshim (`AnlandV5-All-Wayland`)
+# Wayshim
 
 [English](README.md) | 简体中文
 
 ## 简介
 
-**Wayshim**（`AnlandV5-All-Wayland`）是一个面向 Android 平台的 Wayland 显示、输入、音频、相机与剪贴板消费端项目，底层由独立封装的纯 C11 / C++20 服务端核心库 `wayland_core`（`libwayland_core.so`）驱动。它能够让运行在 Linux 容器（如 DroidSpaces 中的 `niri` 合成器）里的桌面环境，通过 Vulkan 与 `AHardwareBuffer` 零拷贝直出（Scanout）到 Android `Surface` / `SurfaceControl`。
+**Wayshim** 是一个面向 Android 平台的 Wayland 显示、输入、音频、相机与剪贴板消费端项目，底层由独立封装的纯 C11 / C++20 服务端核心库 `wayland_core`（`libwayland_core.so`）驱动。它能够让运行在 Linux 容器中的桌面环境（如 KDE Plasma、GNOME、Hyprland、niri 等各类 Wayland 合成器），通过 Vulkan 与 `AHardwareBuffer` 零拷贝直出（Scanout）到 Android `Surface` / `SurfaceControl`。
 
 为了在 **Android SELinux `Enforcing` 模式**下**不引入额外的 Magisk/KernelSU SELinux 策略模块、也不修改第三方容器二进制**即可稳定运行，项目采用了 `Native.Transport` 双通道架构：
 
@@ -16,13 +16,15 @@
 ## 架构与流程图
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph Container["Linux 容器 (u:r:droidspacesd:s0)"]
         App["Linux 应用 / Steam / XWayland"]
-        Niri["合成器 (niri)"]
+        Compositor["Wayland 合成器 (KDE / GNOME / Hyprland / niri)"]
         Proxy["wayshim-wayland-proxy"]
-        App --> Niri --> Proxy
+        App --> Compositor --> Proxy
     end
+
+    Proxy -- "AF_UNIX + SCM_RIGHTS (wl_shm / AHB FD)" --> Core
 
     subgraph RootHost["WayshimRootHost (su + app_process, u:r:ksu:s0)"]
         NativeHost["Native (LocalTransport)"]
@@ -35,10 +37,9 @@ flowchart LR
         Provider["WayshimHostProvider (uid == 0 鉴权)"]
         Client["WayshimHostClient (BinderTransport)"]
         UI --> Client
-        Provider -. "Binder 握手" .- RootHost
     end
 
-    Proxy -- "AF_UNIX + SCM_RIGHTS (wl_shm / AHB FD)" --> Core
+    Provider -. "Binder 握手" .- RootHost
     Client -- "Binder (Surface, SurfaceControl, 批量触控, >256KiB 分块剪贴板)" --> NativeHost
     Core -- "ASurfaceControl / ANativeWindow (零拷贝 Scanout)" --> SF["Android SurfaceFlinger"]
 ```
@@ -50,7 +51,7 @@ flowchart LR
 ### 运行环境
 * **Android 系统**：Android 11 及以上（`minSdk 30`、`targetSdk 37`），`arm64-v8a` 架构设备。
 * **Root 环境（`su`）**：KernelSU 或 Magisk（推荐，用于在 `SELinux = Enforcing` 下运行 `WayshimRootHost`）。
-* **Linux 容器**：已部署 Wayland 合成器与容器侧运行时桥接组件（如 DroidSpaces + `anland-container-runtime` + `niri`）。
+* **Linux 容器**：已部署 Wayland 合成器（KDE Plasma、GNOME、Hyprland、niri 等）与 Wayshim 容器侧运行时桥接组件。
 
 ### 编译环境（源码构建）
 * **JDK**：17 及以上
@@ -65,7 +66,7 @@ flowchart LR
 ### 1. 设备端使用
 1. 在设备安装编译好的 APK（如 `app-plain-debug.apk`）。
 2. 打开 **Wayshim**，在 KernelSU / Magisk 弹出 Root 授权提示时**永久授予 `su` 权限**。
-3. 启动你的 Linux 容器与桌面会话（例如通过 `wayshim-session-start.sh` 拉起 `niri`）。
+3. 启动你的 Linux 容器与 Wayland 桌面会话（例如通过 `wayshim-session-start.sh` 拉起）。
 4. Wayshim 会自动完成 `WayshimRootHost` Binder 握手并将容器桌面零拷贝呈现到屏幕上。
 
 ### 2. 源码编译与测试
@@ -106,7 +107,8 @@ flowchart LR
 
 ## 鸣谢
 
-* **[Wayland](https://wayland.freedesktop.org/)** 与 **[niri](https://github.com/YaLTeR/niri)** — 提供现代 Wayland 协议体系与滚动平铺合成器生态。
+* **[SuperTurtleDev/anland](https://github.com/SuperTurtleDev/anland)** — 感谢原 Anland 项目（Protocol For Wayland run on android）奠定的基础。
+* **[Wayland](https://wayland.freedesktop.org/)** — 提供现代 Wayland 显示协议体系与生态。
 * **DroidSpaces** — 提供 Android 下的 Linux 容器运行环境。
 * **[libffi](https://sourceware.org/libffi/)** — Wayland 依赖所使用的底层 FFI 库。
 * **Android NDK（`Vulkan`、`AHardwareBuffer`、`ASurfaceControl`、`AAudio`、`Camera2`）** — 提供低延迟图形、音频与相机原生接口。

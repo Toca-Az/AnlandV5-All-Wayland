@@ -1,10 +1,10 @@
-# Wayshim (`AnlandV5-All-Wayland`)
+# Wayshim
 
 English | [简体中文](README.zh-CN.md)
 
 ## Overview
 
-**Wayshim** (`AnlandV5-All-Wayland`) is an Android Wayland display, input, audio, camera, and clipboard consumer backed by a standalone pure-C11 / C++20 `wayland_core` server (`libwayland_core.so`). It enables Linux desktop compositors (such as `niri` running inside a DroidSpaces container) to render directly onto an Android `Surface` / `SurfaceControl` using Vulkan and `AHardwareBuffer` zero-copy scanout.
+**Wayshim** is an Android Wayland display, input, audio, camera, and clipboard consumer backed by a standalone pure-C11 / C++20 `wayland_core` server (`libwayland_core.so`). It enables Linux desktop compositors (such as KDE Plasma, GNOME, Hyprland, niri, and other Wayland compositors running inside a Linux container) to render directly onto an Android `Surface` / `SurfaceControl` using Vulkan and `AHardwareBuffer` zero-copy scanout.
 
 To work cleanly under Android **SELinux Enforcing** without installing extra Magisk/KernelSU SELinux modules or modifying third-party container daemons, Wayshim introduces a dual-transport architecture (`Native.Transport`):
 
@@ -16,13 +16,15 @@ To work cleanly under Android **SELinux Enforcing** without installing extra Mag
 ## Architecture & Flowchart
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph Container["Linux Container (u:r:droidspacesd:s0)"]
         App["Linux Apps / Steam / XWayland"]
-        Niri["Compositor (niri)"]
+        Compositor["Wayland Compositor (KDE / GNOME / Hyprland / niri)"]
         Proxy["wayshim-wayland-proxy"]
-        App --> Niri --> Proxy
+        App --> Compositor --> Proxy
     end
+
+    Proxy -- "AF_UNIX + SCM_RIGHTS (wl_shm / AHB FD)" --> Core
 
     subgraph RootHost["WayshimRootHost (su + app_process, u:r:ksu:s0)"]
         NativeHost["Native (LocalTransport)"]
@@ -35,10 +37,9 @@ flowchart LR
         Provider["WayshimHostProvider (uid == 0 check)"]
         Client["WayshimHostClient (BinderTransport)"]
         UI --> Client
-        Provider -. "Binder Handshake" .- RootHost
     end
 
-    Proxy -- "AF_UNIX + SCM_RIGHTS (wl_shm / AHB FD)" --> Core
+    Provider -. "Binder Handshake" .- RootHost
     Client -- "Binder (Surface, SurfaceControl, TouchBatch, >256KiB Chunked Clipboard)" --> NativeHost
     Core -- "ASurfaceControl / ANativeWindow (Zero-Copy Scanout)" --> SF["Android SurfaceFlinger"]
 ```
@@ -50,7 +51,7 @@ flowchart LR
 ### Runtime Environment
 * **Android**: Android 11+ (`minSdk 30`, `targetSdk 37`), `arm64-v8a` device.
 * **Root (`su`)**: KernelSU or Magisk (recommended for `WayshimRootHost` under `SELinux = Enforcing`).
-* **Linux Container**: A running Linux rootfs/container with Wayland compositor & runtime bridge (e.g., DroidSpaces + `anland-container-runtime` + `niri`).
+* **Linux Container**: A running Linux rootfs/container with a Wayland compositor (KDE Plasma, GNOME, Hyprland, niri, etc.) and the Wayshim container runtime bridge.
 
 ### Build Environment (From Source)
 * **JDK**: 17+
@@ -65,7 +66,7 @@ flowchart LR
 ### 1. Running on Device
 1. Install the built APK (`app-plain-debug.apk` or release APK) on your Android device.
 2. Launch **Wayshim** and **grant permanent Root (`su`) permission** when KernelSU/Magisk prompts.
-3. Start your Linux container and desktop session (e.g., `niri` via `wayshim-session-start.sh`).
+3. Start your Linux container and Wayland desktop session (via `wayshim-session-start.sh`).
 4. Wayshim automatically connects `WayshimRootHost` over Binder and presents frames to `SurfaceControl`.
 
 ### 2. Building & Testing from Source
@@ -106,7 +107,8 @@ flowchart LR
 
 ## Acknowledgements
 
-* **[Wayland](https://wayland.freedesktop.org/)** & **[niri](https://github.com/YaLTeR/niri)** — Core display protocol and scrollable-tiling compositor ecosystem.
+* **[SuperTurtleDev/anland](https://github.com/SuperTurtleDev/anland)** — Original Anland project ("Protocol For Wayland run on android") that laid the foundation for this work.
+* **[Wayland](https://wayland.freedesktop.org/)** — Core display protocol and ecosystem.
 * **DroidSpaces** — Linux container runtime environment on Android.
 * **[libffi](https://sourceware.org/libffi/)** — Foreign function interface used by Wayland dependencies.
 * **Android NDK (`Vulkan`, `AHardwareBuffer`, `ASurfaceControl`, `AAudio`, `Camera2`)** — Low-latency graphics, audio, and camera primitives.
