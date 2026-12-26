@@ -98,6 +98,12 @@ final class WayshimHostClient {
         }
     }
 
+    static void resetRetryCooldown() {
+        synchronized (lock) {
+            lastFailureElapsedMs = 0L;
+        }
+    }
+
     static void prewarmAsync(Context context) {
         if (context == null) return;
         final Context appCtx = context.getApplicationContext();

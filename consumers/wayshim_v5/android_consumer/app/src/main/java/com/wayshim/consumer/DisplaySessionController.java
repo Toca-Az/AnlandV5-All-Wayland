@@ -76,6 +76,9 @@ public final class DisplaySessionController {
             }
             sessionService = ((DisplaySessionService.LocalBinder) service).getService();
             sessionService.addSessionStateListener(sessionStateListener);
+            if (sessionService.isHostRecoveryPending()) {
+                return;
+            }
             DisplaySessionService.SessionEntry entry =
                     sessionService.acquireSession(resolveSocketPath());
             boundSocketPath = entry.socketPath;
@@ -115,8 +118,18 @@ public final class DisplaySessionController {
             if (sessionService == null) {
                 return;
             }
+            if (sessionService.isHostRecoveryPending()) {
+                cancelPendingReconnect();
+                nativeHandle = null;
+                clipboard = null;
+                boundSocketPath = null;
+                connectedW = 0;
+                connectedH = 0;
+                return;
+            }
             if (!this.host.isSecondaryWindow()
-                    || (nativeHandle != null && !sessionService.isSessionCurrent(boundSocketPath, nativeHandle))) {
+                    || nativeHandle == null
+                    || !sessionService.isSessionCurrent(boundSocketPath, nativeHandle)) {
                 switchSessionIfNeeded();
             }
         };
@@ -188,21 +201,12 @@ public final class DisplaySessionController {
         }
         Activity act = host.getActivity();
         String sock = resolveSocketPath();
-        boolean useRoot = store.isUseRoot();
-        String helperPath = act.getApplicationInfo().nativeLibraryDir + "/libfdhelper.so";
-        String bridgePath = act.getCacheDir().getAbsolutePath() + "/wayshim_fdbridge.sock";
-        boolean topApp = store.isTopAppScheduling();
-        String topAppStops = store.getTopAppStops();
-        String topAppPath = act.getApplicationInfo().nativeLibraryDir + "/libsettopapp.so";
-        nativeHandle.configure(sock, useRoot, helperPath, bridgePath,
-                topApp, topAppPath, topAppStops, false, false);
+        DisplaySessionService.applySessionConfig(act, store, nativeHandle, sock);
 
         customScreenWidth = store.getCustomWidth();
         customScreenHeight = store.getCustomHeight();
         autoStretch = store.isAutoStretch();
         displayScale120 = store.getDisplayScale120();
-        nativeHandle.setCustomResolution(customScreenWidth, customScreenHeight);
-        nativeHandle.setDisplayScale(displayScale120);
     }
 
     public void syncDisplayPreferences() {
@@ -268,11 +272,11 @@ public final class DisplaySessionController {
     }
 
     public void switchSessionIfNeeded() {
-        if (sessionService == null) {
+        if (sessionService == null || sessionService.isHostRecoveryPending()) {
             return;
         }
-        boolean staleHandle = (nativeHandle != null && boundSocketPath != null
-                && !sessionService.isSessionCurrent(boundSocketPath, nativeHandle));
+        boolean staleHandle = (nativeHandle == null || boundSocketPath == null
+                || !sessionService.isSessionCurrent(boundSocketPath, nativeHandle));
         if (!staleHandle && host.isSecondaryWindow()) {
             return;
         }

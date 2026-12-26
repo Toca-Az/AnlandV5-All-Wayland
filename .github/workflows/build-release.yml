@@ -32,7 +32,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             cmake pkg-config gcc g++ ninja-build meson \
-            libwayland-dev libwayland-bin wayland-protocols
+            libwayland-dev libwayland-bin wayland-protocols libvulkan-dev
 
       - name: Build host wayland_core and run CTest
         run: |
@@ -42,13 +42,13 @@ jobs:
 
       - name: Build host wayland_core (ASan + UBSan) and run CTest
         run: |
-          cmake -S wayland_core -B build_wc_asan -DCMAKE_BUILD_TYPE=Debug -DWAYLAND_CORE_ENABLE_SANITIZERS=ON
+          cmake -S wayland_core -B build_wc_asan -DCMAKE_BUILD_TYPE=Debug -DWAYLAND_CORE_ENABLE_SANITIZERS=ON -DWAYLAND_CORE_ENABLE_HOST_VULKAN=OFF
           cmake --build build_wc_asan -j"$(nproc)"
           ctest --test-dir build_wc_asan --output-on-failure
 
       - name: Build host wayland_core (TSan) and run CTest
         run: |
-          cmake -S wayland_core -B build_wc_tsan -DCMAKE_BUILD_TYPE=Debug -DWAYLAND_CORE_ENABLE_TSAN=ON
+          cmake -S wayland_core -B build_wc_tsan -DCMAKE_BUILD_TYPE=Debug -DWAYLAND_CORE_ENABLE_TSAN=ON -DWAYLAND_CORE_ENABLE_HOST_VULKAN=OFF
           cmake --build build_wc_tsan -j"$(nproc)"
           setarch x86_64 -R ctest --test-dir build_wc_tsan --output-on-failure
 

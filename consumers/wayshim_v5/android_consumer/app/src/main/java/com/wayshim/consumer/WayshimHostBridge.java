@@ -62,6 +62,23 @@ final class WayshimHostBridge {
     static final int TX_SET_AUDIO_KEEPALIVE = IBinder.FIRST_CALL_TRANSACTION + 27;
     static final int TX_SEND_CLIPBOARD_CHUNK = IBinder.FIRST_CALL_TRANSACTION + 28;
     static final int TX_SEND_TOUCH_BATCH = IBinder.FIRST_CALL_TRANSACTION + 29;
+    static final int MAX_TOUCH_BATCH = 64;
+
+    interface TouchBatchChunkConsumer {
+        void accept(int offset, int count, boolean withFrame);
+    }
+
+    static void forEachTouchBatchChunk(int count, boolean withFrame,
+                                       TouchBatchChunkConsumer consumer) {
+        if (consumer == null || count <= 0) {
+            return;
+        }
+        for (int offset = 0; offset < count; offset += MAX_TOUCH_BATCH) {
+            int len = Math.min(MAX_TOUCH_BATCH, count - offset);
+            boolean last = (offset + len) >= count;
+            consumer.accept(offset, len, withFrame && last);
+        }
+    }
 
     private WayshimHostBridge() {}
 

@@ -250,9 +250,13 @@ public final class Native {
         }
         @Override public void sendTouchBatch(int[] actions, float[] xs, float[] ys, int[] ids,
                                              int count, boolean withFrame) {
+            int safeCount = (actions == null || xs == null || ys == null || ids == null)
+                    ? 0
+                    : Math.min(count, Math.min(actions.length,
+                            Math.min(xs.length, Math.min(ys.length, ids.length))));
             long hnd = acquireHandle(); if (hnd == 0) return;
             try {
-                for (int i = 0; i < count; i++) {
+                for (int i = 0; i < safeCount; i++) {
                     nativeSendTouch(hnd, actions[i], xs[i], ys[i], ids[i]);
                 }
                 if (withFrame) {
@@ -506,20 +510,26 @@ public final class Native {
         @Override public void sendTouchFrame() { transactVoid(WayshimHostBridge.TX_SEND_TOUCH_FRAME, true, null); }
         @Override public void sendTouchBatch(int[] actions, float[] xs, float[] ys, int[] ids,
                                              int count, boolean withFrame) {
-            if (count <= 0) {
+            int safeCount = (actions == null || xs == null || ys == null || ids == null)
+                    ? 0
+                    : Math.min(count, Math.min(actions.length,
+                            Math.min(xs.length, Math.min(ys.length, ids.length))));
+            if (safeCount <= 0) {
                 if (withFrame) sendTouchFrame();
                 return;
             }
-            transactVoid(WayshimHostBridge.TX_SEND_TOUCH_BATCH, true, p -> {
-                p.writeInt(count);
-                p.writeInt(withFrame ? 1 : 0);
-                for (int i = 0; i < count; i++) {
-                    p.writeInt(actions[i]);
-                    p.writeFloat(xs[i]);
-                    p.writeFloat(ys[i]);
-                    p.writeInt(ids[i]);
-                }
-            });
+            WayshimHostBridge.forEachTouchBatchChunk(safeCount, withFrame, (offset, chunkLen, chunkWithFrame) ->
+                    transactVoid(WayshimHostBridge.TX_SEND_TOUCH_BATCH, true, p -> {
+                        p.writeInt(chunkLen);
+                        p.writeInt(chunkWithFrame ? 1 : 0);
+                        for (int i = 0; i < chunkLen; i++) {
+                            int idx = offset + i;
+                            p.writeInt(actions[idx]);
+                            p.writeFloat(xs[idx]);
+                            p.writeFloat(ys[idx]);
+                            p.writeInt(ids[idx]);
+                        }
+                    }));
         }
         @Override public void sendKey(int a, int k) { transactVoid(WayshimHostBridge.TX_SEND_KEY, true, p -> { p.writeInt(a); p.writeInt(k); }); }
         @Override public void sendMouseMotion(float x, float y, float dx, float dy) { transactVoid(WayshimHostBridge.TX_SEND_MOUSE_MOTION, true, p -> { p.writeFloat(x); p.writeFloat(y); p.writeFloat(dx); p.writeFloat(dy); }); }

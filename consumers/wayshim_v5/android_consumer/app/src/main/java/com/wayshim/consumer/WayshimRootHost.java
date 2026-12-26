@@ -523,7 +523,7 @@ public final class WayshimRootHost {
                     case WayshimHostBridge.TX_SEND_TOUCH_BATCH: {
                         int count = data.readInt();
                         boolean withFrame = data.readInt() != 0;
-                        if (count > 0 && count <= 64) {
+                        if (count > 0 && count <= WayshimHostBridge.MAX_TOUCH_BATCH) {
                             int[] actions = new int[count];
                             float[] xs = new float[count];
                             float[] ys = new float[count];

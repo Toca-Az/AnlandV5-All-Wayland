@@ -2,13 +2,17 @@ package com.wayshim.consumer;
 
 import org.junit.Test;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
 
 public class WayshimHostBridgeTest {
     @Test
@@ -84,5 +88,65 @@ public class WayshimHostBridgeTest {
         assertSame(gen2, WayshimHostClient.findTargets(2L, 1L));
         WayshimHostClient.clearGenerationTargets(2L);
         assertNull(WayshimHostClient.findTargets(2L, 1L));
+    }
+
+    @Test
+    public void touchBatchChunking_splitsAboveLimitAndSetsFrameOnlyOnLast() {
+        int[] cases = {0, 1, 64, 65, 130};
+        for (int total : cases) {
+            List<int[]> chunks = new ArrayList<>();
+            WayshimHostBridge.forEachTouchBatchChunk(total, true, (offset, len, withFrame) ->
+                    chunks.add(new int[]{offset, len, withFrame ? 1 : 0}));
+            if (total == 0) {
+                assertEquals(0, chunks.size());
+                continue;
+            }
+            int expectedChunks = (total + WayshimHostBridge.MAX_TOUCH_BATCH - 1)
+                    / WayshimHostBridge.MAX_TOUCH_BATCH;
+            assertEquals("total=" + total, expectedChunks, chunks.size());
+            int seen = 0;
+            for (int i = 0; i < chunks.size(); i++) {
+                int[] c = chunks.get(i);
+                assertEquals(seen, c[0]);
+                assertTrue(c[1] > 0 && c[1] <= WayshimHostBridge.MAX_TOUCH_BATCH);
+                boolean isLast = (i == chunks.size() - 1);
+                assertEquals(isLast ? 1 : 0, c[2]);
+                seen += c[1];
+            }
+            assertEquals(total, seen);
+        }
+
+        List<Integer> noFrameFlags = new ArrayList<>();
+        WayshimHostBridge.forEachTouchBatchChunk(130, false, (offset, len, withFrame) ->
+                noFrameFlags.add(withFrame ? 1 : 0));
+        assertEquals(Arrays.asList(0, 0, 0), noFrameFlags);
+    }
+
+    @Test
+    public void hostRecoveryPolicy_backoffFallbackAndWindowReset() {
+        HostRecoveryPolicy policy = new HostRecoveryPolicy();
+        assertFalse(policy.shouldFallbackToLocal());
+        assertEquals(0, policy.consecutiveDeaths());
+
+        assertEquals(1_000L, policy.recordHostDeath(1_000L));
+        assertEquals(1, policy.consecutiveDeaths());
+        assertFalse(policy.shouldFallbackToLocal());
+
+        assertEquals(2_000L, policy.recordHostDeath(5_000L));
+        assertEquals(2, policy.consecutiveDeaths());
+        assertFalse(policy.shouldFallbackToLocal());
+
+        assertEquals(4_000L, policy.recordHostDeath(10_000L));
+        assertEquals(3, policy.consecutiveDeaths());
+        assertTrue(policy.shouldFallbackToLocal());
+
+        // Quiet period beyond crash window resets count and fallback flag.
+        assertEquals(1_000L, policy.recordHostDeath(10_000L + HostRecoveryPolicy.CRASH_WINDOW_MS + 1L));
+        assertEquals(1, policy.consecutiveDeaths());
+        assertFalse(policy.shouldFallbackToLocal());
+
+        policy.reset();
+        assertEquals(0, policy.consecutiveDeaths());
+        assertFalse(policy.shouldFallbackToLocal());
     }
 }

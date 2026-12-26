@@ -8,6 +8,8 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 
+import java.util.Arrays;
+
 /**
  * Owns touch, mouse, touchpad, stylus, and button-state translation between
  * Android MotionEvents/KeyEvents and the native Wayland consumer.
@@ -43,7 +45,7 @@ final class InputBridgeController {
 
     private final Host host;
     private Touchpad screenTouchpad;
-    private boolean isTouchpadMode = true;
+    private boolean isTouchpadMode = false;
     private boolean disableMultiFingerGestures = false;
     private boolean pointerAccelEnabled = false;
     private float touchpadScrollSpeed = Touchpad.DEFAULT_SCROLL_SPEED;
@@ -72,6 +74,11 @@ final class InputBridgeController {
             Native n = host.getNative();
             if (n != null) n.sendTouchFrame();
         }
+        @Override public void touchBatch(int[] actions, float[] xs, float[] ys, int[] ids,
+                                         int count, boolean withFrame) {
+            Native n = host.getNative();
+            if (n != null) n.sendTouchBatch(actions, xs, ys, ids, count, withFrame);
+        }
     });
 
     InputBridgeController(Host host) {
@@ -79,7 +86,7 @@ final class InputBridgeController {
     }
 
     void initTouchpads(Context ctx, SharedPreferences prefs) {
-        isTouchpadMode = prefs.getBoolean(MainActivity.KEY_TOUCHPAD_MODE, true);
+        isTouchpadMode = prefs.getBoolean(AppSettingsStore.KEY_TOUCHPAD_MODE, false);
         screenTouchpad = new Touchpad(ctx, new TouchpadOutput(true), true);
         host.getPointerController().initTouchpad(new Touchpad(ctx, new TouchpadOutput(false), false));
         applyTouchpadPrefs(prefs);
@@ -426,6 +433,11 @@ final class InputBridgeController {
 
     private final class TouchpadOutput implements Touchpad.Output {
         private final boolean emitMotion;
+        private int[] tpActions = new int[8];
+        private float[] tpXs = new float[8];
+        private float[] tpYs = new float[8];
+        private int[] tpIds = new int[8];
+        private int tpCount = 0;
 
         TouchpadOutput(boolean emitMotion) {
             this.emitMotion = emitMotion;
@@ -446,15 +458,31 @@ final class InputBridgeController {
         }
 
         @Override public void onTouch(int action, int pointerId, float x, float y) {
-            Native n = host.getNative();
-            if (n == null) return;
             float[] coords = convertToNativeCoords(x, y);
-            n.sendTouch(action, coords[0], coords[1], pointerId);
+            if (tpCount == tpActions.length) {
+                int newCap = tpActions.length * 2;
+                tpActions = Arrays.copyOf(tpActions, newCap);
+                tpXs = Arrays.copyOf(tpXs, newCap);
+                tpYs = Arrays.copyOf(tpYs, newCap);
+                tpIds = Arrays.copyOf(tpIds, newCap);
+            }
+            int i = tpCount++;
+            tpActions[i] = action;
+            tpXs[i] = coords[0];
+            tpYs[i] = coords[1];
+            tpIds[i] = pointerId;
         }
 
         @Override public void onTouchFrame() {
+            if (tpCount == 0) {
+                return;
+            }
+            int count = tpCount;
+            tpCount = 0;
             Native n = host.getNative();
-            if (n != null) n.sendTouchFrame();
+            if (n != null) {
+                n.sendTouchBatch(tpActions, tpXs, tpYs, tpIds, count, true);
+            }
         }
 
         @Override public float cursorX() { return host.getPointerController().getPointerX(); }

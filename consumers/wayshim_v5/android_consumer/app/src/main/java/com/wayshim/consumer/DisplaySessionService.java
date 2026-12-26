@@ -5,6 +5,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
@@ -14,6 +15,7 @@ import android.os.FileObserver;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.io.File;
@@ -77,15 +79,46 @@ public final class DisplaySessionService extends Service {
     private final java.util.concurrent.atomic.AtomicLong nextConnectSeq =
             new java.util.concurrent.atomic.AtomicLong(0);
     private boolean foregroundStarted = false;
+    private AppSettingsStore settingsStore;
+    private final HostRecoveryPolicy hostRecoveryPolicy = new HostRecoveryPolicy();
+    private volatile boolean hostRecoveryPending = false;
+    private Runnable pendingHostRecovery;
     private final WayshimHostClient.HostDeathListener hostDeathListener =
             () -> mainHandler.post(this::recoverFromHostDeath);
+    private final SharedPreferences.OnSharedPreferenceChangeListener prefListener =
+            (sharedPreferences, key) -> {
+                if (!AppSettingsStore.KEY_USE_ROOT.equals(key) || settingsStore == null) {
+                    return;
+                }
+                boolean useRoot = settingsStore.isUseRoot();
+                if (useRoot) {
+                    hostRecoveryPolicy.reset();
+                    WayshimHostClient.resetRetryCooldown();
+                }
+                Native.initHostContext(getApplicationContext(), useRoot);
+                Log.i(TAG, "Refreshed host context after use_root=" + useRoot);
+            };
 
     @Override
     public void onCreate() {
         super.onCreate();
+        settingsStore = new AppSettingsStore(this);
+        settingsStore.registerListener(prefListener);
         WayshimHostClient.setHostDeathListener(hostDeathListener);
-        Native.initHostContext(getApplicationContext(), new AppSettingsStore(this).isUseRoot());
+        Native.initHostContext(getApplicationContext(), settingsStore.isUseRoot());
         startContainersObserver();
+    }
+
+    public boolean isHostRecoveryPending() {
+        return hostRecoveryPending;
+    }
+
+    private void cancelPendingHostRecovery() {
+        if (pendingHostRecovery != null) {
+            mainHandler.removeCallbacks(pendingHostRecovery);
+            pendingHostRecovery = null;
+        }
+        hostRecoveryPending = false;
     }
 
     private void recoverFromHostDeath() {
@@ -97,7 +130,12 @@ public final class DisplaySessionService extends Service {
             snapshot = new ArrayList<>(sessions.values());
             sessions.clear();
         }
-        Log.w(TAG, "Root host died; tearing down " + snapshot.size() + " stale session(s)");
+        long delayMs = hostRecoveryPolicy.recordHostDeath(SystemClock.elapsedRealtime());
+        boolean fallbackLocal = hostRecoveryPolicy.shouldFallbackToLocal();
+        int deaths = hostRecoveryPolicy.consecutiveDeaths();
+        Log.w(TAG, "Root host died (" + deaths + "x); tearing down " + snapshot.size()
+                + " stale session(s), scheduling recovery in " + delayMs
+                + "ms (fallbackToLocal=" + fallbackLocal + ")");
         for (SessionEntry entry : snapshot) {
             entry.clipboard.nativeClipListening(false);
             try {
@@ -105,6 +143,21 @@ public final class DisplaySessionService extends Service {
             } catch (Throwable ignored) {
             }
         }
+        cancelPendingHostRecovery();
+        hostRecoveryPending = true;
+        pendingHostRecovery = () -> {
+            pendingHostRecovery = null;
+            hostRecoveryPending = false;
+            boolean useRoot = !hostRecoveryPolicy.shouldFallbackToLocal()
+                    && settingsStore != null && settingsStore.isUseRoot();
+            Native.initHostContext(getApplicationContext(), useRoot);
+            if (useRoot) {
+                WayshimHostClient.resetRetryCooldown();
+            }
+            Log.i(TAG, "Executing host death recovery (useRoot=" + useRoot + ")");
+            syncConfiguredSessions();
+        };
+        mainHandler.postDelayed(pendingHostRecovery, delayMs);
         notifySessionStateChanged();
     }
 
@@ -141,6 +194,10 @@ public final class DisplaySessionService extends Service {
 
     @Override
     public void onDestroy() {
+        cancelPendingHostRecovery();
+        if (settingsStore != null) {
+            settingsStore.unregisterListener(prefListener);
+        }
         WayshimHostClient.clearHostDeathListener(hostDeathListener);
         stopContainersObserver();
         List<SessionEntry> snapshot;
@@ -331,27 +388,29 @@ public final class DisplaySessionService extends Service {
         }
     }
 
-    private void configureForHeadlessStart(SessionEntry entry) {
-        SharedPreferences prefs = getSharedPreferences(ContainerSessionStore.PREFS_NAME, MODE_PRIVATE);
-        boolean topApp = prefs.getBoolean("topapp_scheduling", false);
-        String topAppStops = prefs.getString("topapp_stops", "");
-        boolean hdrEnabled = prefs.getBoolean("hdr_enabled", false);
-        int customW = prefs.getInt("custom_width", 0);
-        int customH = prefs.getInt("custom_height", 0);
-        int scale120 = prefs.getInt("display_scale_120", 120);
-        boolean micEnabled = prefs.getBoolean("mic_enabled", false);
-        int spkMs = prefs.getInt("speaker_latency_ms", 0);
-        int micMs = prefs.getInt("mic_latency_ms", 0);
-        boolean audioKeepalive = prefs.getBoolean("audio_keepalive", false);
+    static void applySessionConfig(Context ctx, AppSettingsStore store, Native handle, String socketPath) {
+        if (ctx == null || store == null || handle == null) {
+            return;
+        }
+        boolean useRoot = store.isUseRoot();
+        String helperPath = ctx.getApplicationInfo().nativeLibraryDir + "/libfdhelper.so";
+        String bridgePath = ctx.getCacheDir().getAbsolutePath() + "/wayshim_fdbridge.sock";
+        boolean topApp = store.isTopAppScheduling();
+        String topAppStops = store.getTopAppStops();
+        String topAppPath = ctx.getApplicationInfo().nativeLibraryDir + "/libsettopapp.so";
+        boolean hdrEnabled = store.isHdrEnabled();
+        handle.configure(socketPath, useRoot, helperPath, bridgePath,
+                topApp, topAppPath, topAppStops, hdrEnabled, false);
+        handle.setCustomResolution(store.getCustomWidth(), store.getCustomHeight());
+        handle.setDisplayScale(store.getDisplayScale120());
+    }
 
-        entry.nativeHandle.configure(
-                entry.socketPath, false, null, null,
-                topApp, null, topAppStops, hdrEnabled, false);
-        entry.nativeHandle.setCustomResolution(customW, customH);
-        entry.nativeHandle.setDisplayScale(scale120);
-        entry.nativeHandle.setMicEnabled(micEnabled);
-        entry.nativeHandle.setAudioLatency(spkMs, micMs);
-        entry.nativeHandle.setAudioKeepalive(audioKeepalive);
+    private void configureForHeadlessStart(SessionEntry entry) {
+        AppSettingsStore store = settingsStore != null ? settingsStore : new AppSettingsStore(this);
+        applySessionConfig(this, store, entry.nativeHandle, entry.socketPath);
+        entry.nativeHandle.setMicEnabled(store.isMicEnabled());
+        entry.nativeHandle.setAudioLatency(store.getSpeakerLatencyMs(), store.getMicLatencyMs());
+        entry.nativeHandle.setAudioKeepalive(store.isAudioKeepalive());
     }
 
     /** Returns 0 if not started, 1 if listening with no client, or client PID (&gt;1) if connected. */
@@ -450,6 +509,7 @@ public final class DisplaySessionService extends Service {
     }
 
     public void stopAllSessionsAndSelf() {
+        cancelPendingHostRecovery();
         List<SessionEntry> snapshot;
         synchronized (sessions) {
             snapshot = new ArrayList<>(sessions.values());
