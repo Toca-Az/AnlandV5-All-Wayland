@@ -134,6 +134,17 @@ typedef struct wc_config {
     void *userdata;
 } wc_config_t;
 
+/* Thread-safety & lifecycle contract:
+ * - Lifecycle (wc_create / wc_start / wc_stop / wc_destroy): externally
+ *   serialized; wc_start / wc_stop / wc_destroy must not be called from inside
+ *   event-loop callbacks (except wc_stop self-thread request).
+ * - Display / output updates (wc_set_native_window, wc_set_surface_control,
+ *   wc_resize_output, wc_set_output_*): thread-safe when called outside the
+ *   loop thread; synchronous when stopped, queued when running.
+ * - Input & clipboard (wc_post_input, wc_post_text_utf8, wc_post_clipboard_utf8,
+ *   wc_reset_input_state): thread-safe; rejected with WC_ERR_STATE when not running.
+ * - FD watches (wc_watch_fd / wc_update_watch_fd / wc_unwatch_fd): thread-safe;
+ *   all watches must be unwatched before wc_destroy(). */
 wc_core_t *wc_create(const wc_config_t *cfg);
 /* Stops the loop if running and frees all core resources.
  * Must NOT be called from inside an event loop callback thread.

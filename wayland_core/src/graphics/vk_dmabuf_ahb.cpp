@@ -387,7 +387,9 @@ VkImageCacheEntry* VkRenderer::Impl::get_or_import_entry(const DmabufDesc& buf) 
     }
 
     // Tier 2B: Direct Vulkan external memory image import
+    constexpr uint64_t kDrmFormatModLinear = 0ULL;
     if (!is_from_ahb_pool && has_dmabuf_ext &&
+        buf.modifier == kDrmFormatModLinear &&
         buf.planes[0].offset == 0u && buf.planes[0].stride == buf.width * 4u) {
         UniqueFd dup_fd = buf.planes[0].fd.dup_cloexec();
         if (dup_fd.valid()) {
