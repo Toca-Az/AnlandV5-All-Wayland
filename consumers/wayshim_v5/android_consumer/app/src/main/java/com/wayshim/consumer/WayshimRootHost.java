@@ -31,22 +31,28 @@ public final class WayshimRootHost {
     private final LongSparseArray<Native> sessions = new LongSparseArray<>();
     private long nextSessionId = 1L;
     private volatile IBinder clientBinder;
+    private final int expectedClientUid;
+
+    private WayshimRootHost(int expectedClientUid) {
+        this.expectedClientUid = expectedClientUid;
+    }
 
     public static void main(String[] args) {
-        if (args.length < 3) {
-            Log.e(TAG, "Usage: WayshimRootHost <authority> <token> <nativeLibDir>");
+        if (args.length < 4) {
+            Log.e(TAG, "Usage: WayshimRootHost <authority> <token> <nativeLibDir> <clientUid>");
             System.exit(2);
             return;
         }
         String authority = args[0];
         String token = args[1];
         String libDir = args[2];
+        int clientUid = Integer.parseInt(args[3]);
 
         Looper.prepareMainLooper();
         try {
             Native.markInHostProcess();
             System.load(libDir + "/libwayshim_consumer.so");
-            WayshimRootHost host = new WayshimRootHost();
+            WayshimRootHost host = new WayshimRootHost(clientUid);
             host.run(authority, token);
         } catch (Throwable t) {
             Log.e(TAG, "Fatal error in WayshimRootHost", t);
@@ -262,6 +268,11 @@ public final class WayshimRootHost {
                 reply.writeString(WayshimHostBridge.HOST_DESCRIPTOR);
                 return true;
             }
+            int callingUid = Binder.getCallingUid();
+            if (callingUid != expectedClientUid && callingUid != 0) {
+                Log.w(TAG, "Rejected unauthorized caller uid=" + callingUid);
+                throw new SecurityException("Unauthorized caller uid=" + callingUid);
+            }
             data.enforceInterface(WayshimHostBridge.HOST_DESCRIPTOR);
             switch (code) {
                 case WayshimHostBridge.TX_PING: {
@@ -316,19 +327,22 @@ public final class WayshimRootHost {
                     long id = data.readLong();
                     Surface surface = WayshimHostBridge.readSurface(data);
                     SurfaceControl sc = WayshimHostBridge.readSurfaceControl(data);
-                    boolean hasClip = data.readInt() != 0;
-                    boolean hasAct = data.readInt() != 0;
-                    Native n = getSession(id);
-                    if (n != null) {
-                        Object clipTarget = hasClip ? new RemoteClipboardTarget(id) : null;
-                        Object actTarget = hasAct ? new RemoteActivityTarget(id) : null;
-                        n.start(surface, sc, clipTarget, actTarget);
-                    }
-                    if (surface != null) {
-                        surface.release();
-                    }
-                    if (sc != null) {
-                        sc.release();
+                    try {
+                        boolean hasClip = data.readInt() != 0;
+                        boolean hasAct = data.readInt() != 0;
+                        Native n = getSession(id);
+                        if (n != null) {
+                            Object clipTarget = hasClip ? new RemoteClipboardTarget(id) : null;
+                            Object actTarget = hasAct ? new RemoteActivityTarget(id) : null;
+                            n.start(surface, sc, clipTarget, actTarget);
+                        }
+                    } finally {
+                        if (surface != null) {
+                            surface.release();
+                        }
+                        if (sc != null) {
+                            sc.release();
+                        }
                     }
                     reply.writeNoException();
                     return true;

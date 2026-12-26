@@ -24,6 +24,7 @@ import java.util.concurrent.TimeUnit;
 final class WayshimHostClient {
     private static final String TAG = "WayshimHostClient";
     private static final long CONNECT_TIMEOUT_MS = 3000L;
+    private static final long RETRY_COOLDOWN_MS = 5000L;
 
     static final class CallbackTargets {
         volatile Runnable stateTarget;
@@ -34,7 +35,7 @@ final class WayshimHostClient {
     private static final Object lock = new Object();
     private static IBinder hostBinder;
     private static Process hostProcess;
-    private static boolean rootAttemptFailed = false;
+    private static long lastFailureElapsedMs = 0L;
     private static final LongSparseArray<CallbackTargets> callbackMap = new LongSparseArray<>();
     private static final ClientBinder clientBinder = new ClientBinder();
 
@@ -48,12 +49,15 @@ final class WayshimHostClient {
             if (hostBinder != null && hostBinder.isBinderAlive()) {
                 return hostBinder;
             }
-            if (rootAttemptFailed) {
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (lastFailureElapsedMs != 0L && (now - lastFailureElapsedMs) < RETRY_COOLDOWN_MS) {
                 return null;
             }
             IBinder connected = startLocked(context.getApplicationContext());
             if (connected == null) {
-                rootAttemptFailed = true;
+                lastFailureElapsedMs = android.os.SystemClock.elapsedRealtime();
+            } else {
+                lastFailureElapsedMs = 0L;
             }
             return connected;
         }
@@ -90,19 +94,21 @@ final class WayshimHostClient {
                 + WayshimRootHost.class.getName() + " '"
                 + shellEscape(authority) + "' '"
                 + shellEscape(token) + "' '"
-                + shellEscape(libDir) + "'";
+                + shellEscape(libDir) + "' '"
+                + android.os.Process.myUid() + "' </dev/null >/dev/null 2>&1";
         try {
-            Process proc = new ProcessBuilder("su", "-c", cmd)
-                    .redirectErrorStream(true)
-                    .start();
+            Process proc = new ProcessBuilder("su", "-c", cmd).start();
             hostProcess = proc;
             IBinder binder = future.get(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
             binder.linkToDeath(() -> {
                 Log.w(TAG, "WayshimRootHost died");
                 synchronized (lock) {
-                    hostBinder = null;
-                    hostProcess = null;
+                    if (hostBinder == binder) {
+                        hostBinder = null;
+                        hostProcess = null;
+                    }
                 }
+                notifyAllHostDied();
             }, 0);
             hostBinder = binder;
             Log.i(TAG, "Connected to WayshimRootHost via su Binder");
@@ -115,6 +121,21 @@ final class WayshimHostClient {
                 hostProcess = null;
             }
             return null;
+        }
+    }
+
+    private static void notifyAllHostDied() {
+        java.util.ArrayList<Object> targets = new java.util.ArrayList<>();
+        synchronized (callbackMap) {
+            for (int i = 0; i < callbackMap.size(); i++) {
+                CallbackTargets t = callbackMap.valueAt(i);
+                if (t != null && t.activityTarget != null) {
+                    targets.add(t.activityTarget);
+                }
+            }
+        }
+        for (Object act : targets) {
+            invokeVoid(act, "onFallback");
         }
     }
 

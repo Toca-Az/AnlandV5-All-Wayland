@@ -53,9 +53,11 @@ public final class Native {
 
     /** Release the native instance. Idempotent; the object is unusable afterwards. */
     public void destroy() {
-        if (remoteSessionId != 0 && hostBinder != null) {
+        if (remoteSessionId != 0) {
             final long id = remoteSessionId;
-            transactVoid(WayshimHostBridge.TX_DESTROY, false, p -> p.writeLong(id));
+            if (hostBinder != null && hostBinder.isBinderAlive()) {
+                transactVoid(WayshimHostBridge.TX_DESTROY, false, p -> p.writeLong(id));
+            }
             WayshimHostClient.removeTargets(id);
             remoteSessionId = 0;
             hostBinder = null;
