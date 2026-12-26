@@ -2,17 +2,21 @@ package com.wayshim.consumer;
 
 import android.os.IBinder;
 import android.os.Parcel;
+import android.util.LongSparseArray;
 import android.view.Surface;
 import android.view.SurfaceControl;
 
 /**
- * Shared Binder transaction codes and Parcel helpers between {@link WayshimHostClient}
- * (running inside the Android app) and {@link WayshimRootHost} (running via
- * {@code su} + {@code app_process}).
+ * Shared Binder transaction codes, Parcel helpers, and chunked payload
+ * assembly between {@link WayshimHostClient} and {@link WayshimRootHost}.
  */
 final class WayshimHostBridge {
     static final String HOST_DESCRIPTOR = "com.wayshim.consumer.IWayshimHost";
     static final String CLIENT_DESCRIPTOR = "com.wayshim.consumer.IWayshimClient";
+
+    /** Inline Binder limit threshold; payloads above this use chunked transactions. */
+    static final int CLIP_CHUNK_THRESHOLD = 256 * 1024;
+    static final int MAX_CLIPBOARD_BYTES = 8 * 1024 * 1024;
 
     // Host -> Client (App) callbacks
     static final int CB_STATE_RUN = IBinder.FIRST_CALL_TRANSACTION + 1;
@@ -21,6 +25,7 @@ final class WayshimHostBridge {
     static final int CB_SET_CONSUMER_VAR = IBinder.FIRST_CALL_TRANSACTION + 4;
     static final int CB_CLIP_LISTENING = IBinder.FIRST_CALL_TRANSACTION + 5;
     static final int CB_CLIP_UTF8 = IBinder.FIRST_CALL_TRANSACTION + 6;
+    static final int CB_CLIP_UTF8_CHUNK = IBinder.FIRST_CALL_TRANSACTION + 7;
 
     // Client (App) -> Host calls
     static final int TX_PING = IBinder.FIRST_CALL_TRANSACTION + 1;
@@ -50,8 +55,46 @@ final class WayshimHostBridge {
     static final int TX_SET_MIC_ENABLED = IBinder.FIRST_CALL_TRANSACTION + 25;
     static final int TX_SET_AUDIO_LATENCY = IBinder.FIRST_CALL_TRANSACTION + 26;
     static final int TX_SET_AUDIO_KEEPALIVE = IBinder.FIRST_CALL_TRANSACTION + 27;
+    static final int TX_SEND_CLIPBOARD_CHUNK = IBinder.FIRST_CALL_TRANSACTION + 28;
 
     private WayshimHostBridge() {}
+
+    static final class ChunkAssembler {
+        private static final class Partial {
+            final byte[] data;
+            int received;
+
+            Partial(int totalLen) {
+                this.data = new byte[totalLen];
+            }
+        }
+
+        private final LongSparseArray<Partial> pending = new LongSparseArray<>();
+
+        synchronized byte[] accept(long transferId, int totalLen, int offset, byte[] chunk) {
+            if (chunk == null || totalLen < 0 || totalLen > MAX_CLIPBOARD_BYTES
+                    || offset < 0 || offset + chunk.length > totalLen) {
+                pending.remove(transferId);
+                return null;
+            }
+            Partial p = pending.get(transferId);
+            if (p == null || p.data.length != totalLen) {
+                p = new Partial(totalLen);
+                pending.put(transferId, p);
+            }
+            System.arraycopy(chunk, 0, p.data, offset, chunk.length);
+            p.received += chunk.length;
+            if (p.received >= totalLen) {
+                pending.remove(transferId);
+                return p.data;
+            }
+            return null;
+        }
+
+        synchronized void clear() {
+            pending.clear();
+        }
+    }
 
     static void writeSurface(Parcel data, Surface surface) {
         if (surface != null) {

@@ -32,6 +32,7 @@ final class WayshimHostClient {
         volatile Runnable stateTarget;
         volatile Native.ActivityCallbacks activityTarget;
         volatile Native.ClipboardCallbacks clipboardTarget;
+        final WayshimHostBridge.ChunkAssembler clipAssembler = new WayshimHostBridge.ChunkAssembler();
     }
 
     private static final Object lock = new Object();
@@ -100,8 +101,13 @@ final class WayshimHostClient {
     }
 
     static void removeTargets(long sessionId) {
+        CallbackTargets removed;
         synchronized (callbackMap) {
+            removed = callbackMap.get(sessionId);
             callbackMap.remove(sessionId);
+        }
+        if (removed != null) {
+            removed.clipAssembler.clear();
         }
     }
 
@@ -218,6 +224,18 @@ final class WayshimHostClient {
                     byte[] utf8 = data.createByteArray();
                     Native.ClipboardCallbacks cb = targets.clipboardTarget;
                     if (cb != null) cb.nativeSetClipboardUtf8(utf8);
+                    return true;
+                }
+                case WayshimHostBridge.CB_CLIP_UTF8_CHUNK: {
+                    long transferId = data.readLong();
+                    int totalLen = data.readInt();
+                    int offset = data.readInt();
+                    byte[] chunk = data.createByteArray();
+                    byte[] full = targets.clipAssembler.accept(transferId, totalLen, offset, chunk);
+                    if (full != null) {
+                        Native.ClipboardCallbacks cb = targets.clipboardTarget;
+                        if (cb != null) cb.nativeSetClipboardUtf8(full);
+                    }
                     return true;
                 }
                 default:

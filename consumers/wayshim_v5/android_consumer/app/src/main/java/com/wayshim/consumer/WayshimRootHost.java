@@ -16,6 +16,8 @@ import android.view.SurfaceControl;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Root-privileged display host launched via {@code su} + {@code app_process}.
@@ -28,10 +30,23 @@ import java.lang.reflect.Method;
 public final class WayshimRootHost {
     private static final String TAG = "WayshimRootHost";
 
-    private final LongSparseArray<Native> sessions = new LongSparseArray<>();
+    /** Guards {@link Native} lifetime against concurrent Binder RPCs and TX_DESTROY. */
+    private static final class SessionEntry {
+        final Native nativeInstance;
+        final WayshimHostBridge.ChunkAssembler clipAssembler = new WayshimHostBridge.ChunkAssembler();
+        int inFlight = 0;
+        boolean closing = false;
+
+        SessionEntry(Native nativeInstance) {
+            this.nativeInstance = nativeInstance;
+        }
+    }
+
+    private final LongSparseArray<SessionEntry> sessions = new LongSparseArray<>();
     private long nextSessionId = 1L;
     private volatile IBinder clientBinder;
     private final int expectedClientUid;
+    private final AtomicLong nextTransferId = new AtomicLong(1L);
 
     private WayshimRootHost(int expectedClientUid) {
         this.expectedClientUid = expectedClientUid;
@@ -125,22 +140,70 @@ public final class WayshimRootHost {
         }
     }
 
-    private synchronized Native getSession(long id) {
-        return sessions.get(id);
+    private SessionEntry acquireSession(long id) {
+        SessionEntry entry;
+        synchronized (this) {
+            entry = sessions.get(id);
+        }
+        if (entry == null) {
+            return null;
+        }
+        synchronized (entry) {
+            if (entry.closing) {
+                return null;
+            }
+            entry.inFlight++;
+            return entry;
+        }
     }
 
-    private synchronized void shutdownAll() {
-        for (int i = 0; i < sessions.size(); i++) {
-            Native n = sessions.valueAt(i);
-            if (n != null) {
+    private static void releaseSession(SessionEntry entry) {
+        if (entry == null) {
+            return;
+        }
+        synchronized (entry) {
+            entry.inFlight--;
+            if (entry.inFlight <= 0) {
+                entry.notifyAll();
+            }
+        }
+    }
+
+    private void destroySessionEntry(SessionEntry entry) {
+        if (entry == null) {
+            return;
+        }
+        synchronized (entry) {
+            entry.closing = true;
+            while (entry.inFlight > 0) {
                 try {
-                    n.stop();
-                    n.destroy();
-                } catch (Throwable ignored) {
+                    entry.wait();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
                 }
             }
         }
-        sessions.clear();
+        entry.clipAssembler.clear();
+        entry.nativeInstance.destroy();
+    }
+
+    private void shutdownAll() {
+        ArrayList<SessionEntry> snapshot = new ArrayList<>();
+        synchronized (this) {
+            for (int i = 0; i < sessions.size(); i++) {
+                SessionEntry e = sessions.valueAt(i);
+                if (e != null) {
+                    snapshot.add(e);
+                }
+            }
+            sessions.clear();
+        }
+        for (SessionEntry entry : snapshot) {
+            try {
+                destroySessionEntry(entry);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private void sendCallbackInt(long sessionId, int code, int arg1) {
@@ -206,15 +269,41 @@ public final class WayshimRootHost {
     private void sendCallbackBytes(long sessionId, int code, byte[] bytes) {
         IBinder cb = clientBinder;
         if (cb == null) return;
-        Parcel data = Parcel.obtain();
-        try {
-            data.writeInterfaceToken(WayshimHostBridge.CLIENT_DESCRIPTOR);
-            data.writeLong(sessionId);
-            data.writeByteArray(bytes);
-            cb.transact(code, data, null, IBinder.FLAG_ONEWAY);
-        } catch (RemoteException ignored) {
-        } finally {
-            data.recycle();
+        if (bytes == null || bytes.length <= WayshimHostBridge.CLIP_CHUNK_THRESHOLD) {
+            Parcel data = Parcel.obtain();
+            try {
+                data.writeInterfaceToken(WayshimHostBridge.CLIENT_DESCRIPTOR);
+                data.writeLong(sessionId);
+                data.writeByteArray(bytes);
+                cb.transact(code, data, null, IBinder.FLAG_ONEWAY);
+            } catch (RemoteException ignored) {
+            } finally {
+                data.recycle();
+            }
+            return;
+        }
+        if (bytes.length > WayshimHostBridge.MAX_CLIPBOARD_BYTES) {
+            Log.w(TAG, "Clipboard callback exceeds max size: " + bytes.length);
+            return;
+        }
+        long transferId = nextTransferId.getAndIncrement();
+        int totalLen = bytes.length;
+        for (int offset = 0; offset < totalLen; offset += WayshimHostBridge.CLIP_CHUNK_THRESHOLD) {
+            int len = Math.min(WayshimHostBridge.CLIP_CHUNK_THRESHOLD, totalLen - offset);
+            Parcel data = Parcel.obtain();
+            try {
+                data.writeInterfaceToken(WayshimHostBridge.CLIENT_DESCRIPTOR);
+                data.writeLong(sessionId);
+                data.writeLong(transferId);
+                data.writeInt(totalLen);
+                data.writeInt(offset);
+                data.writeByteArray(bytes, offset, len);
+                cb.transact(WayshimHostBridge.CB_CLIP_UTF8_CHUNK, data, null, 0);
+            } catch (RemoteException ignored) {
+                break;
+            } finally {
+                data.recycle();
+            }
         }
     }
 
@@ -274,275 +363,244 @@ public final class WayshimRootHost {
                 throw new SecurityException("Unauthorized caller uid=" + callingUid);
             }
             data.enforceInterface(WayshimHostBridge.HOST_DESCRIPTOR);
-            switch (code) {
-                case WayshimHostBridge.TX_PING: {
-                    reply.writeNoException();
-                    return true;
+            if (code == WayshimHostBridge.TX_PING) {
+                reply.writeNoException();
+                return true;
+            }
+            if (code == WayshimHostBridge.TX_CREATE) {
+                Native n = new Native();
+                SessionEntry entry = new SessionEntry(n);
+                long id;
+                synchronized (WayshimRootHost.this) {
+                    id = nextSessionId++;
+                    sessions.put(id, entry);
                 }
-                case WayshimHostBridge.TX_CREATE: {
-                    Native n = new Native();
-                    long id;
-                    synchronized (WayshimRootHost.this) {
-                        id = nextSessionId++;
-                        sessions.put(id, n);
-                    }
-                    n.setStateTarget(() -> sendCallbackVoid(id, WayshimHostBridge.CB_STATE_RUN));
-                    reply.writeNoException();
-                    reply.writeLong(id);
-                    return true;
+                n.setStateTarget(() -> sendCallbackVoid(id, WayshimHostBridge.CB_STATE_RUN));
+                reply.writeNoException();
+                reply.writeLong(id);
+                return true;
+            }
+            if (code == WayshimHostBridge.TX_DESTROY) {
+                long id = data.readLong();
+                SessionEntry removed;
+                synchronized (WayshimRootHost.this) {
+                    removed = sessions.get(id);
+                    sessions.remove(id);
                 }
-                case WayshimHostBridge.TX_DESTROY: {
-                    long id = data.readLong();
-                    Native removed;
-                    synchronized (WayshimRootHost.this) {
-                        removed = sessions.get(id);
-                        sessions.remove(id);
-                    }
-                    if (removed != null) {
-                        removed.destroy();
-                    }
-                    reply.writeNoException();
-                    return true;
-                }
-                case WayshimHostBridge.TX_CONFIGURE: {
-                    long id = data.readLong();
-                    String socketPath = data.readString();
-                    boolean useRoot = data.readInt() != 0;
-                    String helperPath = data.readString();
-                    String bridgePath = data.readString();
-                    boolean topAppEnable = data.readInt() != 0;
-                    String topAppPath = data.readString();
-                    String topAppStops = data.readString();
-                    boolean hdrEnabled = data.readInt() != 0;
-                    boolean hdr10Supported = data.readInt() != 0;
-                    Native n = getSession(id);
-                    if (n != null) {
-                        n.configure(socketPath, useRoot, helperPath, bridgePath,
-                                topAppEnable, topAppPath, topAppStops, hdrEnabled, hdr10Supported);
-                    }
-                    reply.writeNoException();
-                    return true;
-                }
-                case WayshimHostBridge.TX_START: {
-                    long id = data.readLong();
-                    Surface surface = WayshimHostBridge.readSurface(data);
-                    SurfaceControl sc = WayshimHostBridge.readSurfaceControl(data);
-                    try {
-                        boolean hasClip = data.readInt() != 0;
-                        boolean hasAct = data.readInt() != 0;
-                        Native n = getSession(id);
+                destroySessionEntry(removed);
+                reply.writeNoException();
+                return true;
+            }
+
+            long id = data.readLong();
+            SessionEntry entry = acquireSession(id);
+            try {
+                Native n = entry != null ? entry.nativeInstance : null;
+                switch (code) {
+                    case WayshimHostBridge.TX_CONFIGURE: {
+                        String socketPath = data.readString();
+                        boolean useRoot = data.readInt() != 0;
+                        String helperPath = data.readString();
+                        String bridgePath = data.readString();
+                        boolean topAppEnable = data.readInt() != 0;
+                        String topAppPath = data.readString();
+                        String topAppStops = data.readString();
+                        boolean hdrEnabled = data.readInt() != 0;
+                        boolean hdr10Supported = data.readInt() != 0;
                         if (n != null) {
-                            Object clipTarget = hasClip ? new RemoteClipboardTarget(id) : null;
-                            Object actTarget = hasAct ? new RemoteActivityTarget(id) : null;
-                            n.start(surface, sc, clipTarget, actTarget);
+                            n.configure(socketPath, useRoot, helperPath, bridgePath,
+                                    topAppEnable, topAppPath, topAppStops, hdrEnabled, hdr10Supported);
                         }
-                    } finally {
-                        if (surface != null) {
-                            surface.release();
+                        reply.writeNoException();
+                        return true;
+                    }
+                    case WayshimHostBridge.TX_START: {
+                        Surface surface = WayshimHostBridge.readSurface(data);
+                        SurfaceControl sc = WayshimHostBridge.readSurfaceControl(data);
+                        try {
+                            boolean hasClip = data.readInt() != 0;
+                            boolean hasAct = data.readInt() != 0;
+                            if (n != null) {
+                                Object clipTarget = hasClip ? new RemoteClipboardTarget(id) : null;
+                                Object actTarget = hasAct ? new RemoteActivityTarget(id) : null;
+                                n.start(surface, sc, clipTarget, actTarget);
+                            }
+                        } finally {
+                            if (surface != null) surface.release();
+                            if (sc != null) sc.release();
                         }
-                        if (sc != null) {
-                            sc.release();
+                        reply.writeNoException();
+                        return true;
+                    }
+                    case WayshimHostBridge.TX_STOP: {
+                        if (n != null) n.stop();
+                        reply.writeNoException();
+                        return true;
+                    }
+                    case WayshimHostBridge.TX_DETACH_SURFACE: {
+                        if (n != null) n.detachSurface();
+                        reply.writeNoException();
+                        return true;
+                    }
+                    case WayshimHostBridge.TX_HAS_ACTIVITY_TARGET: {
+                        boolean hasAct = data.readInt() != 0;
+                        if (n != null) {
+                            n.setActivityTarget(hasAct ? new RemoteActivityTarget(id) : null);
                         }
+                        reply.writeNoException();
+                        return true;
                     }
-                    reply.writeNoException();
-                    return true;
-                }
-                case WayshimHostBridge.TX_STOP: {
-                    long id = data.readLong();
-                    Native n = getSession(id);
-                    if (n != null) n.stop();
-                    reply.writeNoException();
-                    return true;
-                }
-                case WayshimHostBridge.TX_DETACH_SURFACE: {
-                    long id = data.readLong();
-                    Native n = getSession(id);
-                    if (n != null) n.detachSurface();
-                    reply.writeNoException();
-                    return true;
-                }
-                case WayshimHostBridge.TX_HAS_ACTIVITY_TARGET: {
-                    long id = data.readLong();
-                    boolean hasAct = data.readInt() != 0;
-                    Native n = getSession(id);
-                    if (n != null) {
-                        n.setActivityTarget(hasAct ? new RemoteActivityTarget(id) : null);
+                    case WayshimHostBridge.TX_DISCONNECT_CLIENT: {
+                        if (n != null) n.disconnectClient();
+                        reply.writeNoException();
+                        return true;
                     }
-                    reply.writeNoException();
-                    return true;
-                }
-                case WayshimHostBridge.TX_DISCONNECT_CLIENT: {
-                    long id = data.readLong();
-                    Native n = getSession(id);
-                    if (n != null) n.disconnectClient();
-                    reply.writeNoException();
-                    return true;
-                }
-                case WayshimHostBridge.TX_GET_CLIENT_PID: {
-                    long id = data.readLong();
-                    Native n = getSession(id);
-                    int pid = n != null ? n.getClientPid() : 0;
-                    reply.writeNoException();
-                    reply.writeInt(pid);
-                    return true;
-                }
-                case WayshimHostBridge.TX_SET_FOCUSED: {
-                    long id = data.readLong();
-                    boolean focused = data.readInt() != 0;
-                    Native n = getSession(id);
-                    if (n != null) n.setFocused(focused);
-                    reply.writeNoException();
-                    return true;
-                }
-                case WayshimHostBridge.TX_SET_CUSTOM_RES: {
-                    long id = data.readLong();
-                    int w = data.readInt();
-                    int h = data.readInt();
-                    Native n = getSession(id);
-                    if (n != null) n.setCustomResolution(w, h);
-                    reply.writeNoException();
-                    return true;
-                }
-                case WayshimHostBridge.TX_SET_DISPLAY_SCALE: {
-                    long id = data.readLong();
-                    int scale = data.readInt();
-                    Native n = getSession(id);
-                    if (n != null) n.setDisplayScale(scale);
-                    reply.writeNoException();
-                    return true;
-                }
-                case WayshimHostBridge.TX_SET_SCREEN_SIZE: {
-                    long id = data.readLong();
-                    int w = data.readInt();
-                    int h = data.readInt();
-                    Native n = getSession(id);
-                    if (n != null) n.setScreenSize(w, h);
-                    reply.writeNoException();
-                    return true;
-                }
-                case WayshimHostBridge.TX_SEND_TOUCH: {
-                    long id = data.readLong();
-                    int action = data.readInt();
-                    float x = data.readFloat();
-                    float y = data.readFloat();
-                    int pointerId = data.readInt();
-                    Native n = getSession(id);
-                    if (n != null) n.sendTouch(action, x, y, pointerId);
-                    return true;
-                }
-                case WayshimHostBridge.TX_SEND_TOUCH_FRAME: {
-                    long id = data.readLong();
-                    Native n = getSession(id);
-                    if (n != null) n.sendTouchFrame();
-                    return true;
-                }
-                case WayshimHostBridge.TX_SEND_KEY: {
-                    long id = data.readLong();
-                    int action = data.readInt();
-                    int keycode = data.readInt();
-                    Native n = getSession(id);
-                    if (n != null) n.sendKey(action, keycode);
-                    return true;
-                }
-                case WayshimHostBridge.TX_SEND_MOUSE_MOTION: {
-                    long id = data.readLong();
-                    float x = data.readFloat();
-                    float y = data.readFloat();
-                    float dx = data.readFloat();
-                    float dy = data.readFloat();
-                    Native n = getSession(id);
-                    if (n != null) n.sendMouseMotion(x, y, dx, dy);
-                    return true;
-                }
-                case WayshimHostBridge.TX_SEND_MOUSE_BUTTON: {
-                    long id = data.readLong();
-                    int button = data.readInt();
-                    boolean pressed = data.readInt() != 0;
-                    Native n = getSession(id);
-                    if (n != null) n.sendMouseButton(button, pressed);
-                    return true;
-                }
-                case WayshimHostBridge.TX_SEND_MOUSE_SCROLL: {
-                    long id = data.readLong();
-                    int axis = data.readInt();
-                    float value = data.readFloat();
-                    Native n = getSession(id);
-                    if (n != null) n.sendMouseScroll(axis, value);
-                    return true;
-                }
-                case WayshimHostBridge.TX_SEND_TABLET_SAMPLE: {
-                    long id = data.readLong();
-                    int toolId = data.readInt();
-                    int toolType = data.readInt();
-                    int capabilities = data.readInt();
-                    int deviceId = data.readInt();
-                    float x = data.readFloat();
-                    float y = data.readFloat();
-                    float pressure = data.readFloat();
-                    float tiltX = data.readFloat();
-                    float tiltY = data.readFloat();
-                    float distance = data.readFloat();
-                    int tflags = data.readInt();
-                    int buttons = data.readInt();
-                    long timeMsec = data.readLong();
-                    Native n = getSession(id);
-                    if (n != null) {
-                        n.sendTabletSample(toolId, toolType, capabilities, deviceId,
-                                x, y, pressure, tiltX, tiltY, distance, tflags, buttons, timeMsec);
+                    case WayshimHostBridge.TX_GET_CLIENT_PID: {
+                        int pid = n != null ? n.getClientPid() : 0;
+                        reply.writeNoException();
+                        reply.writeInt(pid);
+                        return true;
                     }
-                    return true;
+                    case WayshimHostBridge.TX_SET_FOCUSED: {
+                        boolean focused = data.readInt() != 0;
+                        if (n != null) n.setFocused(focused);
+                        reply.writeNoException();
+                        return true;
+                    }
+                    case WayshimHostBridge.TX_SET_CUSTOM_RES: {
+                        int w = data.readInt();
+                        int h = data.readInt();
+                        if (n != null) n.setCustomResolution(w, h);
+                        reply.writeNoException();
+                        return true;
+                    }
+                    case WayshimHostBridge.TX_SET_DISPLAY_SCALE: {
+                        int scale = data.readInt();
+                        if (n != null) n.setDisplayScale(scale);
+                        reply.writeNoException();
+                        return true;
+                    }
+                    case WayshimHostBridge.TX_SET_SCREEN_SIZE: {
+                        int w = data.readInt();
+                        int h = data.readInt();
+                        if (n != null) n.setScreenSize(w, h);
+                        reply.writeNoException();
+                        return true;
+                    }
+                    case WayshimHostBridge.TX_SEND_TOUCH: {
+                        int action = data.readInt();
+                        float x = data.readFloat();
+                        float y = data.readFloat();
+                        int pointerId = data.readInt();
+                        if (n != null) n.sendTouch(action, x, y, pointerId);
+                        return true;
+                    }
+                    case WayshimHostBridge.TX_SEND_TOUCH_FRAME: {
+                        if (n != null) n.sendTouchFrame();
+                        return true;
+                    }
+                    case WayshimHostBridge.TX_SEND_KEY: {
+                        int action = data.readInt();
+                        int keycode = data.readInt();
+                        if (n != null) n.sendKey(action, keycode);
+                        return true;
+                    }
+                    case WayshimHostBridge.TX_SEND_MOUSE_MOTION: {
+                        float x = data.readFloat();
+                        float y = data.readFloat();
+                        float dx = data.readFloat();
+                        float dy = data.readFloat();
+                        if (n != null) n.sendMouseMotion(x, y, dx, dy);
+                        return true;
+                    }
+                    case WayshimHostBridge.TX_SEND_MOUSE_BUTTON: {
+                        int button = data.readInt();
+                        boolean pressed = data.readInt() != 0;
+                        if (n != null) n.sendMouseButton(button, pressed);
+                        return true;
+                    }
+                    case WayshimHostBridge.TX_SEND_MOUSE_SCROLL: {
+                        int axis = data.readInt();
+                        float value = data.readFloat();
+                        if (n != null) n.sendMouseScroll(axis, value);
+                        return true;
+                    }
+                    case WayshimHostBridge.TX_SEND_TABLET_SAMPLE: {
+                        int toolId = data.readInt();
+                        int toolType = data.readInt();
+                        int capabilities = data.readInt();
+                        int deviceId = data.readInt();
+                        float x = data.readFloat();
+                        float y = data.readFloat();
+                        float pressure = data.readFloat();
+                        float tiltX = data.readFloat();
+                        float tiltY = data.readFloat();
+                        float distance = data.readFloat();
+                        int tflags = data.readInt();
+                        int buttons = data.readInt();
+                        long timeMsec = data.readLong();
+                        if (n != null) {
+                            n.sendTabletSample(toolId, toolType, capabilities, deviceId,
+                                    x, y, pressure, tiltX, tiltY, distance, tflags, buttons, timeMsec);
+                        }
+                        return true;
+                    }
+                    case WayshimHostBridge.TX_SET_REFRESH_RATE: {
+                        float hz = data.readFloat();
+                        if (n != null) n.setRefreshRate(hz);
+                        reply.writeNoException();
+                        return true;
+                    }
+                    case WayshimHostBridge.TX_SEND_CLIPBOARD: {
+                        byte[] bytes = data.createByteArray();
+                        if (n != null) n.sendClipboard(bytes);
+                        reply.writeNoException();
+                        return true;
+                    }
+                    case WayshimHostBridge.TX_SEND_CLIPBOARD_CHUNK: {
+                        long transferId = data.readLong();
+                        int totalLen = data.readInt();
+                        int offset = data.readInt();
+                        byte[] chunk = data.createByteArray();
+                        if (entry != null && n != null) {
+                            byte[] full = entry.clipAssembler.accept(transferId, totalLen, offset, chunk);
+                            if (full != null) {
+                                n.sendClipboard(full);
+                            }
+                        }
+                        reply.writeNoException();
+                        return true;
+                    }
+                    case WayshimHostBridge.TX_SEND_TEXT_INPUT: {
+                        byte[] bytes = data.createByteArray();
+                        if (n != null) n.sendTextInput(bytes);
+                        reply.writeNoException();
+                        return true;
+                    }
+                    case WayshimHostBridge.TX_SET_MIC_ENABLED: {
+                        boolean enabled = data.readInt() != 0;
+                        if (n != null) n.setMicEnabled(enabled);
+                        reply.writeNoException();
+                        return true;
+                    }
+                    case WayshimHostBridge.TX_SET_AUDIO_LATENCY: {
+                        int spk = data.readInt();
+                        int mic = data.readInt();
+                        if (n != null) n.setAudioLatency(spk, mic);
+                        reply.writeNoException();
+                        return true;
+                    }
+                    case WayshimHostBridge.TX_SET_AUDIO_KEEPALIVE: {
+                        boolean enabled = data.readInt() != 0;
+                        if (n != null) n.setAudioKeepalive(enabled);
+                        reply.writeNoException();
+                        return true;
+                    }
+                    default:
+                        return super.onTransact(code, data, reply, flags);
                 }
-                case WayshimHostBridge.TX_SET_REFRESH_RATE: {
-                    long id = data.readLong();
-                    float hz = data.readFloat();
-                    Native n = getSession(id);
-                    if (n != null) n.setRefreshRate(hz);
-                    reply.writeNoException();
-                    return true;
-                }
-                case WayshimHostBridge.TX_SEND_CLIPBOARD: {
-                    long id = data.readLong();
-                    byte[] bytes = data.createByteArray();
-                    Native n = getSession(id);
-                    if (n != null) n.sendClipboard(bytes);
-                    reply.writeNoException();
-                    return true;
-                }
-                case WayshimHostBridge.TX_SEND_TEXT_INPUT: {
-                    long id = data.readLong();
-                    byte[] bytes = data.createByteArray();
-                    Native n = getSession(id);
-                    if (n != null) n.sendTextInput(bytes);
-                    reply.writeNoException();
-                    return true;
-                }
-                case WayshimHostBridge.TX_SET_MIC_ENABLED: {
-                    long id = data.readLong();
-                    boolean enabled = data.readInt() != 0;
-                    Native n = getSession(id);
-                    if (n != null) n.setMicEnabled(enabled);
-                    reply.writeNoException();
-                    return true;
-                }
-                case WayshimHostBridge.TX_SET_AUDIO_LATENCY: {
-                    long id = data.readLong();
-                    int spk = data.readInt();
-                    int mic = data.readInt();
-                    Native n = getSession(id);
-                    if (n != null) n.setAudioLatency(spk, mic);
-                    reply.writeNoException();
-                    return true;
-                }
-                case WayshimHostBridge.TX_SET_AUDIO_KEEPALIVE: {
-                    long id = data.readLong();
-                    boolean enabled = data.readInt() != 0;
-                    Native n = getSession(id);
-                    if (n != null) n.setAudioKeepalive(enabled);
-                    reply.writeNoException();
-                    return true;
-                }
-                default:
-                    return super.onTransact(code, data, reply, flags);
+            } finally {
+                releaseSession(entry);
             }
         }
     }

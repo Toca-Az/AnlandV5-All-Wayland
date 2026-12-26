@@ -185,6 +185,9 @@ public final class Native {
     private static final class BinderTransport implements Transport {
         private interface ParcelWriter { void write(Parcel p); }
 
+        private static final java.util.concurrent.atomic.AtomicLong nextTransferId =
+                new java.util.concurrent.atomic.AtomicLong(1L);
+
         private IBinder hostBinder;
         private long sessionId;
 
@@ -222,6 +225,11 @@ public final class Native {
                 if (writer != null) writer.write(data);
                 binder.transact(code, data, reply, oneway ? IBinder.FLAG_ONEWAY : 0);
                 if (reply != null) reply.readException();
+            } catch (android.os.DeadObjectException e) {
+                Log.w(TAG, "Remote host dead during code=" + code, e);
+                WayshimHostClient.removeTargets(id);
+                hostBinder = null;
+                sessionId = 0;
             } catch (RemoteException e) {
                 Log.w(TAG, "Remote call failed code=" + code, e);
             } finally {
@@ -242,6 +250,12 @@ public final class Native {
                 binder.transact(code, data, reply, 0);
                 reply.readException();
                 return reply.readInt();
+            } catch (android.os.DeadObjectException e) {
+                Log.w(TAG, "Remote host dead during int code=" + code, e);
+                WayshimHostClient.removeTargets(id);
+                hostBinder = null;
+                sessionId = 0;
+                return fallback;
             } catch (RemoteException e) {
                 Log.w(TAG, "Remote int call failed code=" + code, e);
                 return fallback;
@@ -321,7 +335,31 @@ public final class Native {
             });
         }
         @Override public void setRefreshRate(float hz) { transactVoid(WayshimHostBridge.TX_SET_REFRESH_RATE, false, p -> p.writeFloat(hz)); }
-        @Override public void sendClipboard(byte[] d) { transactVoid(WayshimHostBridge.TX_SEND_CLIPBOARD, false, p -> p.writeByteArray(d)); }
+        @Override public void sendClipboard(byte[] d) {
+            if (d == null || d.length <= WayshimHostBridge.CLIP_CHUNK_THRESHOLD) {
+                transactVoid(WayshimHostBridge.TX_SEND_CLIPBOARD, false, p -> p.writeByteArray(d));
+                return;
+            }
+            if (d.length > WayshimHostBridge.MAX_CLIPBOARD_BYTES) {
+                Log.w(TAG, "Clipboard payload exceeds max size: " + d.length);
+                return;
+            }
+            long transferId = nextTransferId.getAndIncrement();
+            int totalLen = d.length;
+            for (int offset = 0; offset < totalLen; offset += WayshimHostBridge.CLIP_CHUNK_THRESHOLD) {
+                int len = Math.min(WayshimHostBridge.CLIP_CHUNK_THRESHOLD, totalLen - offset);
+                final int chunkOffset = offset;
+                transactVoid(WayshimHostBridge.TX_SEND_CLIPBOARD_CHUNK, false, p -> {
+                    p.writeLong(transferId);
+                    p.writeInt(totalLen);
+                    p.writeInt(chunkOffset);
+                    p.writeByteArray(d, chunkOffset, len);
+                });
+                if (hostBinder == null || sessionId == 0) {
+                    break;
+                }
+            }
+        }
         @Override public void sendTextInput(byte[] d) { transactVoid(WayshimHostBridge.TX_SEND_TEXT_INPUT, false, p -> p.writeByteArray(d)); }
         @Override public void setMicEnabled(boolean e) { transactVoid(WayshimHostBridge.TX_SET_MIC_ENABLED, false, p -> p.writeInt(e ? 1 : 0)); }
         @Override public void setAudioLatency(int s, int m) { transactVoid(WayshimHostBridge.TX_SET_AUDIO_LATENCY, false, p -> { p.writeInt(s); p.writeInt(m); }); }
