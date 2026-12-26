@@ -578,6 +578,8 @@ struct wc_core {
     std::vector<wc::PendingTextPayload> text_queue{};
 
     std::mutex lifecycle_mtx{};
+    std::condition_variable lifecycle_cv{};
+    bool stop_in_progress{false};
     std::thread loop_thread{};
     std::atomic<std::thread::id> loop_thread_id{};
     std::atomic<wc::CoreLifecycleState> lifecycle_state{wc::CoreLifecycleState::kCreated};

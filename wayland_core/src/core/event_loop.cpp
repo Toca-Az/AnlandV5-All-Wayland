@@ -1016,7 +1016,15 @@ WC_EXPORT wc_status_t wc_start(wc_core_t* core) {
     if (core == nullptr || core->loop == nullptr) {
         return WC_ERR_INVALID_ARG;
     }
-    std::lock_guard<std::mutex> life_lock(core->lifecycle_mtx);
+    const std::thread::id self_id = std::this_thread::get_id();
+    if (self_id != std::thread::id{} &&
+        self_id == core->loop_thread_id.load(std::memory_order_acquire)) {
+        return WC_ERR_STATE;
+    }
+    std::unique_lock<std::mutex> life_lock(core->lifecycle_mtx);
+    core->lifecycle_cv.wait(life_lock, [core]() noexcept {
+        return !core->stop_in_progress;
+    });
     const wc::CoreLifecycleState prev =
         core->lifecycle_state.load(std::memory_order_acquire);
     if (prev != wc::CoreLifecycleState::kCreated &&
@@ -1027,7 +1035,10 @@ WC_EXPORT wc_status_t wc_start(wc_core_t* core) {
                                 std::memory_order_release);
 
     if (core->loop_thread.joinable()) {
-        core->loop_thread.join();
+        std::thread stale_thread = std::move(core->loop_thread);
+        life_lock.unlock();
+        stale_thread.join();
+        life_lock.lock();
         core->loop_thread_id.store(std::thread::id{}, std::memory_order_release);
     }
 
@@ -1075,19 +1086,29 @@ WC_EXPORT void wc_stop(wc_core_t* core) {
         return;
     }
 
-    std::lock_guard<std::mutex> life_lock(core->lifecycle_mtx);
+    std::unique_lock<std::mutex> life_lock(core->lifecycle_mtx);
+    core->lifecycle_cv.wait(life_lock, [core]() noexcept {
+        return !core->stop_in_progress;
+    });
     const wc::CoreLifecycleState state =
         core->lifecycle_state.load(std::memory_order_acquire);
     if (state == wc::CoreLifecycleState::kCreated ||
         state == wc::CoreLifecycleState::kStopped ||
         state == wc::CoreLifecycleState::kDestroyed) {
         if (core->loop_thread.joinable()) {
-            core->loop_thread.join();
+            core->stop_in_progress = true;
+            std::thread thread_to_join = std::move(core->loop_thread);
+            life_lock.unlock();
+            thread_to_join.join();
+            life_lock.lock();
             core->loop_thread_id.store(std::thread::id{}, std::memory_order_release);
+            core->stop_in_progress = false;
+            core->lifecycle_cv.notify_all();
         }
         return;
     }
 
+    core->stop_in_progress = true;
     {
         std::lock_guard<std::mutex> push_lock(core->cmd_push_mtx);
         core->lifecycle_state.store(wc::CoreLifecycleState::kStopping,
@@ -1100,13 +1121,18 @@ WC_EXPORT void wc_stop(wc_core_t* core) {
         core->wakeup.notify();
     }
 
-    if (core->loop_thread.joinable()) {
-        core->loop_thread.join();
+    std::thread thread_to_join = std::move(core->loop_thread);
+    life_lock.unlock();
+    if (thread_to_join.joinable()) {
+        thread_to_join.join();
     }
+    life_lock.lock();
     core->loop_thread_id.store(std::thread::id{}, std::memory_order_release);
     core->running.store(false, std::memory_order_release);
     core->lifecycle_state.store(wc::CoreLifecycleState::kStopped,
                                 std::memory_order_release);
+    core->stop_in_progress = false;
+    core->lifecycle_cv.notify_all();
 }
 
 WC_EXPORT wc_status_t wc_set_native_window(wc_core_t* core,
@@ -1238,6 +1264,10 @@ WC_EXPORT wc_status_t wc_post_input(wc_core_t* core, const wc_input_event_t* ev)
     if (core == nullptr || ev == nullptr) {
         return WC_ERR_INVALID_ARG;
     }
+    if (core->lifecycle_state.load(std::memory_order_acquire) !=
+        wc::CoreLifecycleState::kRunning) {
+        return WC_ERR_STATE;
+    }
     {
         std::lock_guard<std::mutex> lock(core->input_push_mtx);
         if (!core->input_ring.push(*ev)) {
@@ -1251,6 +1281,10 @@ WC_EXPORT wc_status_t wc_post_input(wc_core_t* core, const wc_input_event_t* ev)
 WC_EXPORT wc_status_t wc_post_text_utf8(wc_core_t* core, const char* utf8, size_t len) {
     if (core == nullptr || (utf8 == nullptr && len > 0)) {
         return WC_ERR_INVALID_ARG;
+    }
+    if (core->lifecycle_state.load(std::memory_order_acquire) !=
+        wc::CoreLifecycleState::kRunning) {
+        return WC_ERR_STATE;
     }
     if (len == 0U) {
         return WC_OK;
@@ -1274,6 +1308,10 @@ WC_EXPORT wc_status_t wc_post_clipboard_utf8(wc_core_t* core,
                                    size_t len) {
     if (core == nullptr || (utf8 == nullptr && len > 0)) {
         return WC_ERR_INVALID_ARG;
+    }
+    if (core->lifecycle_state.load(std::memory_order_acquire) !=
+        wc::CoreLifecycleState::kRunning) {
+        return WC_ERR_STATE;
     }
     {
         std::lock_guard<std::mutex> lock(core->text_queue_mtx);
