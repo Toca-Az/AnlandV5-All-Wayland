@@ -3,19 +3,11 @@ package com.wayshim.consumer;
 import android.Manifest;
 import android.app.Activity;
 import android.app.ActivityManager;
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.hardware.display.DisplayManager;
 import android.content.SharedPreferences;
-import android.media.AudioAttributes;
-import android.media.AudioFocusRequest;
-import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -23,22 +15,14 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Display;
-import android.view.Gravity;
-import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
-import android.view.PointerIcon;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
-import android.view.WindowInsets;
-import android.view.WindowInsetsController;
 import android.view.WindowManager;
-import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
-
-import java.nio.charset.StandardCharsets;
 
 public class MainActivity extends Activity
         implements SurfaceHolder.Callback, ImmersiveMode.Host, Native.ActivityCallbacks {
@@ -63,6 +47,28 @@ public class MainActivity extends Activity
     static final String KEY_AUDIO_KEEPALIVE = AppSettingsStore.KEY_AUDIO_KEEPALIVE;
     private final MainActivityLayoutHelper mLayoutHelper = new MainActivityLayoutHelper();
     private final MainActivityMediaHelper mMediaHelper = new MainActivityMediaHelper();
+    private final MainActivityOverlayHelper mOverlayHelper = new MainActivityOverlayHelper(
+            new MainActivityOverlayHelper.Host() {
+                @Override public Activity getActivity() { return MainActivity.this; }
+                @Override public Native getNative() { return MainActivity.this.getNative(); }
+                @Override public Clipboard getClipboard() { return MainActivity.this.getClipboard(); }
+                @Override public AppSettingsStore getSettingsStore() { return settingsStore; }
+                @Override public DisplaySessionController getSessionController() { return sessionController; }
+                @Override public InputBridgeController getInputBridge() { return inputBridge; }
+                @Override public CapturedPointerController getPointerController() { return pointerController; }
+                @Override public KeyInputDispatcher getKeyDispatcher() { return keyDispatcher; }
+                @Override public GrabbedTouchRouter getGrabbedTouchRouter() { return grabbedTouchRouter; }
+                @Override public MainActivityLayoutHelper getLayoutHelper() { return mLayoutHelper; }
+                @Override public boolean isSurfaceReady() { return surfaceReady; }
+                @Override public void relayout() { MainActivity.this.relayout(); }
+                @Override public boolean onActivityTouchEvent(MotionEvent event) {
+                    return MainActivity.this.onTouchEvent(event);
+                }
+                @Override public boolean onActivityGenericMotionEvent(MotionEvent event) {
+                    return MainActivity.this.onGenericMotionEvent(event);
+                }
+                @Override public void stopNativePipeline() { MainActivity.this.stopNativePipeline(); }
+            });
     static final String EXTRA_SOCKET_PATH = "socket_path";
     static final String EXTRA_WINDOW_NAME = "window_name";
     static final String EXTRA_CONTAINER_ID = "container_id";
@@ -100,7 +106,6 @@ public class MainActivity extends Activity
     private String mRegisteredSocket = null;
     private static final String KEY_KEEPALIVE_GUIDE_SHOWN = AppSettingsStore.KEY_KEEPALIVE_GUIDE_SHOWN;
     private static final String KEY_AUTO_STRETCH = AppSettingsStore.KEY_AUTO_STRETCH;
-    private com.wayshim.consumer.hud.HudOverlayView mHudOverlay;
     private FrameLayout mRoot;    // content root, host of the HUD overlay
     // Cached "immersive_hud_touch" preference: read once per session instead of
     // once per evdev frame.
@@ -130,7 +135,7 @@ public class MainActivity extends Activity
                 @Override public ImmersiveInputController getImmersive() { return immersive; }
                 @Override public Clipboard getClipboard() { return MainActivity.this.getClipboard(); }
                 @Override public com.wayshim.consumer.hud.HudOverlayView getHudOverlay() {
-                    return mHudOverlay;
+                    return mOverlayHelper.getHudOverlay();
                 }
                 @Override public View getRootView() { return mRoot; }
                 @Override public void switchSessionIfNeeded() {
@@ -158,12 +163,6 @@ public class MainActivity extends Activity
                     MainActivity.this.runOnUiThread(action);
                 }
             });
-    private float mDensity = 1f;
-    // Layout JSON the current bar was built from; used to detect edits on resume.
-
-    // ADDED: VirtualKeyboardView instance
-    private VirtualKeyboardView virtualKeyboardView;
-
     // ==================== 触摸板相关设置 ====================
     public static final String KEY_TOUCHPAD_MODE = "touchpad_mode";
     public static final String KEY_MOUSE_ACCEL = "mouse_speed"; // 名称仍为 speed，实际控制加速度强度
@@ -335,20 +334,7 @@ public class MainActivity extends Activity
             if (displayFailed || isFinishing() || isDestroyed())
                 return;
             displayFailed = true;
-            Log.e(TAG, "HDR display connection rejected: " + error);
-            stopNativePipeline();
-            View dialogView = android.view.LayoutInflater.from(this).inflate(R.layout.dialog_editorial_info, null);
-            ((android.widget.TextView) dialogView.findViewById(R.id.txt_dialog_title)).setText(R.string.hdr_error_title);
-            ((android.widget.TextView) dialogView.findViewById(R.id.txt_dialog_message)).setText(
-                    error == 1 ? R.string.hdr_error_unsupported : R.string.hdr_error_surface);
-            android.widget.Button ok = dialogView.findViewById(R.id.btn_dialog_primary);
-            ok.setText(android.R.string.ok);
-            android.app.AlertDialog dialog = EditorialUi.showDialog(this, dialogView, 440, 0);
-            dialog.setCancelable(false);
-            ok.setOnClickListener(v -> {
-                dialog.dismiss();
-                finish();
-            });
+            mOverlayHelper.showDisplayErrorDialog(error);
         });
     }
 
@@ -517,218 +503,10 @@ public class MainActivity extends Activity
         // the system auto-panning the fullscreen window.
         getWindow().setDecorFitsSystemWindows(false);
 
-        surfaceView = new SurfaceView(this);
-        // Give the content view an explicit focus target. Pointer-captured events
-        // are routed along the focused-view path; the root override below then
-        // intercepts them before the focused child handles them.
-        surfaceView.setFocusable(true);
-        surfaceView.setFocusableInTouchMode(true);
-
-        // Pointer-captured mouse/touchpad events are dispatched by ViewRootImpl to the
-        // focused view hierarchy, not to Activity.onGenericMotionEvent(). Intercept
-        // them at the root before they are routed to the hidden IME or any overlay;
-        // this keeps capture working even while the soft keyboard owns focus.
-        FrameLayout root = new FrameLayout(this) {
-            @Override
-            public boolean dispatchTouchEvent(MotionEvent event) {
-                if (!TabletBridge.containsTabletPointer(event))
-                    return super.dispatchTouchEvent(event);
-
-                // HUD children otherwise receive stylus DOWN first and can
-                // turn it into a mouse click. Route the pen at the window edge,
-                // then let only the remaining finger pointers reach the views.
-                inputBridge.tabletBridge.handleTabletMotionEvent(event);
-                MotionEvent fingers = TabletBridge.filterTabletPointers(event, false);
-                if (fingers == null)
-                    return true;
-                try {
-                    if (!super.dispatchTouchEvent(fingers))
-                        MainActivity.this.onTouchEvent(fingers);
-                    return true;
-                } finally {
-                    fingers.recycle();
-                }
-            }
-
-            @Override
-            public boolean dispatchGenericMotionEvent(MotionEvent event) {
-                if (!TabletBridge.containsTabletPointer(event))
-                    return super.dispatchGenericMotionEvent(event);
-
-                // Hover and button samples can be consumed by a HUD child just
-                // like touch DOWN; deliver the pen first at the window edge.
-                inputBridge.tabletBridge.handleTabletMotionEvent(event);
-                MotionEvent fingers = TabletBridge.filterTabletPointers(event, false);
-                if (fingers == null)
-                    return true;
-                try {
-                    if (!super.dispatchGenericMotionEvent(fingers))
-                        MainActivity.this.onGenericMotionEvent(fingers);
-                    return true;
-                } finally {
-                    fingers.recycle();
-                }
-            }
-
-            @Override
-            public boolean dispatchCapturedPointerEvent(MotionEvent event) {
-                if (pointerController.handleCapturedPointerEvent(event))
-                    return true;
-                return super.dispatchCapturedPointerEvent(event);
-            }
-
-            @Override
-            public void dispatchPointerCaptureChanged(boolean hasCapture) {
-                super.dispatchPointerCaptureChanged(hasCapture);
-                inputBridge.onPointerCaptureChanged(hasCapture);
-            }
-        };
-        root.addView(surfaceView, new FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.MATCH_PARENT));
-
-        mRoot = root;
-        mDensity = getResources().getDisplayMetrics().density;
-
-        SharedPreferences hudPrefs = settingsStore.raw();
-        mHudOverlay = new com.wayshim.consumer.hud.HudOverlayView(this, hudPrefs,
-                new com.wayshim.consumer.hud.HudOverlayView.HudHost() {
-            @Override public void sendKey(int action, int evdevCode) {
-                Native n = getNative();
-                if (n != null) n.sendKey(action, evdevCode);
-            }
-            @Override public void sendTextInput(byte[] utf8) {
-                Native n = getNative();
-                if (n != null) n.sendTextInput(utf8);
-            }
-            @Override public void sendMouseMotion(float dx, float dy) {
-                pointerController.sendCapturedTouchpadMotion(dx, dy);
-            }
-            @Override public void sendMouseButton(int button, boolean pressed) {
-                Native n = getNative();
-                if (n != null) n.sendMouseButton(button, pressed);
-            }
-
-            @Override public void sendMouseScroll(int axis, float value) {
-                Native n = getNative();
-                if (n != null) n.sendMouseScroll(axis, value);
-            }
-            @Override public void toggleVirtualKeyboard() {
-                MainActivity.this.toggleVirtualKeyboard();
-            }
-            @Override public void openSettings() {
-                startActivity(new Intent(MainActivity.this, SettingsActivity.class));
-            }
-            @Override public void pushClipboardToRemote() {
-                keyDispatcher.pushClipboardToRemote();
-            }
-            @Override public void pullClipboardFromRemote() {
-                keyDispatcher.pullClipboardFromRemote();
-            }
-            @Override public void onLayoutSaved() {
-                if (mRoot != null) relayout();
-            }
-            @Override public boolean isNativeReady() {
-                return getNative() != null && surfaceReady;
-            }
-            @Override public void onEditModeExited() {}
-        });
-        root.addView(mHudOverlay, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT));
-        mHudOverlay.post(() -> {
-            if (mHudOverlay != null) mHudOverlay.rebuildActiveLayout();
-        });
-
-        // ADDED: Create VirtualKeyboardView (hidden initially)
-        virtualKeyboardView = new VirtualKeyboardView(this);
-        virtualKeyboardView.setVisibility(View.GONE);
-        // Hiding the keyboard hands the floating layer back to the HUD.
-        virtualKeyboardView.setOnDismissListener(this::applyHudVisibility);
-        virtualKeyboardView.setOnKeyEventListener(new VirtualKeyboardView.OnKeyEventListener() {
-            @Override
-            public void onKeyDown(int scanCode) {
-                Native n = getNative();
-                if (n != null) n.sendKey(0, scanCode);
-            }
-            @Override
-            public void onKeyUp(int scanCode) {
-                Native n = getNative();
-                if (n != null) n.sendKey(1, scanCode);
-            }
-            @Override
-            public void onTextInput(String text) {
-                Native n = getNative();
-                if (n != null && text != null && !text.isEmpty()) {
-                    n.sendTextInput(text.getBytes(StandardCharsets.UTF_8));
-                }
-            }
-            @Override
-            public void onScroll(float dy) {
-                Native n = getNative();
-                if (n != null) n.sendMouseScroll(0, -dy * 0.5f);
-            }
-            @Override
-            public void onClipboardPush() {
-                Clipboard cb = getClipboard();
-                if (cb != null && cb.forcePushClipboard()) {
-                    EditorialUi.showToast(MainActivity.this, R.string.hud_clip_pushed);
-                } else {
-                    EditorialUi.showToast(MainActivity.this, R.string.hud_clip_empty);
-                }
-            }
-            @Override
-            public void onClipboardPull() {
-                Clipboard cb = getClipboard();
-                if (cb != null && cb.applyRemoteClipboard()) {
-                    EditorialUi.showToast(MainActivity.this, R.string.hud_clip_pulled);
-                } else {
-                    EditorialUi.showToast(MainActivity.this, R.string.hud_clip_remote_empty);
-                }
-            }
-        });
-        // Add to root with no gravity – we will position manually.
-        root.addView(virtualKeyboardView, new FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.NO_GRAVITY
-        ));
-        // Reposition the virtual keyboard when the root layout size changes
-        // (e.g. freeform / small-window mode resize).
-        root.addOnLayoutChangeListener((v, left, top, right, bottom,
-                oldLeft, oldTop, oldRight, oldBottom) -> {
-            int newW = right - left;
-            int newH = bottom - top;
-            int oldW = oldRight - oldLeft;
-            int oldH = oldBottom - oldTop;
-            Log.d("VirtualKeyboard", "root layout changed: " + newW + "x" + newH
-                    + " (was " + oldW + "x" + oldH + ")");
-            if (newW != oldW || newH != oldH) {
-                relayout();
-                if (surfaceReady && getNative() != null && surfaceView != null && sessionController != null) {
-                    v.post(sessionController::syncScreenSizeToSurface);
-                }
-                if (virtualKeyboardView != null
-                        && virtualKeyboardView.getVisibility() == View.VISIBLE) {
-                    positionVirtualKeyboard();
-                }
-            }
-        });
-        // Positioning happens lazily the first time the keyboard is shown
-        // (see toggleVirtualKeyboard). Positioning it here would spin forever:
-        // the view starts GONE and a GONE view is never measured.
-
-        setContentView(root);
-        // Establish a focused descendant after attachment so the DecorView routes
-        // captured-pointer events through our content root.
-        surfaceView.requestFocus();
+        mOverlayHelper.buildContentView();
+        mRoot = mOverlayHelper.getRoot();
+        surfaceView = mOverlayHelper.getSurfaceView();
         surfaceView.getHolder().addCallback(this);
-
-        root.setOnApplyWindowInsetsListener((v, insets) -> {
-            if (mHudOverlay != null) mHudOverlay.applySystemInsets(insets);
-            relayout();
-            return v.onApplyWindowInsets(insets);
-        });
 
         setupFullscreen();
         setupCursorHiding();
@@ -744,46 +522,10 @@ public class MainActivity extends Activity
         // Requesting capture before the window is attached is a no-op. The post
         // below covers the initial attach; onWindowFocusChanged() retries after a
         // focus transition (including returning from Settings).
-        root.post(pointerController::syncPointerCapture);
+        mRoot.post(pointerController::syncPointerCapture);
 
         registerWindow();
-        ensureBackgroundWhitelistAndGuide();
-    }
-
-    private void ensureBackgroundWhitelistAndGuide() {
-        final String pkg = getPackageName();
-        Thread worker = new Thread(() -> {
-            String quotedPkg = SuCommand.shellQuote(pkg);
-            String cmd = "dumpsys deviceidle whitelist +" + quotedPkg
-                    + "; cmd appops set " + quotedPkg + " RUN_ANY_IN_BACKGROUND allow"
-                    + "; cmd appops set " + quotedPkg + " RUN_IN_BACKGROUND allow";
-            SuCommand.CommandResult res = new SuCommand.SuRunner().run(cmd, 4000L);
-            if (res.unavailable || res.timedOut || res.exitCode != 0) {
-                Log.w(TAG, "su background whitelist failed: exit=" + res.exitCode
-                        + " unavail=" + res.unavailable + " err=" + res.stderr);
-            } else {
-                Log.i(TAG, "su background whitelist applied for " + pkg);
-            }
-            lifecycleHandler.post(this::maybeShowKeepaliveGuide);
-        }, "wayshim-su-whitelist");
-        worker.setDaemon(true);
-        worker.start();
-    }
-
-    private void maybeShowKeepaliveGuide() {
-        if (isFinishing() || isDestroyed()) {
-            return;
-        }
-        if (sessionController != null) sessionController.switchSessionIfNeeded();
-        if (settingsStore.isKeepaliveGuideShown()) {
-            return;
-        }
-        SettingsActivity.showKeepaliveGuideDialog(this, () ->
-                settingsStore.setKeepaliveGuideShown(true));
-    }
-
-    private void positionVirtualKeyboard() {
-        mLayoutHelper.positionVirtualKeyboard(virtualKeyboardView, mRoot, mDensity);
+        mOverlayHelper.ensureBackgroundWhitelistAndGuide(lifecycleHandler);
     }
 
     private void setupFullscreen() {
@@ -883,11 +625,7 @@ public class MainActivity extends Activity
         // Pick up a Keyboard-floating toggle made in Settings: update the bar's
         // backdrop and re-run the layout so the surface margin tracks the new mode.
         refreshHudOverlay();
-        if (virtualKeyboardView != null) {
-            virtualKeyboardView.refreshKeyboardPreferences();
-            if (virtualKeyboardView.getVisibility() == View.VISIBLE)
-                virtualKeyboardView.post(this::positionVirtualKeyboard);
-        }
+        mOverlayHelper.onResumeVirtualKeyboard();
         sessionController.switchSessionIfNeeded();
         sessionController.syncDisplayPreferences();
         relayout();
@@ -1110,29 +848,7 @@ public class MainActivity extends Activity
         super.onConfigurationChanged(newConfig);
         updateDisplayRotation();
         setupFullscreen();
-        if (mRoot != null) {
-            mRoot.post(() -> {
-                WindowInsets insets = mRoot.getRootWindowInsets();
-                if (insets != null && mHudOverlay != null) {
-                    mHudOverlay.applySystemInsets(insets);
-                }
-                relayout();
-                inputBridge.updateTouchpadBounds(null);
-                if (mHudOverlay != null)
-                    mHudOverlay.rebuildActiveLayout();
-                if (virtualKeyboardView != null)
-                    virtualKeyboardView.updateScreenSize();
-                if (virtualKeyboardView != null
-                        && virtualKeyboardView.getVisibility() == View.VISIBLE) {
-                    positionVirtualKeyboard();
-                }
-            });
-            if (sessionController != null) {
-                mRoot.postDelayed(sessionController::syncScreenSizeToSurface, 400L);
-            }
-        } else {
-            relayout();
-        }
+        mOverlayHelper.handleConfigurationChanged();
     }
 
     @Override
@@ -1142,72 +858,19 @@ public class MainActivity extends Activity
         if (!isInMultiWindowMode) {
             setupFullscreen();
         }
-        if (mRoot != null) {
-            mRoot.post(() -> {
-                WindowInsets insets = mRoot.getRootWindowInsets();
-                if (insets != null && mHudOverlay != null) {
-                    mHudOverlay.applySystemInsets(insets);
-                }
-                relayout();
-            });
-            if (sessionController != null) {
-                mRoot.postDelayed(sessionController::syncScreenSizeToSurface, 200L);
-            }
-        } else {
-            relayout();
-        }
+        mOverlayHelper.handleMultiWindowModeChanged();
     }
 
     private void refreshHudOverlay() {
-        if (mHudOverlay == null) return;
-        mHudOverlay.loadProfile();
-        mHudOverlay.rebuildActiveLayout();
-        applyHudVisibility();
+        mOverlayHelper.refreshHudOverlay();
     }
 
-    /**
-     * The floating keyboard gets its own HUD layer instead of burying the main
-     * one: while the keyboard is up the overlay switches to the keyboard layout,
-     * which holds whatever the user put next to the keys (modifiers, arrows, …)
-     * and is empty until they add something.
-     */
     private void applyHudVisibility() {
-        if (mHudOverlay == null) return;
-        boolean keyboardUp = virtualKeyboardView != null
-                && virtualKeyboardView.getVisibility() == View.VISIBLE;
-        if (sessionController != null) sessionController.switchSessionIfNeeded();
-        boolean wantHud = settingsStore.isUseHudOverlay();
-        mHudOverlay.setLayer(keyboardUp
-                ? com.wayshim.consumer.hud.HudOverlayView.LAYER_KEYBOARD
-                : com.wayshim.consumer.hud.HudOverlayView.LAYER_HUD);
-        int next = wantHud ? View.VISIBLE : View.GONE;
-        if (next == View.GONE && mHudOverlay.getVisibility() != View.GONE) {
-            grabbedTouchRouter.cancelOverlayTouches();
-        }
-        mHudOverlay.setVisibility(next);
+        mOverlayHelper.applyHudVisibility();
     }
 
     private void relayout() {
         mLayoutHelper.relayout(surfaceView, mRoot, sessionController);
-    }
-
-    private void toggleVirtualKeyboard() {
-        if (virtualKeyboardView == null) return;
-        if (virtualKeyboardView.getVisibility() == View.VISIBLE) {
-            virtualKeyboardView.hideWithAnimation(null);
-            return;
-        }
-
-        virtualKeyboardView.updateScreenSize();
-        virtualKeyboardView.bringToFront();
-        positionVirtualKeyboard();
-        virtualKeyboardView.showWithAnimation();
-        applyHudVisibility();
-
-        InputMethodManager imm = getSystemService(InputMethodManager.class);
-        if (imm != null && getCurrentFocus() != null) {
-            imm.hideSoftInputFromWindow(getCurrentFocus().getWindowToken(), 0);
-        }
     }
 
     // ---- ImmersiveMode.Host ----
@@ -1285,11 +948,7 @@ public class MainActivity extends Activity
     }
 
     private boolean isOverlayControlAt(float x, float y) {
-        if (mHudOverlay != null && mHudOverlay.isControlAt(x, y)) return true;
-        View kb = virtualKeyboardView;
-        return kb != null && kb.getVisibility() == View.VISIBLE
-                && x >= kb.getX() && y >= kb.getY()
-                && x < kb.getX() + kb.getWidth() && y < kb.getY() + kb.getHeight();
+        return mOverlayHelper.isOverlayControlAt(x, y);
     }
 
     @Override

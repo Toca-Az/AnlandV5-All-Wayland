@@ -29,8 +29,13 @@ endif()
 
 add_library(wayshim_consumer SHARED
     native_consumer.c
+    native_callbacks.c
+    native_topapp.c
+    native_input_jni.c
     native_audio.c
     camera_service.c
+    camera_capture.c
+    camera_transport.c
     clipboard_bridge.c
     socket_utils.c
 )

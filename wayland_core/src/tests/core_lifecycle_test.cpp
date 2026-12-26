@@ -313,7 +313,8 @@ bool test_concurrent_stop_and_unwatch() noexcept {
     auto watch_cb = [](int fd, uint32_t /*mask*/, void* userdata) noexcept {
         auto* ws = static_cast<WatchState*>(userdata);
         char buf[16];
-        (void)::read(fd, buf, sizeof(buf));
+        const ssize_t n = ::read(fd, buf, sizeof(buf));
+        (void)n;
         if (ws->freed.load(std::memory_order_acquire)) {
             ws->uaf_detected.store(true, std::memory_order_release);
         }
@@ -345,7 +346,14 @@ bool test_concurrent_stop_and_unwatch() noexcept {
             return false;
         }
         const char byte = 'x';
-        (void)::write(pipes[1], &byte, 1);
+        if (::write(pipes[1], &byte, 1) != 1) {
+            wc_unwatch_fd(core, watch);
+            ::close(pipes[0]);
+            ::close(pipes[1]);
+            wc_stop(core);
+            wc_destroy(core);
+            return false;
+        }
 
         std::thread stopper([core]() noexcept { wc_stop(core); });
         std::thread unwatcher([core, watch, &ws]() noexcept {
