@@ -60,10 +60,14 @@ wc_status_t wc_update_watch_fd(wc_core_t *core,
     return WC_OK;
 }
 
+static int g_double_unwatch = 0;
+
 void wc_unwatch_fd(wc_core_t *core, wc_fd_watch_t *watch)
 {
     (void)core;
     if (watch) {
+        if (!watch->active)
+            g_double_unwatch++;
         watch->active = 0;
         watch->fd = -1;
         watch->cb = NULL;
@@ -265,6 +269,16 @@ int main(void)
     pump_core(&core, 4);
     CHECK(ctx.disconnected == 1, "oversized frame disconnects client");
     close(cfd);
+
+    /* Stopping while a client is connected unwatches cleanly with no double-unwatch */
+    int cfd2 = connect_client(sock_path);
+    CHECK(cfd2 >= 0, "second client connects before stop");
+    pump_core(&core, 4);
+    CHECK(ctx.connected == 2, "second on_connected fired");
+    clipboard_bridge_stop(b);
+    CHECK(ctx.disconnected == 2, "on_disconnected fired once on stop");
+    CHECK(g_double_unwatch == 0, "no double wc_unwatch_fd calls");
+    close(cfd2);
 
     clipboard_bridge_destroy(b);
     unlink(sock_path);

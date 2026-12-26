@@ -2,6 +2,8 @@ package com.wayshim.consumer;
 
 import android.app.ActivityManager;
 import android.content.AttributionSource;
+import android.content.Context;
+import android.net.Uri;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
@@ -107,6 +109,26 @@ public final class WayshimRootHost {
     }
 
     private static Bundle callHostProvider(String authority, String token, Bundle extras) throws Exception {
+        try {
+            return callHostProviderDirect(authority, token, extras);
+        } catch (NoSuchMethodException | NoSuchFieldException | IllegalAccessException e) {
+            Log.w(TAG, "Direct ContentProvider reflection failed; falling back to ContentResolver.call", e);
+            return callHostProviderViaResolver(authority, token, extras);
+        }
+    }
+
+    private static Bundle callHostProviderViaResolver(String authority, String token, Bundle extras) throws Exception {
+        Class<?> at = Class.forName("android.app.ActivityThread");
+        Object thread = at.getMethod("systemMain").invoke(null);
+        Context sysCtx = (Context) at.getMethod("getSystemContext").invoke(thread);
+        return sysCtx.getContentResolver().call(
+                Uri.parse("content://" + authority),
+                WayshimHostProvider.METHOD_REGISTER_HOST,
+                token,
+                extras);
+    }
+
+    private static Bundle callHostProviderDirect(String authority, String token, Bundle extras) throws Exception {
         Method getService = ActivityManager.class.getMethod("getService");
         Object am = getService.invoke(null);
         IBinder amToken = new Binder();

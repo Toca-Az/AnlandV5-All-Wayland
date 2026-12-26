@@ -81,10 +81,18 @@ static void clear_tx_buffers(struct clipboard_bridge *b)
 
 static void update_client_watch_mask(struct clipboard_bridge *b, uint32_t want_mask)
 {
-    if (!b->client_watch || !b->core || b->client_mask == want_mask)
+    if (!b || !b->core)
         return;
-    if (wc_update_watch_fd(b->core, b->client_watch, want_mask) == WC_OK) {
+    pthread_mutex_lock(&b->tx_lock);
+    bool is_running = b->running;
+    wc_fd_watch_t *cw = b->client_watch;
+    bool need_update = is_running && cw != NULL && b->client_mask != want_mask;
+    if (need_update) {
         b->client_mask = want_mask;
+    }
+    pthread_mutex_unlock(&b->tx_lock);
+    if (need_update) {
+        (void)wc_update_watch_fd(b->core, cw, want_mask);
     }
 }
 
@@ -93,16 +101,18 @@ static void disconnect_client(struct clipboard_bridge *b)
     if (!b)
         return;
     pthread_mutex_lock(&b->tx_lock);
+    wc_fd_watch_t *watch_to_remove = b->client_watch;
+    b->client_watch = NULL;
     int fd_to_close = b->client_fd;
     bool was_connected = (fd_to_close >= 0);
     b->client_fd = -1;
+    b->client_mask = 0;
+    wc_core_t *core = b->core;
     pthread_mutex_unlock(&b->tx_lock);
 
-    if (b->client_watch && b->core) {
-        wc_unwatch_fd(b->core, b->client_watch);
-        b->client_watch = NULL;
+    if (watch_to_remove && core) {
+        wc_unwatch_fd(core, watch_to_remove);
     }
-    b->client_mask = 0;
     if (fd_to_close >= 0) {
         close(fd_to_close);
     }
@@ -297,11 +307,22 @@ static void on_clip_listen_event(int fd, uint32_t mask, void *userdata)
     disconnect_client(b);
     pthread_mutex_lock(&b->tx_lock);
     b->client_fd = cfd;
-    pthread_mutex_unlock(&b->tx_lock);
     b->client_mask = WC_EVENT_READABLE;
-    b->client_watch = wc_watch_fd(b->core, cfd, WC_EVENT_READABLE,
-                                  on_clip_client_event, b);
-    if (!b->client_watch) {
+    pthread_mutex_unlock(&b->tx_lock);
+    wc_fd_watch_t *w = wc_watch_fd(b->core, cfd, WC_EVENT_READABLE,
+                                   on_clip_client_event, b);
+    if (!w) {
+        disconnect_client(b);
+        return;
+    }
+    pthread_mutex_lock(&b->tx_lock);
+    bool accept_ok = b->running && b->client_fd == cfd;
+    if (accept_ok) {
+        b->client_watch = w;
+    }
+    pthread_mutex_unlock(&b->tx_lock);
+    if (!accept_ok) {
+        wc_unwatch_fd(b->core, w);
         disconnect_client(b);
         return;
     }
@@ -386,12 +407,19 @@ void clipboard_bridge_stop(clipboard_bridge *b)
     b->running = false;
     pthread_mutex_unlock(&b->tx_lock);
 
-    /* Unwatch listen & wake first so the event loop cannot accept a new client
-     * or race with disconnect_client() freeing rx_buf / closing client_fd. */
+    /* Unwatch listen first (stops new accepts), atomically steal client_watch,
+     * and unwatch wake_watch last as an event-loop barrier before closing FDs. */
     if (b->core) {
         if (b->listen_watch) {
             wc_unwatch_fd(b->core, b->listen_watch);
             b->listen_watch = NULL;
+        }
+        pthread_mutex_lock(&b->tx_lock);
+        wc_fd_watch_t *cw = b->client_watch;
+        b->client_watch = NULL;
+        pthread_mutex_unlock(&b->tx_lock);
+        if (cw) {
+            wc_unwatch_fd(b->core, cw);
         }
         if (b->wake_watch) {
             wc_unwatch_fd(b->core, b->wake_watch);

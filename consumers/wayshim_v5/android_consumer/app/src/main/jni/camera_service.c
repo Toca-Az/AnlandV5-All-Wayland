@@ -1433,10 +1433,18 @@ int camera_service_init(void)
     if (g_cam.ready)
         return 0;                    /* idempotent */
 
+    pthread_mutex_lock(&s_cam_sock_lock);
+    wc_core_t *saved_core = g_cam.core;
+    pthread_mutex_unlock(&s_cam_sock_lock);
+
     memset(&g_cam, 0, sizeof(g_cam));
     g_cam.listen_fd = -1;
     g_cam.epoll_fd = -1;
     g_cam.wake_efd = -1;
+    pthread_mutex_lock(&s_cam_sock_lock);
+    if (!g_cam.core)
+        g_cam.core = saved_core;
+    pthread_mutex_unlock(&s_cam_sock_lock);
     pthread_mutex_init(&g_cam.clients_lock, NULL);
     pthread_cond_init(&g_cam.clients_cond, NULL);
     pthread_mutex_init(&g_cam.cap_lock, NULL);
@@ -1457,12 +1465,13 @@ int camera_service_init(void)
     pthread_mutex_lock(&s_cam_sock_lock);
     if (s_cam_socket_path[0] != '\0')
         g_cam.listen_fd = open_unix_listener(s_cam_socket_path, SOCK_SEQPACKET, TAG);
+    wc_core_t *attached_core = g_cam.core;
     pthread_mutex_unlock(&s_cam_sock_lock);
 
     atomic_store_explicit(&g_cam.running, true, memory_order_release);
     atomic_store_explicit(&g_cam.ready, true, memory_order_release);
-    if (g_cam.core) {
-        camera_service_attach_core(g_cam.core);
+    if (attached_core) {
+        camera_service_attach_core(attached_core);
         LOGI("camera service initialised (unified wayland_core epoll)");
     } else {
         cam_start_epoll_thread_if_needed();

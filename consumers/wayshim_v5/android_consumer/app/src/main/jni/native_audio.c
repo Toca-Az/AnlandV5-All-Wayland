@@ -55,7 +55,7 @@ struct audio_bridge {
     wc_fd_watch_t *wake_watch;
     wc_fd_watch_t *idle_watch;
     wc_fd_watch_t *listen_watch;
-    wc_fd_watch_t *client_watch;
+    _Atomic(wc_fd_watch_t *) client_watch;
 
     AAudioStream *play;   /* output: desktop -> speaker */
     AAudioStream *rec;    /* input:  mic -> producer    */
@@ -649,9 +649,9 @@ static void audio_disconnect_client(struct audio_bridge *b)
     if (!b)
         return;
     atomic_store_explicit(&b->active_fd, -1, memory_order_release);
-    if (b->client_watch && b->core) {
-        wc_unwatch_fd(b->core, b->client_watch);
-        b->client_watch = NULL;
+    wc_fd_watch_t *cw = atomic_exchange_explicit(&b->client_watch, NULL, memory_order_acq_rel);
+    if (cw && b->core) {
+        wc_unwatch_fd(b->core, cw);
     }
     atomic_store_explicit(&b->mic_active, false, memory_order_release);
     bool was_mic_started = b->mic_started;
@@ -816,11 +816,12 @@ static void on_audio_listen_event(int fd, uint32_t mask, void *userdata)
     audio_disconnect_client(b);
     b->client_fd = cfd;
     atomic_store_explicit(&b->active_fd, cfd, memory_order_release);
-    b->client_watch = wc_watch_fd(b->core, cfd, WC_EVENT_READABLE, on_audio_client_event, b);
-    if (!b->client_watch) {
+    wc_fd_watch_t *w = wc_watch_fd(b->core, cfd, WC_EVENT_READABLE, on_audio_client_event, b);
+    if (!w) {
         audio_disconnect_client(b);
         return;
     }
+    atomic_store_explicit(&b->client_watch, w, memory_order_release);
     LOGI("independent audio client connected (fd=%d)", cfd);
     audio_ensure_streams(b);
     audio_announce_formats(b);
@@ -837,6 +838,7 @@ audio_bridge *audio_create(void)
     b->listen_fd = -1;
     b->client_fd = -1;
     atomic_init(&b->active_fd, -1);
+    atomic_init(&b->client_watch, NULL);
     pthread_mutex_init(&b->wake_lock, NULL);
     b->wake_efd = -1;
     b->idle_tfd = -1;
@@ -902,11 +904,16 @@ void audio_stop(audio_bridge *b)
     if (!b || !atomic_exchange_explicit(&b->running, false, memory_order_acq_rel))
         return;
 
-    /* 1. Unwatch all epoll sources first so loop callbacks stop completely. */
+    /* 1. Unwatch listen first, atomically steal client_watch, then unwatch
+     *    idle & wake last as an event-loop barrier before closing streams/FDs. */
     if (b->core) {
         if (b->listen_watch) {
             wc_unwatch_fd(b->core, b->listen_watch);
             b->listen_watch = NULL;
+        }
+        wc_fd_watch_t *cw = atomic_exchange_explicit(&b->client_watch, NULL, memory_order_acq_rel);
+        if (cw) {
+            wc_unwatch_fd(b->core, cw);
         }
         if (b->idle_watch) {
             wc_unwatch_fd(b->core, b->idle_watch);
@@ -915,10 +922,6 @@ void audio_stop(audio_bridge *b)
         if (b->wake_watch) {
             wc_unwatch_fd(b->core, b->wake_watch);
             b->wake_watch = NULL;
-        }
-        if (b->client_watch) {
-            wc_unwatch_fd(b->core, b->client_watch);
-            b->client_watch = NULL;
         }
         b->core = NULL;
     }
