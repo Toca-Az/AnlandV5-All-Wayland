@@ -28,6 +28,10 @@ final class WayshimHostClient {
     private static final long CONNECT_TIMEOUT_MS = 3000L;
     private static final long RETRY_COOLDOWN_MS = 5000L;
 
+    interface HostDeathListener {
+        void onHostDied();
+    }
+
     static final class CallbackTargets {
         volatile Runnable stateTarget;
         volatile Native.ActivityCallbacks activityTarget;
@@ -40,10 +44,15 @@ final class WayshimHostClient {
     private static Process hostProcess;
     private static long lastFailureElapsedMs = 0L;
     private static boolean prewarming = false;
+    private static volatile HostDeathListener deathListener;
     private static final LongSparseArray<CallbackTargets> callbackMap = new LongSparseArray<>();
     private static final ClientBinder clientBinder = new ClientBinder();
 
     private WayshimHostClient() {}
+
+    static void setHostDeathListener(HostDeathListener listener) {
+        deathListener = listener;
+    }
 
     static void prewarmAsync(Context context) {
         if (context == null) return;
@@ -167,6 +176,10 @@ final class WayshimHostClient {
         }
         for (Native.ActivityCallbacks act : targets) {
             act.onFallback();
+        }
+        HostDeathListener listener = deathListener;
+        if (listener != null) {
+            listener.onHostDied();
         }
     }
 

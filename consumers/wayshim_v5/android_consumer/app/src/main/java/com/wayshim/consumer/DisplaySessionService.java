@@ -81,8 +81,28 @@ public final class DisplaySessionService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        WayshimHostClient.setHostDeathListener(() -> mainHandler.post(this::recoverFromHostDeath));
         Native.initHostContext(getApplicationContext(), new AppSettingsStore(this).isUseRoot());
         startContainersObserver();
+    }
+
+    private void recoverFromHostDeath() {
+        List<SessionEntry> snapshot;
+        synchronized (sessions) {
+            if (sessions.isEmpty()) {
+                return;
+            }
+            snapshot = new ArrayList<>(sessions.values());
+            sessions.clear();
+        }
+        Log.w(TAG, "Root host died; tearing down " + snapshot.size() + " stale session(s)");
+        for (SessionEntry entry : snapshot) {
+            try {
+                entry.nativeHandle.destroy();
+            } catch (Throwable ignored) {
+            }
+        }
+        notifySessionStateChanged();
     }
 
     @Override

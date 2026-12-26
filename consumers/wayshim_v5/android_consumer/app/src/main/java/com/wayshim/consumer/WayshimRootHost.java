@@ -499,6 +499,28 @@ public final class WayshimRootHost {
                         if (n != null) n.sendTouchFrame();
                         return true;
                     }
+                    case WayshimHostBridge.TX_SEND_TOUCH_BATCH: {
+                        int count = data.readInt();
+                        boolean withFrame = data.readInt() != 0;
+                        if (count > 0 && count <= 64) {
+                            int[] actions = new int[count];
+                            float[] xs = new float[count];
+                            float[] ys = new float[count];
+                            int[] ids = new int[count];
+                            for (int i = 0; i < count; i++) {
+                                actions[i] = data.readInt();
+                                xs[i] = data.readFloat();
+                                ys[i] = data.readFloat();
+                                ids[i] = data.readInt();
+                            }
+                            if (n != null) {
+                                n.sendTouchBatch(actions, xs, ys, ids, count, withFrame);
+                            }
+                        } else if (withFrame && n != null) {
+                            n.sendTouchFrame();
+                        }
+                        return true;
+                    }
                     case WayshimHostBridge.TX_SEND_KEY: {
                         int action = data.readInt();
                         int keycode = data.readInt();

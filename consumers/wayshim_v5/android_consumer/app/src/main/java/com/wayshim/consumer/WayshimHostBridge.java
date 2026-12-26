@@ -2,9 +2,11 @@ package com.wayshim.consumer;
 
 import android.os.IBinder;
 import android.os.Parcel;
-import android.util.LongSparseArray;
 import android.view.Surface;
 import android.view.SurfaceControl;
+
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * Shared Binder transaction codes, Parcel helpers, and chunked payload
@@ -56,6 +58,7 @@ final class WayshimHostBridge {
     static final int TX_SET_AUDIO_LATENCY = IBinder.FIRST_CALL_TRANSACTION + 26;
     static final int TX_SET_AUDIO_KEEPALIVE = IBinder.FIRST_CALL_TRANSACTION + 27;
     static final int TX_SEND_CLIPBOARD_CHUNK = IBinder.FIRST_CALL_TRANSACTION + 28;
+    static final int TX_SEND_TOUCH_BATCH = IBinder.FIRST_CALL_TRANSACTION + 29;
 
     private WayshimHostBridge() {}
 
@@ -69,7 +72,7 @@ final class WayshimHostBridge {
             }
         }
 
-        private final LongSparseArray<Partial> pending = new LongSparseArray<>();
+        private final Map<Long, Partial> pending = new HashMap<>();
 
         synchronized byte[] accept(long transferId, int totalLen, int offset, byte[] chunk) {
             if (chunk == null || totalLen < 0 || totalLen > MAX_CLIPBOARD_BYTES

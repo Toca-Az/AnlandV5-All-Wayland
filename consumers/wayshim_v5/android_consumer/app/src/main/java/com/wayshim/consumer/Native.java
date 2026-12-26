@@ -52,6 +52,8 @@ public final class Native {
         void setScreenSize(int width, int height);
         void sendTouch(int action, float x, float y, int pointerId);
         void sendTouchFrame();
+        void sendTouchBatch(int[] actions, float[] xs, float[] ys, int[] pointerIds,
+                            int count, boolean withFrame);
         void sendKey(int action, int keycode);
         void sendMouseMotion(float x, float y, float dx, float dy);
         void sendMouseButton(int button, boolean pressed);
@@ -118,6 +120,10 @@ public final class Native {
     public void setScreenSize(int width, int height) { transport.setScreenSize(width, height); }
     public void sendTouch(int action, float x, float y, int pointerId) { transport.sendTouch(action, x, y, pointerId); }
     public void sendTouchFrame() { transport.sendTouchFrame(); }
+    public void sendTouchBatch(int[] actions, float[] xs, float[] ys, int[] pointerIds,
+                               int count, boolean withFrame) {
+        transport.sendTouchBatch(actions, xs, ys, pointerIds, count, withFrame);
+    }
     public void sendKey(int action, int keycode) { transport.sendKey(action, keycode); }
     public void sendMouseMotion(float x, float y, float dx, float dy) { transport.sendMouseMotion(x, y, dx, dy); }
     public void sendMouseButton(int button, boolean pressed) { transport.sendMouseButton(button, pressed); }
@@ -164,6 +170,15 @@ public final class Native {
         @Override public void setScreenSize(int w, int h) { nativeSetScreenSize(handle, w, h); }
         @Override public void sendTouch(int a, float x, float y, int id) { nativeSendTouch(handle, a, x, y, id); }
         @Override public void sendTouchFrame() { nativeSendTouchFrame(handle); }
+        @Override public void sendTouchBatch(int[] actions, float[] xs, float[] ys, int[] ids,
+                                             int count, boolean withFrame) {
+            for (int i = 0; i < count; i++) {
+                nativeSendTouch(handle, actions[i], xs[i], ys[i], ids[i]);
+            }
+            if (withFrame) {
+                nativeSendTouchFrame(handle);
+            }
+        }
         @Override public void sendKey(int a, int k) { nativeSendKey(handle, a, k); }
         @Override public void sendMouseMotion(float x, float y, float dx, float dy) { nativeSendMouseMotion(handle, x, y, dx, dy); }
         @Override public void sendMouseButton(int b, boolean p) { nativeSendMouseButton(handle, b, p); }
@@ -321,6 +336,23 @@ public final class Native {
         @Override public void setScreenSize(int w, int h) { transactVoid(WayshimHostBridge.TX_SET_SCREEN_SIZE, false, p -> { p.writeInt(w); p.writeInt(h); }); }
         @Override public void sendTouch(int a, float x, float y, int id) { transactVoid(WayshimHostBridge.TX_SEND_TOUCH, true, p -> { p.writeInt(a); p.writeFloat(x); p.writeFloat(y); p.writeInt(id); }); }
         @Override public void sendTouchFrame() { transactVoid(WayshimHostBridge.TX_SEND_TOUCH_FRAME, true, null); }
+        @Override public void sendTouchBatch(int[] actions, float[] xs, float[] ys, int[] ids,
+                                             int count, boolean withFrame) {
+            if (count <= 0) {
+                if (withFrame) sendTouchFrame();
+                return;
+            }
+            transactVoid(WayshimHostBridge.TX_SEND_TOUCH_BATCH, true, p -> {
+                p.writeInt(count);
+                p.writeInt(withFrame ? 1 : 0);
+                for (int i = 0; i < count; i++) {
+                    p.writeInt(actions[i]);
+                    p.writeFloat(xs[i]);
+                    p.writeFloat(ys[i]);
+                    p.writeInt(ids[i]);
+                }
+            });
+        }
         @Override public void sendKey(int a, int k) { transactVoid(WayshimHostBridge.TX_SEND_KEY, true, p -> { p.writeInt(a); p.writeInt(k); }); }
         @Override public void sendMouseMotion(float x, float y, float dx, float dy) { transactVoid(WayshimHostBridge.TX_SEND_MOUSE_MOTION, true, p -> { p.writeFloat(x); p.writeFloat(y); p.writeFloat(dx); p.writeFloat(dy); }); }
         @Override public void sendMouseButton(int b, boolean pr) { transactVoid(WayshimHostBridge.TX_SEND_MOUSE_BUTTON, true, p -> { p.writeInt(b); p.writeInt(pr ? 1 : 0); }); }
