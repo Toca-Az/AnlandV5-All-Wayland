@@ -110,7 +110,7 @@ flowchart TD
 
 * **[SuperTurtleDev/anland](https://github.com/SuperTurtleDev/anland)** — Original Anland project ("Protocol For Wayland run on android") that laid the foundation for this work.
 * **[Wayland](https://wayland.freedesktop.org/)** — Core display protocol and ecosystem.
-* **DroidSpaces** — Linux container runtime environment on Android.
+* **[DroidSpaces](https://github.com/ravindu644/Droidspaces-OSS)** — Lightweight, LXC-like Linux container runtime environment on Android.
 * **[libffi](https://sourceware.org/libffi/)** — Foreign function interface used by Wayland dependencies.
-* **Android NDK (`Vulkan`, `AHardwareBuffer`, `ASurfaceControl`, `AAudio`, `Camera2`)** — Low-latency graphics, audio, and camera primitives.
-* **scrcpy / Termux:X11 / Shizuku** — Architectural inspiration for `app_process` hosting, Binder `Surface` transfer, and `ContentProvider` rendezvous patterns.
+* **[Android NDK](https://github.com/android/ndk)** (`Vulkan`, `AHardwareBuffer`, `ASurfaceControl`, `AAudio`, `Camera2`) — Low-latency graphics, audio, and camera primitives.
+* **[scrcpy](https://github.com/Genymobile/scrcpy) / [Termux:X11](https://github.com/termux/termux-x11) / [Shizuku](https://github.com/RikkaApps/Shizuku)** — Architectural inspiration for `app_process` hosting, Binder `Surface` transfer, and `ContentProvider` rendezvous patterns.

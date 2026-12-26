@@ -110,7 +110,7 @@ flowchart TD
 
 * **[SuperTurtleDev/anland](https://github.com/SuperTurtleDev/anland)** — 感谢原 Anland 项目（Protocol For Wayland run on android）奠定的基础。
 * **[Wayland](https://wayland.freedesktop.org/)** — 提供现代 Wayland 显示协议体系与生态。
-* **DroidSpaces** — 提供 Android 下的 Linux 容器运行环境。
+* **[DroidSpaces](https://github.com/ravindu644/Droidspaces-OSS)** — 提供 Android 下轻量级、类 LXC 的 Linux 容器运行环境。
 * **[libffi](https://sourceware.org/libffi/)** — Wayland 依赖所使用的底层 FFI 库。
-* **Android NDK（`Vulkan`、`AHardwareBuffer`、`ASurfaceControl`、`AAudio`、`Camera2`）** — 提供低延迟图形、音频与相机原生接口。
-* **scrcpy / Termux:X11 / Shizuku** — 为 `app_process` 独立宿主、跨进程 Binder `Surface` 传递与 `ContentProvider` 握手方案提供了重要的架构灵感。
+* **[Android NDK](https://github.com/android/ndk)**（`Vulkan`、`AHardwareBuffer`、`ASurfaceControl`、`AAudio`、`Camera2`） — 提供低延迟图形、音频与相机原生接口。
+* **[scrcpy](https://github.com/Genymobile/scrcpy) / [Termux:X11](https://github.com/termux/termux-x11) / [Shizuku](https://github.com/RikkaApps/Shizuku)** — 为 `app_process` 独立宿主、跨进程 Binder `Surface` 传递与 `ContentProvider` 握手方案提供了重要的架构灵感。
