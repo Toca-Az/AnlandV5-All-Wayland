@@ -64,7 +64,7 @@ flowchart TD
 ## 使用方法
 
 ### 1. 设备端使用
-1. 在设备安装编译好的 APK（如 `app-plain-debug.apk`）。
+1. 在设备下载并安装 Release 正式版 APK（如从 Releases 获取或自行构建的 Release 包）。
 2. 打开 **Wayshim**，在 KernelSU / Magisk 弹出 Root 授权提示时**永久授予 `su` 权限**。
 3. 启动你的 Linux 容器与 Wayland 桌面会话（例如通过 `wayshim-session-start.sh` 拉起）。
 4. Wayshim 会自动完成 `WayshimRootHost` Binder 握手并将容器桌面零拷贝呈现到屏幕上。

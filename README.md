@@ -64,7 +64,7 @@ flowchart TD
 ## Usage
 
 ### 1. Running on Device
-1. Install the built APK (`app-plain-debug.apk` or release APK) on your Android device.
+1. Download and install the Release APK from Releases (or your own release build) on your Android device.
 2. Launch **Wayshim** and **grant permanent Root (`su`) permission** when KernelSU/Magisk prompts.
 3. Start your Linux container and Wayland desktop session (via `wayshim-session-start.sh`).
 4. Wayshim automatically connects `WayshimRootHost` over Binder and presents frames to `SurfaceControl`.
