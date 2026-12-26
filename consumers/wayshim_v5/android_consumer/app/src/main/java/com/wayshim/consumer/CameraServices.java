@@ -18,6 +18,7 @@ import android.app.Activity;
  * requested on the Java side before init is called.
  */
 public class CameraServices {
+    static native void nativeSetCameraSocketPath(String path);
     static native void nativeInitCameraService(Activity activity);
     static native void nativeDestroyCameraService();
 }

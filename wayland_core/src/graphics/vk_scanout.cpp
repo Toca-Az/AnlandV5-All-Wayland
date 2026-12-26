@@ -82,9 +82,12 @@ void VkRenderer::Impl::park_latched_for_retirement(ASurfaceTransaction* txn) noe
         AHardwareBuffer_release(prev->ahb);
         prev->ahb = nullptr;
     }
-    if (prev->ahb_slot_index < ahb_pool.size() &&
-        ahb_pool[prev->ahb_slot_index].sf_refs > 0U) {
-        --ahb_pool[prev->ahb_slot_index].sf_refs;
+    {
+        std::lock_guard<std::mutex> pool_lock(pool_mtx);
+        if (prev->ahb_slot_index < ahb_pool.size() &&
+            ahb_pool[prev->ahb_slot_index].sf_refs > 0U) {
+            --ahb_pool[prev->ahb_slot_index].sf_refs;
+        }
     }
     prev->detach_listeners();
     delete prev;
@@ -275,41 +278,56 @@ bool VkRenderer::try_direct_scanout(PendingCommit& commit) noexcept {
     }
 
     size_t slot_idx = SIZE_MAX;
-    for (const auto& binding : impl_->uid_bindings) {
-        if (binding.occupied && binding.uid == buf.uid &&
-            binding.slot_index < impl_->ahb_pool.size() &&
-            impl_->ahb_pool[binding.slot_index].occupied) {
-            slot_idx = binding.slot_index;
-            break;
+    uint32_t slot_width = 0U;
+    uint32_t slot_alloc_height = 0U;
+    uint32_t slot_height = 0U;
+    uint32_t slot_stride_bytes = 0U;
+    uint32_t slot_ahb_format = 0U;
+    AHardwareBuffer* slot_ahb = nullptr;
+    {
+        std::lock_guard<std::mutex> pool_lock(impl_->pool_mtx);
+        for (const auto& binding : impl_->uid_bindings) {
+            if (binding.occupied && binding.uid == buf.uid &&
+                binding.slot_index < impl_->ahb_pool.size() &&
+                impl_->ahb_pool[binding.slot_index].occupied) {
+                slot_idx = binding.slot_index;
+                break;
+            }
         }
-    }
-    if (slot_idx == SIZE_MAX) {
-        struct stat st{};
-        if (::fstat(buf.planes[0].fd.get(), &st) != 0 ||
-            !impl_->find_ahb_slot_by_stat(st, slot_idx)) {
-            return false;
+        if (slot_idx == SIZE_MAX) {
+            struct stat st{};
+            if (::fstat(buf.planes[0].fd.get(), &st) != 0 ||
+                !impl_->find_ahb_slot_by_stat(st, slot_idx)) {
+                return false;
+            }
         }
+        auto& slot = impl_->ahb_pool[slot_idx];
+        slot_width = slot.width;
+        slot_alloc_height = slot.alloc_height;
+        slot_height = slot.height;
+        slot_stride_bytes = slot.stride_bytes;
+        slot_ahb_format = slot.ahb_format;
+        slot_ahb = slot.ahb;
     }
 
-    auto& slot = impl_->ahb_pool[slot_idx];
-    if (slot.ahb == nullptr ||
-        buf.width != slot.width ||
+    if (slot_ahb == nullptr ||
+        buf.width != slot_width ||
         buf.height == 0U ||
-        buf.height > slot.alloc_height ||
-        buf.planes[0].stride != slot.stride_bytes) {
+        buf.height > slot_alloc_height ||
+        buf.planes[0].stride != slot_stride_bytes) {
         if ((impl_->vk_frames % 120U) == 0U) {
             __android_log_print(
                 ANDROID_LOG_INFO, "wayland_core",
                 "direct scanout miss uid=%llu: dmabuf(%ux%u stride=%u) vs AHB(%ux%u stride=%u) -> Vulkan fallback",
                 static_cast<unsigned long long>(buf.uid),
                 buf.width, buf.height, buf.planes[0].stride,
-                slot.width, slot.height, slot.stride_bytes);
+                slot_width, slot_height, slot_stride_bytes);
         }
         return false;
     }
 
     bool is_hdr10 = false;
-    if (!is_direct_format_match(buf.format, slot.ahb_format, is_hdr10)) {
+    if (!is_direct_format_match(buf.format, slot_ahb_format, is_hdr10)) {
         if (!impl_->hdr_enabled) {
             if (buf.format == 0x34324241u || buf.format == 0x34324258u) {
                 impl_->preferred_sdr_ahb_fmt = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
@@ -405,17 +423,22 @@ bool VkRenderer::try_direct_scanout(PendingCommit& commit) noexcept {
     if (acquire_fd < 0 && buf.planes[0].fd.valid()) {
         acquire_fd = export_dmabuf_read_sync_file(buf.planes[0].fd.get()).release();
     }
-    ASurfaceTransaction_setBuffer(txn, impl_->sc_layer, slot.ahb, acquire_fd);
+    ASurfaceTransaction_setBuffer(txn, impl_->sc_layer, slot_ahb, acquire_fd);
 
     impl_->park_latched_for_retirement(txn);
 
-    AHardwareBuffer_acquire(slot.ahb);
-    slot.sf_refs += 1U;
-    slot.last_used = ++impl_->use_counter;
+    AHardwareBuffer_acquire(slot_ahb);
+    {
+        std::lock_guard<std::mutex> pool_lock(impl_->pool_mtx);
+        if (slot_idx < impl_->ahb_pool.size() && impl_->ahb_pool[slot_idx].occupied) {
+            impl_->ahb_pool[slot_idx].sf_refs += 1U;
+            impl_->ahb_pool[slot_idx].last_used = ++impl_->use_counter;
+        }
+    }
 
     new_node->buffer_uid = commit.buffer_uid;
     new_node->ahb_slot_index = slot_idx;
-    new_node->ahb = slot.ahb;
+    new_node->ahb = slot_ahb;
     new_node->attach_resources(commit.buffer_res, commit.release_res);
     commit.buffer_res = nullptr;
     commit.release_res = nullptr;
@@ -431,7 +454,7 @@ bool VkRenderer::try_direct_scanout(PendingCommit& commit) noexcept {
             ANDROID_LOG_INFO, "wayland_core",
             "sc ZERO-COPY scanout pool[%zu] (%ux%u -> %ux%u stride=%u hdr=%d)",
             slot_idx, buf.width, buf.height, target_dst_w, target_dst_h,
-            slot.stride_bytes, is_hdr10 ? 1 : 0);
+            slot_stride_bytes, is_hdr10 ? 1 : 0);
     }
     return true;
 #else
@@ -471,6 +494,7 @@ void VkRenderer::drain_scanout_releases(ExplicitSyncManager* sync_mgr) noexcept 
             matched->ahb = nullptr;
         }
         if (matched->ahb_slot_index < impl_->ahb_pool.size()) {
+            std::lock_guard<std::mutex> pool_lock(impl_->pool_mtx);
             auto& slot = impl_->ahb_pool[matched->ahb_slot_index];
             if (slot.sf_refs > 0U) {
                 --slot.sf_refs;

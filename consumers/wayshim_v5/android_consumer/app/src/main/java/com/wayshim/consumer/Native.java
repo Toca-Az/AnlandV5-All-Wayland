@@ -87,11 +87,11 @@ public final class Native {
     public Native() {
         Transport selected = null;
         if (!inHostProcess && rootHostEnabled && appContext != null) {
-            IBinder binder = WayshimHostClient.getOrStart(appContext);
-            if (binder != null) {
-                long id = BinderTransport.remoteCreate(binder);
+            WayshimHostClient.HostConnection conn = WayshimHostClient.getOrStartConnection(appContext);
+            if (conn != null) {
+                long id = BinderTransport.remoteCreate(conn.binder);
                 if (id > 0) {
-                    selected = new BinderTransport(binder, id);
+                    selected = new BinderTransport(conn.binder, conn.generation, id);
                 }
             }
         }
@@ -144,55 +144,169 @@ public final class Native {
     // ---- In-process JNI transport ----
 
     private static final class LocalTransport implements Transport {
+        private final Object stateLock = new Object();
         private long handle;
+        private int inFlight = 0;
+        private boolean closing = false;
 
         LocalTransport(long handle) { this.handle = handle; }
 
+        private long acquireHandle() {
+            synchronized (stateLock) {
+                if (closing || handle == 0) {
+                    return 0;
+                }
+                inFlight++;
+                return handle;
+            }
+        }
+
+        private void releaseHandle() {
+            synchronized (stateLock) {
+                inFlight--;
+                if (inFlight <= 0) {
+                    stateLock.notifyAll();
+                }
+            }
+        }
+
         @Override public void destroy() {
-            if (handle != 0) {
-                nativeDestroy(handle);
+            long toDestroy;
+            boolean interrupted = false;
+            synchronized (stateLock) {
+                closing = true;
+                while (inFlight > 0) {
+                    try {
+                        stateLock.wait();
+                    } catch (InterruptedException e) {
+                        interrupted = true;
+                    }
+                }
+                toDestroy = handle;
                 handle = 0;
+            }
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            if (toDestroy != 0) {
+                nativeDestroy(toDestroy);
             }
         }
         @Override public void configure(String s, boolean r, String h, String b, boolean te, String tp, String ts, boolean hdr, boolean h10) {
-            nativeConfigure(handle, s, r, h, b, te, tp, ts, hdr, h10);
+            long hnd = acquireHandle(); if (hnd == 0) return;
+            try { nativeConfigure(hnd, s, r, h, b, te, tp, ts, hdr, h10); } finally { releaseHandle(); }
         }
-        @Override public void start(Surface s, SurfaceControl sc, Object cb, Object act) { nativeStart(handle, s, sc, cb, act); }
-        @Override public void stop() { nativeStop(handle); }
-        @Override public void detachSurface() { if (handle != 0) nativeDetachSurface(handle); }
-        @Override public void setActivityTarget(Object act) { if (handle != 0) nativeSetActivityTarget(handle, act); }
-        @Override public void setStateTarget(Runnable st) { if (handle != 0) nativeSetStateTarget(handle, st); }
-        @Override public void disconnectClient() { if (handle != 0) nativeDisconnectClient(handle); }
-        @Override public int getClientPid() { return handle != 0 ? nativeGetClientPid(handle) : 0; }
-        @Override public void setFocused(boolean f) { nativeSetFocused(handle, f); }
-        @Override public void setCustomResolution(int w, int h) { nativeSetCustomResolution(handle, w, h); }
-        @Override public void setDisplayScale(int sc) { nativeSetDisplayScale(handle, sc); }
-        @Override public void setScreenSize(int w, int h) { nativeSetScreenSize(handle, w, h); }
-        @Override public void sendTouch(int a, float x, float y, int id) { nativeSendTouch(handle, a, x, y, id); }
-        @Override public void sendTouchFrame() { nativeSendTouchFrame(handle); }
+        @Override public void start(Surface s, SurfaceControl sc, Object cb, Object act) {
+            long hnd = acquireHandle(); if (hnd == 0) return;
+            try { nativeStart(hnd, s, sc, cb, act); } finally { releaseHandle(); }
+        }
+        @Override public void stop() {
+            long hnd = acquireHandle(); if (hnd == 0) return;
+            try { nativeStop(hnd); } finally { releaseHandle(); }
+        }
+        @Override public void detachSurface() {
+            long hnd = acquireHandle(); if (hnd == 0) return;
+            try { nativeDetachSurface(hnd); } finally { releaseHandle(); }
+        }
+        @Override public void setActivityTarget(Object act) {
+            long hnd = acquireHandle(); if (hnd == 0) return;
+            try { nativeSetActivityTarget(hnd, act); } finally { releaseHandle(); }
+        }
+        @Override public void setStateTarget(Runnable st) {
+            long hnd = acquireHandle(); if (hnd == 0) return;
+            try { nativeSetStateTarget(hnd, st); } finally { releaseHandle(); }
+        }
+        @Override public void disconnectClient() {
+            long hnd = acquireHandle(); if (hnd == 0) return;
+            try { nativeDisconnectClient(hnd); } finally { releaseHandle(); }
+        }
+        @Override public int getClientPid() {
+            long hnd = acquireHandle(); if (hnd == 0) return 0;
+            try { return nativeGetClientPid(hnd); } finally { releaseHandle(); }
+        }
+        @Override public void setFocused(boolean f) {
+            long hnd = acquireHandle(); if (hnd == 0) return;
+            try { nativeSetFocused(hnd, f); } finally { releaseHandle(); }
+        }
+        @Override public void setCustomResolution(int w, int h) {
+            long hnd = acquireHandle(); if (hnd == 0) return;
+            try { nativeSetCustomResolution(hnd, w, h); } finally { releaseHandle(); }
+        }
+        @Override public void setDisplayScale(int sc) {
+            long hnd = acquireHandle(); if (hnd == 0) return;
+            try { nativeSetDisplayScale(hnd, sc); } finally { releaseHandle(); }
+        }
+        @Override public void setScreenSize(int w, int h) {
+            long hnd = acquireHandle(); if (hnd == 0) return;
+            try { nativeSetScreenSize(hnd, w, h); } finally { releaseHandle(); }
+        }
+        @Override public void sendTouch(int a, float x, float y, int id) {
+            long hnd = acquireHandle(); if (hnd == 0) return;
+            try { nativeSendTouch(hnd, a, x, y, id); } finally { releaseHandle(); }
+        }
+        @Override public void sendTouchFrame() {
+            long hnd = acquireHandle(); if (hnd == 0) return;
+            try { nativeSendTouchFrame(hnd); } finally { releaseHandle(); }
+        }
         @Override public void sendTouchBatch(int[] actions, float[] xs, float[] ys, int[] ids,
                                              int count, boolean withFrame) {
-            for (int i = 0; i < count; i++) {
-                nativeSendTouch(handle, actions[i], xs[i], ys[i], ids[i]);
-            }
-            if (withFrame) {
-                nativeSendTouchFrame(handle);
+            long hnd = acquireHandle(); if (hnd == 0) return;
+            try {
+                for (int i = 0; i < count; i++) {
+                    nativeSendTouch(hnd, actions[i], xs[i], ys[i], ids[i]);
+                }
+                if (withFrame) {
+                    nativeSendTouchFrame(hnd);
+                }
+            } finally {
+                releaseHandle();
             }
         }
-        @Override public void sendKey(int a, int k) { nativeSendKey(handle, a, k); }
-        @Override public void sendMouseMotion(float x, float y, float dx, float dy) { nativeSendMouseMotion(handle, x, y, dx, dy); }
-        @Override public void sendMouseButton(int b, boolean p) { nativeSendMouseButton(handle, b, p); }
-        @Override public void sendMouseScroll(int ax, float v) { nativeSendMouseScroll(handle, ax, v); }
+        @Override public void sendKey(int a, int k) {
+            long hnd = acquireHandle(); if (hnd == 0) return;
+            try { nativeSendKey(hnd, a, k); } finally { releaseHandle(); }
+        }
+        @Override public void sendMouseMotion(float x, float y, float dx, float dy) {
+            long hnd = acquireHandle(); if (hnd == 0) return;
+            try { nativeSendMouseMotion(hnd, x, y, dx, dy); } finally { releaseHandle(); }
+        }
+        @Override public void sendMouseButton(int b, boolean p) {
+            long hnd = acquireHandle(); if (hnd == 0) return;
+            try { nativeSendMouseButton(hnd, b, p); } finally { releaseHandle(); }
+        }
+        @Override public void sendMouseScroll(int ax, float v) {
+            long hnd = acquireHandle(); if (hnd == 0) return;
+            try { nativeSendMouseScroll(hnd, ax, v); } finally { releaseHandle(); }
+        }
         @Override public void sendTabletSample(int tid, int tt, int cap, int did, float x, float y, float p,
                                                float tx, float ty, float d, int fl, int btn, long tm) {
-            nativeSendTabletSample(handle, tid, tt, cap, did, x, y, p, tx, ty, d, fl, btn, tm);
+            long hnd = acquireHandle(); if (hnd == 0) return;
+            try { nativeSendTabletSample(hnd, tid, tt, cap, did, x, y, p, tx, ty, d, fl, btn, tm); } finally { releaseHandle(); }
         }
-        @Override public void setRefreshRate(float hz) { nativeSetRefreshRate(handle, hz); }
-        @Override public void sendClipboard(byte[] d) { nativeSendClipboard(handle, d); }
-        @Override public void sendTextInput(byte[] d) { nativeSendTextInput(handle, d); }
-        @Override public void setMicEnabled(boolean e) { nativeSetMicEnabled(handle, e); }
-        @Override public void setAudioLatency(int s, int m) { nativeSetAudioLatency(handle, s, m); }
-        @Override public void setAudioKeepalive(boolean e) { nativeSetAudioKeepalive(handle, e); }
+        @Override public void setRefreshRate(float hz) {
+            long hnd = acquireHandle(); if (hnd == 0) return;
+            try { nativeSetRefreshRate(hnd, hz); } finally { releaseHandle(); }
+        }
+        @Override public void sendClipboard(byte[] d) {
+            long hnd = acquireHandle(); if (hnd == 0) return;
+            try { nativeSendClipboard(hnd, d); } finally { releaseHandle(); }
+        }
+        @Override public void sendTextInput(byte[] d) {
+            long hnd = acquireHandle(); if (hnd == 0) return;
+            try { nativeSendTextInput(hnd, d); } finally { releaseHandle(); }
+        }
+        @Override public void setMicEnabled(boolean e) {
+            long hnd = acquireHandle(); if (hnd == 0) return;
+            try { nativeSetMicEnabled(hnd, e); } finally { releaseHandle(); }
+        }
+        @Override public void setAudioLatency(int s, int m) {
+            long hnd = acquireHandle(); if (hnd == 0) return;
+            try { nativeSetAudioLatency(hnd, s, m); } finally { releaseHandle(); }
+        }
+        @Override public void setAudioKeepalive(boolean e) {
+            long hnd = acquireHandle(); if (hnd == 0) return;
+            try { nativeSetAudioKeepalive(hnd, e); } finally { releaseHandle(); }
+        }
     }
 
     // ---- Remote Binder transport (WayshimRootHost) ----
@@ -203,12 +317,35 @@ public final class Native {
         private static final java.util.concurrent.atomic.AtomicLong nextTransferId =
                 new java.util.concurrent.atomic.AtomicLong(1L);
 
+        private final Object stateLock = new Object();
+        private final long hostGeneration;
         private IBinder hostBinder;
         private long sessionId;
 
-        BinderTransport(IBinder hostBinder, long sessionId) {
+        BinderTransport(IBinder hostBinder, long hostGeneration, long sessionId) {
             this.hostBinder = hostBinder;
+            this.hostGeneration = hostGeneration;
             this.sessionId = sessionId;
+        }
+
+        private long snapshotSessionId() {
+            synchronized (stateLock) {
+                return (hostBinder != null && sessionId != 0) ? sessionId : 0;
+            }
+        }
+
+        private void clearIfMatches(IBinder expectedBinder, long expectedId) {
+            boolean cleared = false;
+            synchronized (stateLock) {
+                if (hostBinder == expectedBinder && sessionId == expectedId && expectedId != 0) {
+                    hostBinder = null;
+                    sessionId = 0;
+                    cleared = true;
+                }
+            }
+            if (cleared) {
+                WayshimHostClient.removeTargets(hostGeneration, expectedId);
+            }
         }
 
         static long remoteCreate(IBinder binder) {
@@ -228,10 +365,14 @@ public final class Native {
             }
         }
 
-        private void transactVoid(int code, boolean oneway, ParcelWriter writer) {
-            IBinder binder = hostBinder;
-            long id = sessionId;
-            if (binder == null || id == 0) return;
+        private boolean transactVoid(int code, boolean oneway, ParcelWriter writer) {
+            final IBinder binder;
+            final long id;
+            synchronized (stateLock) {
+                binder = hostBinder;
+                id = sessionId;
+            }
+            if (binder == null || id == 0) return false;
             Parcel data = Parcel.obtain();
             Parcel reply = oneway ? null : Parcel.obtain();
             try {
@@ -240,13 +381,14 @@ public final class Native {
                 if (writer != null) writer.write(data);
                 binder.transact(code, data, reply, oneway ? IBinder.FLAG_ONEWAY : 0);
                 if (reply != null) reply.readException();
+                return true;
             } catch (android.os.DeadObjectException e) {
                 Log.w(TAG, "Remote host dead during code=" + code, e);
-                WayshimHostClient.removeTargets(id);
-                hostBinder = null;
-                sessionId = 0;
+                clearIfMatches(binder, id);
+                return false;
             } catch (RemoteException e) {
                 Log.w(TAG, "Remote call failed code=" + code, e);
+                return false;
             } finally {
                 data.recycle();
                 if (reply != null) reply.recycle();
@@ -254,8 +396,12 @@ public final class Native {
         }
 
         private int transactInt(int code, int fallback) {
-            IBinder binder = hostBinder;
-            long id = sessionId;
+            final IBinder binder;
+            final long id;
+            synchronized (stateLock) {
+                binder = hostBinder;
+                id = sessionId;
+            }
             if (binder == null || id == 0) return fallback;
             Parcel data = Parcel.obtain();
             Parcel reply = Parcel.obtain();
@@ -267,9 +413,7 @@ public final class Native {
                 return reply.readInt();
             } catch (android.os.DeadObjectException e) {
                 Log.w(TAG, "Remote host dead during int code=" + code, e);
-                WayshimHostClient.removeTargets(id);
-                hostBinder = null;
-                sessionId = 0;
+                clearIfMatches(binder, id);
                 return fallback;
             } catch (RemoteException e) {
                 Log.w(TAG, "Remote int call failed code=" + code, e);
@@ -281,14 +425,30 @@ public final class Native {
         }
 
         @Override public void destroy() {
-            long id = sessionId;
-            if (id != 0) {
-                if (hostBinder != null && hostBinder.isBinderAlive()) {
-                    transactVoid(WayshimHostBridge.TX_DESTROY, false, null);
-                }
-                WayshimHostClient.removeTargets(id);
-                sessionId = 0;
+            final IBinder binder;
+            final long id;
+            synchronized (stateLock) {
+                binder = hostBinder;
+                id = sessionId;
                 hostBinder = null;
+                sessionId = 0;
+            }
+            if (id != 0) {
+                if (binder != null && binder.isBinderAlive()) {
+                    Parcel data = Parcel.obtain();
+                    Parcel reply = Parcel.obtain();
+                    try {
+                        data.writeInterfaceToken(WayshimHostBridge.HOST_DESCRIPTOR);
+                        data.writeLong(id);
+                        binder.transact(WayshimHostBridge.TX_DESTROY, data, reply, 0);
+                        reply.readException();
+                    } catch (RemoteException ignored) {
+                    } finally {
+                        data.recycle();
+                        reply.recycle();
+                    }
+                }
+                WayshimHostClient.removeTargets(hostGeneration, id);
             }
         }
 
@@ -307,7 +467,9 @@ public final class Native {
         }
 
         @Override public void start(Surface s, SurfaceControl sc, Object cb, Object act) {
-            WayshimHostClient.CallbackTargets targets = WayshimHostClient.getTargets(sessionId);
+            long id = snapshotSessionId();
+            if (id == 0) return;
+            WayshimHostClient.CallbackTargets targets = WayshimHostClient.getTargets(hostGeneration, id);
             targets.clipboardTarget = cb instanceof ClipboardCallbacks ? (ClipboardCallbacks) cb : null;
             targets.activityTarget = act instanceof ActivityCallbacks ? (ActivityCallbacks) act : null;
             transactVoid(WayshimHostBridge.TX_START, false, p -> {
@@ -322,12 +484,18 @@ public final class Native {
         @Override public void detachSurface() { transactVoid(WayshimHostBridge.TX_DETACH_SURFACE, false, null); }
 
         @Override public void setActivityTarget(Object act) {
+            long id = snapshotSessionId();
+            if (id == 0) return;
             ActivityCallbacks cb = act instanceof ActivityCallbacks ? (ActivityCallbacks) act : null;
-            WayshimHostClient.getTargets(sessionId).activityTarget = cb;
+            WayshimHostClient.getTargets(hostGeneration, id).activityTarget = cb;
             transactVoid(WayshimHostBridge.TX_HAS_ACTIVITY_TARGET, false, p -> p.writeInt(cb != null ? 1 : 0));
         }
 
-        @Override public void setStateTarget(Runnable st) { WayshimHostClient.getTargets(sessionId).stateTarget = st; }
+        @Override public void setStateTarget(Runnable st) {
+            long id = snapshotSessionId();
+            if (id == 0) return;
+            WayshimHostClient.getTargets(hostGeneration, id).stateTarget = st;
+        }
         @Override public void disconnectClient() { transactVoid(WayshimHostBridge.TX_DISCONNECT_CLIENT, false, null); }
         @Override public int getClientPid() { return transactInt(WayshimHostBridge.TX_GET_CLIENT_PID, 0); }
         @Override public void setFocused(boolean f) { transactVoid(WayshimHostBridge.TX_SET_FOCUSED, false, p -> p.writeInt(f ? 1 : 0)); }
@@ -381,13 +549,12 @@ public final class Native {
             for (int offset = 0; offset < totalLen; offset += WayshimHostBridge.CLIP_CHUNK_THRESHOLD) {
                 int len = Math.min(WayshimHostBridge.CLIP_CHUNK_THRESHOLD, totalLen - offset);
                 final int chunkOffset = offset;
-                transactVoid(WayshimHostBridge.TX_SEND_CLIPBOARD_CHUNK, false, p -> {
+                if (!transactVoid(WayshimHostBridge.TX_SEND_CLIPBOARD_CHUNK, false, p -> {
                     p.writeLong(transferId);
                     p.writeInt(totalLen);
                     p.writeInt(chunkOffset);
                     p.writeByteArray(d, chunkOffset, len);
-                });
-                if (hostBinder == null || sessionId == 0) {
+                })) {
                     break;
                 }
             }

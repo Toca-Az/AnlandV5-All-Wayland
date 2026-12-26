@@ -1033,7 +1033,8 @@ public class MainActivity extends Activity
     }
 
     private void applyCameraState() {
-        mMediaHelper.applyCameraState(this, settingsStore);
+        String wlSock = sessionController != null ? sessionController.resolveSocketPath() : null;
+        mMediaHelper.applyCameraState(this, settingsStore, wlSock);
     }
 
     private void applyAudioLatency() {

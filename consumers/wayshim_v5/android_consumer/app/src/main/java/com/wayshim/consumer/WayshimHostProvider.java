@@ -68,7 +68,10 @@ public final class WayshimHostProvider extends ContentProvider {
             Log.w(TAG, "Unexpected or expired host token=" + arg);
             return null;
         }
-        future.complete(hostBinder);
+        if (!future.complete(hostBinder)) {
+            Log.w(TAG, "Host registration arrived after timeout/cancellation for token=" + arg);
+            return null;
+        }
         Bundle reply = new Bundle();
         reply.putBinder(KEY_CLIENT_BINDER, clientBinder);
         return reply;

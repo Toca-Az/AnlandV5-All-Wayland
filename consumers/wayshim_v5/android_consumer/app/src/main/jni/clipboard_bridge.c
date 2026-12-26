@@ -92,15 +92,19 @@ static void disconnect_client(struct clipboard_bridge *b)
 {
     if (!b)
         return;
-    bool was_connected = (b->client_fd >= 0);
+    pthread_mutex_lock(&b->tx_lock);
+    int fd_to_close = b->client_fd;
+    bool was_connected = (fd_to_close >= 0);
+    b->client_fd = -1;
+    pthread_mutex_unlock(&b->tx_lock);
+
     if (b->client_watch && b->core) {
         wc_unwatch_fd(b->core, b->client_watch);
         b->client_watch = NULL;
     }
     b->client_mask = 0;
-    if (b->client_fd >= 0) {
-        close(b->client_fd);
-        b->client_fd = -1;
+    if (fd_to_close >= 0) {
+        close(fd_to_close);
     }
     reset_rx_locked_thread(b);
     clear_tx_buffers(b);
@@ -278,7 +282,12 @@ static void on_clip_listen_event(int fd, uint32_t mask, void *userdata)
 {
     (void)mask;
     struct clipboard_bridge *b = userdata;
-    if (!b || !b->running)
+    if (!b)
+        return;
+    pthread_mutex_lock(&b->tx_lock);
+    bool is_running = b->running;
+    pthread_mutex_unlock(&b->tx_lock);
+    if (!is_running)
         return;
 
     int cfd = accept4(fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
@@ -286,7 +295,9 @@ static void on_clip_listen_event(int fd, uint32_t mask, void *userdata)
         return;
 
     disconnect_client(b);
+    pthread_mutex_lock(&b->tx_lock);
     b->client_fd = cfd;
+    pthread_mutex_unlock(&b->tx_lock);
     b->client_mask = WC_EVENT_READABLE;
     b->client_watch = wc_watch_fd(b->core, cfd, WC_EVENT_READABLE,
                                   on_clip_client_event, b);
@@ -374,8 +385,9 @@ void clipboard_bridge_stop(clipboard_bridge *b)
     pthread_mutex_lock(&b->tx_lock);
     b->running = false;
     pthread_mutex_unlock(&b->tx_lock);
-    disconnect_client(b);
 
+    /* Unwatch listen & wake first so the event loop cannot accept a new client
+     * or race with disconnect_client() freeing rx_buf / closing client_fd. */
     if (b->core) {
         if (b->listen_watch) {
             wc_unwatch_fd(b->core, b->listen_watch);
@@ -385,8 +397,10 @@ void clipboard_bridge_stop(clipboard_bridge *b)
             wc_unwatch_fd(b->core, b->wake_watch);
             b->wake_watch = NULL;
         }
-        b->core = NULL;
     }
+    disconnect_client(b);
+    b->core = NULL;
+
     if (b->listen_fd >= 0) {
         close(b->listen_fd);
         b->listen_fd = -1;

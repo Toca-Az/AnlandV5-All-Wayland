@@ -112,7 +112,11 @@ public final class DisplaySessionController {
         this.store = store;
         this.handler = handler;
         this.sessionStateListener = () -> {
-            if (sessionService != null && !this.host.isSecondaryWindow()) {
+            if (sessionService == null) {
+                return;
+            }
+            if (!this.host.isSecondaryWindow()
+                    || (nativeHandle != null && !sessionService.isSessionCurrent(boundSocketPath, nativeHandle))) {
                 switchSessionIfNeeded();
             }
         };
@@ -264,23 +268,34 @@ public final class DisplaySessionController {
     }
 
     public void switchSessionIfNeeded() {
-        if (sessionService == null || host.isSecondaryWindow()) {
+        if (sessionService == null) {
             return;
         }
-        if (socketOverride != null && !socketOverride.trim().isEmpty()) {
+        boolean staleHandle = (nativeHandle != null && boundSocketPath != null
+                && !sessionService.isSessionCurrent(boundSocketPath, nativeHandle));
+        if (!staleHandle && host.isSecondaryWindow()) {
+            return;
+        }
+        if (!staleHandle && socketOverride != null && !socketOverride.trim().isEmpty()) {
             return;
         }
         String desiredSocket = resolveSocketPath();
-        if (boundSocketPath != null && boundSocketPath.equals(desiredSocket)) {
+        if (!staleHandle && boundSocketPath != null && boundSocketPath.equals(desiredSocket)) {
             return;
         }
         cancelPendingReconnect();
-        if (nativeHandle != null) {
-            nativeHandle.setFocused(false);
-        }
-        if (boundSocketPath != null) {
-            sessionService.detachSurface(boundSocketPath);
-            sessionService.unbindActivity(boundSocketPath);
+        if (!staleHandle) {
+            if (nativeHandle != null) {
+                nativeHandle.setFocused(false);
+            }
+            if (boundSocketPath != null) {
+                sessionService.detachSurface(boundSocketPath);
+                sessionService.unbindActivity(boundSocketPath);
+            }
+        } else {
+            connectedW = 0;
+            connectedH = 0;
+            boundSocketPath = null;
         }
         DisplaySessionService.SessionEntry newEntry = sessionService.acquireSession(desiredSocket);
         boundSocketPath = newEntry.socketPath;

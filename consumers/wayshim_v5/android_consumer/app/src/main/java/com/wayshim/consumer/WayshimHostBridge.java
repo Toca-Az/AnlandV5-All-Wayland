@@ -5,7 +5,10 @@ import android.os.Parcel;
 import android.view.Surface;
 import android.view.SurfaceControl;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -18,7 +21,7 @@ final class WayshimHostBridge {
 
     /** Inline Binder limit threshold; payloads above this use chunked transactions. */
     static final int CLIP_CHUNK_THRESHOLD = 256 * 1024;
-    static final int MAX_CLIPBOARD_BYTES = 8 * 1024 * 1024;
+    static final int MAX_CLIPBOARD_BYTES = 4 * 1024 * 1024;
 
     // Host -> Client (App) callbacks
     static final int CB_STATE_RUN = IBinder.FIRST_CALL_TRANSACTION + 1;
@@ -63,35 +66,108 @@ final class WayshimHostBridge {
     private WayshimHostBridge() {}
 
     static final class ChunkAssembler {
+        static final int MAX_PENDING_TRANSFERS = 4;
+        private static final long TRANSFER_TTL_NS = 10_000_000_000L;
+
+        private static final class Range {
+            final int start;
+            final int end;
+
+            Range(int start, int end) {
+                this.start = start;
+                this.end = end;
+            }
+        }
+
         private static final class Partial {
             final byte[] data;
+            final long createdAtNs;
+            final List<Range> ranges = new ArrayList<>();
             int received;
 
-            Partial(int totalLen) {
+            Partial(int totalLen, long nowNs) {
                 this.data = new byte[totalLen];
+                this.createdAtNs = nowNs;
+            }
+
+            boolean overlaps(int start, int end) {
+                for (Range r : ranges) {
+                    if (start < r.end && end > r.start) {
+                        return true;
+                    }
+                }
+                return false;
             }
         }
 
         private final Map<Long, Partial> pending = new HashMap<>();
 
+        private void evictExpiredLocked(long nowNs) {
+            Iterator<Map.Entry<Long, Partial>> it = pending.entrySet().iterator();
+            while (it.hasNext()) {
+                Partial p = it.next().getValue();
+                if (nowNs - p.createdAtNs > TRANSFER_TTL_NS) {
+                    it.remove();
+                }
+            }
+        }
+
+        private void evictOldestIfFullLocked() {
+            while (pending.size() >= MAX_PENDING_TRANSFERS) {
+                Long oldestKey = null;
+                long oldestTime = Long.MAX_VALUE;
+                for (Map.Entry<Long, Partial> e : pending.entrySet()) {
+                    if (e.getValue().createdAtNs < oldestTime) {
+                        oldestTime = e.getValue().createdAtNs;
+                        oldestKey = e.getKey();
+                    }
+                }
+                if (oldestKey == null) {
+                    break;
+                }
+                pending.remove(oldestKey);
+            }
+        }
+
         synchronized byte[] accept(long transferId, int totalLen, int offset, byte[] chunk) {
             if (chunk == null || totalLen < 0 || totalLen > MAX_CLIPBOARD_BYTES
-                    || offset < 0 || offset + chunk.length > totalLen) {
+                    || offset < 0 || chunk.length > totalLen
+                    || offset > totalLen - chunk.length
+                    || (totalLen > 0 && chunk.length == 0)) {
                 pending.remove(transferId);
                 return null;
             }
+            if (totalLen == 0) {
+                pending.remove(transferId);
+                return new byte[0];
+            }
+            long nowNs = System.nanoTime();
+            evictExpiredLocked(nowNs);
             Partial p = pending.get(transferId);
             if (p == null || p.data.length != totalLen) {
-                p = new Partial(totalLen);
+                if (p == null) {
+                    evictOldestIfFullLocked();
+                }
+                p = new Partial(totalLen, nowNs);
                 pending.put(transferId, p);
             }
+            int end = offset + chunk.length;
+            if (p.overlaps(offset, end)) {
+                pending.remove(transferId);
+                return null;
+            }
             System.arraycopy(chunk, 0, p.data, offset, chunk.length);
+            p.ranges.add(new Range(offset, end));
             p.received += chunk.length;
-            if (p.received >= totalLen) {
+            if (p.received == totalLen) {
                 pending.remove(transferId);
                 return p.data;
             }
             return null;
+        }
+
+        synchronized int pendingCount() {
+            return pending.size();
         }
 
         synchronized void clear() {

@@ -192,6 +192,7 @@ struct VkImageCacheEntry {
     uint32_t height{0};
     void* mmap_ptr{nullptr};
     size_t mmap_size{0};
+    bool image_layout_initialized{false};
     bool occupied{false};
 };
 
@@ -431,6 +432,7 @@ struct VkRenderer::Impl {
     bool sem_importable{false};
 
     PFN_vkGetMemoryFdKHR get_memory_fd{nullptr};
+    PFN_vkGetMemoryFdPropertiesKHR get_memory_fd_props{nullptr};
     PFN_vkGetSemaphoreFdKHR get_semaphore_fd{nullptr};
     PFN_vkImportSemaphoreFdKHR import_semaphore_fd{nullptr};
 
@@ -449,6 +451,9 @@ struct VkRenderer::Impl {
     std::mutex vk_job_mtx{};
     std::condition_variable vk_job_cv{};
     std::mutex vk_exec_mtx{};
+    /* Lock order invariant: always acquire vk_exec_mtx before pool_mtx;
+     * never hold pool_mtx across wait_in_flight_fences() or vkDeviceWaitIdle(). */
+    std::mutex pool_mtx{};
     bool vk_worker_started{false};
     bool vk_worker_stop{false};
     bool has_pending_vk_job{false};
@@ -519,6 +524,7 @@ struct VkRenderer::Impl {
     void destroy_export_slot(ExportedBufferSlot& slot) noexcept;
     void destroy_cache_entry(VkImageCacheEntry& entry, bool release_unreferenced_pool) noexcept;
     void wait_in_flight_fences() noexcept;
+    void recover_unsignaled_fence(size_t cur) noexcept;
     VkImageCacheEntry* alloc_victim_entry() noexcept;
     VkImageCacheEntry* get_or_import_entry(const DmabufDesc& buf) noexcept;
 

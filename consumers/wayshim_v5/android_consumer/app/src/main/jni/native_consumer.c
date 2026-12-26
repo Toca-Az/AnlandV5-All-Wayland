@@ -135,12 +135,17 @@ static void call_display_error(JNIEnv *env, jobject activity, int error)
     if (!activity)
         return;
     jclass cls = (*env)->GetObjectClass(env, activity);
-    if (!cls)
+    if (!cls) {
+        if ((*env)->ExceptionCheck(env))
+            (*env)->ExceptionClear(env);
         return;
+    }
     jmethodID mid = (*env)->GetMethodID(env, cls, "onDisplayError", "(I)V");
     if (mid)
         (*env)->CallVoidMethod(env, activity, mid, (jint)error);
     (*env)->DeleteLocalRef(env, cls);
+    if ((*env)->ExceptionCheck(env))
+        (*env)->ExceptionClear(env);
 }
 
 static uint32_t wc_now_msec(void)
@@ -501,7 +506,32 @@ static void wc_post_input_locked(struct consumer_state *s, const wc_input_event_
     pthread_mutex_unlock(&s->input_lock);
 }
 
+/* Detach s->wc_core atomically with respect to input_lock before stopping/destroying it.
+ * Caller must hold s->lock. */
+static wc_core_t *wc_detach_core_locked(struct consumer_state *s)
+{
+    pthread_mutex_lock(&s->input_lock);
+    wc_core_t *old = s->wc_core;
+    s->wc_core = NULL;
+    s->motion_has_last = false;
+    pthread_mutex_unlock(&s->input_lock);
+    s->active_wc_socket[0] = '\0';
+    return old;
+}
+
 /* ---------- Foreground scheduling (direct PID via libsettopapp.so) ---------- */
+
+static bool safe_stops_spec(const char *spec)
+{
+    if (!spec)
+        return true;
+    for (const unsigned char *p = (const unsigned char *)spec; *p; p++) {
+        if (!(isalnum(*p) || *p == '.' || *p == '_' || *p == '-' || *p == ':')) {
+            return false;
+        }
+    }
+    return true;
+}
 
 static bool safe_helper_path(const char *path)
 {
@@ -581,7 +611,7 @@ static pid_t topapp_promote_direct_pid(struct consumer_state *s, pid_t client_pi
     if (client_pid <= 0 || !safe_helper_path(s->topapp_run_path))
         return -1;
     char cmd[sizeof(s->topapp_run_path) + sizeof(s->topapp_run_stops) + 48];
-    if (s->topapp_run_stops[0] != '\0') {
+    if (s->topapp_run_stops[0] != '\0' && safe_stops_spec(s->topapp_run_stops)) {
         snprintf(cmd, sizeof(cmd), "%s pid=%d stops=%s",
                  s->topapp_run_path, (int)client_pid, s->topapp_run_stops);
     } else {
@@ -737,17 +767,13 @@ Java_com_wayshim_consumer_Native_nativeDestroy(JNIEnv *env, jclass clazz, jlong 
     clipboard_bridge_stop(s->clipboard);
     wc_topapp_worker_stop(s);
     topapp_restore_tree(s);
-    if (s->wc_core) {
-        camera_service_detach_core(s->wc_core);
-        wc_set_surface_control(s->wc_core, NULL, NULL, 0, 0, 0, 0, 0, false);
-        wc_stop(s->wc_core);
-        wc_destroy(s->wc_core);
-        s->wc_core = NULL;
-        s->active_wc_socket[0] = '\0';
+    wc_core_t *old_core = wc_detach_core_locked(s);
+    if (old_core) {
+        camera_service_detach_core(old_core);
+        wc_set_surface_control(old_core, NULL, NULL, 0, 0, 0, 0, 0, false);
+        wc_stop(old_core);
+        wc_destroy(old_core);
     }
-    pthread_mutex_lock(&s->input_lock);
-    s->motion_has_last = false;
-    pthread_mutex_unlock(&s->input_lock);
     wc_release_surface_control(s);
     if (s->window) {
         ANativeWindow_release(s->window);
@@ -801,6 +827,7 @@ Java_com_wayshim_consumer_Native_nativeSetFocused(
     if (!s)
         return;
     bool is_foc = (focused == JNI_TRUE);
+    pthread_mutex_lock(&s->lock);
     s->is_focused = is_foc;
     if (is_foc) {
         char audio_sock[256], cam_sock[256], clip_sock[256];
@@ -831,6 +858,7 @@ Java_com_wayshim_consumer_Native_nativeSetFocused(
             wc_topapp_request_pid(s, 0);
     }
     pthread_mutex_unlock(&s->input_lock);
+    pthread_mutex_unlock(&s->lock);
 }
 
 JNIEXPORT void JNICALL
@@ -854,11 +882,9 @@ Java_com_wayshim_consumer_Native_nativeConfigure(
     s->cfg_topapp_enable = (topappEnable == JNI_TRUE);
     copy_jstring(env, topappPath, s->cfg_topapp_path, sizeof(s->cfg_topapp_path));
     copy_jstring(env, topappStops, s->cfg_topapp_stops, sizeof(s->cfg_topapp_stops));
-    for (char *p = s->cfg_topapp_stops; *p; p++) {
-        if ((unsigned char)*p < 0x20 || *p == 0x7f) {
-            s->cfg_topapp_stops[0] = '\0';
-            break;
-        }
+    if (!safe_stops_spec(s->cfg_topapp_stops)) {
+        LOGE("rejected unsafe topapp_stops spec");
+        s->cfg_topapp_stops[0] = '\0';
     }
     LOGI("configured: socket=%s bridge=%s topapp=%d stops=%s",
          s->cfg_socket_path, s->cfg_bridge_path,
@@ -1080,13 +1106,15 @@ Java_com_wayshim_consumer_Native_nativeStart(
 
     if (s->wc_core) {
         audio_stop(s->audio);
-        camera_service_detach_core(s->wc_core);
+        clipboard_bridge_stop(s->clipboard);
         wc_topapp_worker_stop(s);
-        wc_set_surface_control(s->wc_core, NULL, NULL, 0, 0, 0, 0, 0, false);
-        wc_stop(s->wc_core);
-        wc_destroy(s->wc_core);
-        s->wc_core = NULL;
-        s->active_wc_socket[0] = '\0';
+        wc_core_t *old_core = wc_detach_core_locked(s);
+        if (old_core) {
+            camera_service_detach_core(old_core);
+            wc_set_surface_control(old_core, NULL, NULL, 0, 0, 0, 0, 0, false);
+            wc_stop(old_core);
+            wc_destroy(old_core);
+        }
     }
     wc_release_surface_control(s);
     if (s->window) {
@@ -1151,8 +1179,8 @@ Java_com_wayshim_consumer_Native_nativeStart(
              target_sock, cfg.width_px, cfg.height_px, dst_w, dst_h, hz,
              hdr_enabled ? 1 : 0, (void *)s->surface_control, s->window ? 0 : 1);
         wc_topapp_worker_start(s);
-        s->wc_core = wc_create(&cfg);
-        if (!s->wc_core) {
+        wc_core_t *new_core = wc_create(&cfg);
+        if (!new_core) {
             wc_topapp_worker_stop(s);
             LOGE("wc_create failed for socket %s", target_sock);
             if (hdr_enabled)
@@ -1165,11 +1193,14 @@ Java_com_wayshim_consumer_Native_nativeStart(
             pthread_mutex_unlock(&s->lock);
             return;
         }
+        pthread_mutex_lock(&s->input_lock);
+        s->wc_core = new_core;
+        pthread_mutex_unlock(&s->input_lock);
         snprintf(s->active_wc_socket, sizeof(s->active_wc_socket), "%s", target_sock);
-        wc_set_surface_control(s->wc_core, s->surface_control, s->window,
+        wc_set_surface_control(new_core, s->surface_control, s->window,
                                cfg.width_px, cfg.height_px, dst_w, dst_h, hz, hdr_enabled);
-        wc_set_output_scale(s->wc_core, (uint32_t)scale_120);
-        wc_start(s->wc_core);
+        wc_set_output_scale(new_core, (uint32_t)scale_120);
+        wc_start(new_core);
     }
 
     /* Configure independent zero-polling audio, camera & clipboard sockets alongside wayland-*.
@@ -1214,17 +1245,13 @@ Java_com_wayshim_consumer_Native_nativeStop(
 
     wc_cb_set_clip_listening(s, JNI_FALSE);
 
-    if (s->wc_core) {
-        camera_service_detach_core(s->wc_core);
-        wc_set_surface_control(s->wc_core, NULL, NULL, 0, 0, 0, 0, 0, false);
-        wc_stop(s->wc_core);
-        wc_destroy(s->wc_core);
-        s->wc_core = NULL;
-        s->active_wc_socket[0] = '\0';
+    wc_core_t *old_core = wc_detach_core_locked(s);
+    if (old_core) {
+        camera_service_detach_core(old_core);
+        wc_set_surface_control(old_core, NULL, NULL, 0, 0, 0, 0, 0, false);
+        wc_stop(old_core);
+        wc_destroy(old_core);
     }
-    pthread_mutex_lock(&s->input_lock);
-    s->motion_has_last = false;
-    pthread_mutex_unlock(&s->input_lock);
     wc_release_surface_control(s);
     if (s->window) {
         ANativeWindow_release(s->window);
@@ -1546,7 +1573,11 @@ Java_com_wayshim_consumer_Native_nativeSendClipboard(
 {
     (void)clazz;
     struct consumer_state *s = STATE(handle);
-    if (!s)
+    if (!s || !data)
+        return;
+
+    jsize arr_len = (*env)->GetArrayLength(env, data);
+    if (arr_len <= 0 || (size_t)arr_len > (4U * 1024U * 1024U))
         return;
 
     char stack_buf[4096];
@@ -1557,6 +1588,10 @@ Java_com_wayshim_consumer_Native_nativeSendClipboard(
 
     if (s->clipboard)
         (void)clipboard_bridge_send_utf8(s->clipboard, buf, (size_t)len);
+    pthread_mutex_lock(&s->input_lock);
+    if (s->wc_core)
+        (void)wc_post_clipboard_utf8(s->wc_core, buf, (size_t)len);
+    pthread_mutex_unlock(&s->input_lock);
     if (buf != stack_buf)
         free(buf);
 }

@@ -56,7 +56,21 @@ final class MainActivityMediaHelper {
         mCameraInited = false;
     }
 
-    void applyCameraState(Activity act, AppSettingsStore store) {
+    private static String computePrimaryCameraSocket(Activity act, String waylandSocketPath) {
+        String wl = (waylandSocketPath != null && !waylandSocketPath.trim().isEmpty())
+                ? waylandSocketPath.trim()
+                : new java.io.File(act.getCacheDir(), "wayland-0").getAbsolutePath();
+        int slash = wl.lastIndexOf('/');
+        String base = slash >= 0 ? wl.substring(slash + 1) : wl;
+        if (base.startsWith("wayland-") && !"wayland-0".equals(base) && base.length() > 8) {
+            // Only the primary non-suffixed wayland-0 socket hosts the shared camera bridge.
+            return null;
+        }
+        String dir = slash > 0 ? wl.substring(0, slash) : "/data/local/tmp";
+        return dir + "/wayshim-camera.sock";
+    }
+
+    void applyCameraState(Activity act, AppSettingsStore store, String waylandSocketPath) {
         boolean want = store.isCameraEnabled();
         if (!want) {
             if (mCameraInited) {
@@ -64,6 +78,10 @@ final class MainActivityMediaHelper {
                 mCameraInited = false;
             }
             return;
+        }
+        String camSock = computePrimaryCameraSocket(act, waylandSocketPath);
+        if (camSock != null) {
+            CameraServices.nativeSetCameraSocketPath(camSock);
         }
         if (mCameraInited) return;
         if (act.checkSelfPermission(Manifest.permission.CAMERA)

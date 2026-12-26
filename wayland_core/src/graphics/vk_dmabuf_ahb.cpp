@@ -13,15 +13,18 @@ bool VkRenderer::Impl::export_ahb_dmabuf(uint64_t min_bytes,
     }
     size_t chosen = SIZE_MAX;
     uint64_t oldest = UINT64_MAX;
-    for (size_t i = 0; i < ahb_pool.size(); ++i) {
-        if (!ahb_pool[i].occupied) {
-            chosen = i;
-            break;
-        }
-        if (ahb_pool[i].wl_refs == 0U && ahb_pool[i].sf_refs == 0U &&
-            ahb_pool[i].last_used < oldest) {
-            oldest = ahb_pool[i].last_used;
-            chosen = i;
+    {
+        std::lock_guard<std::mutex> pool_lock(pool_mtx);
+        for (size_t i = 0; i < ahb_pool.size(); ++i) {
+            if (!ahb_pool[i].occupied) {
+                chosen = i;
+                break;
+            }
+            if (ahb_pool[i].wl_refs == 0U && ahb_pool[i].sf_refs == 0U &&
+                ahb_pool[i].last_used < oldest) {
+                oldest = ahb_pool[i].last_used;
+                chosen = i;
+            }
         }
     }
     if (chosen == SIZE_MAX) {
@@ -133,6 +136,12 @@ bool VkRenderer::Impl::export_ahb_dmabuf(uint64_t min_bytes,
         return false;
     }
 
+    std::lock_guard<std::mutex> pool_lock(pool_mtx);
+    if (ahb_pool[chosen].occupied &&
+        (ahb_pool[chosen].wl_refs != 0U || ahb_pool[chosen].sf_refs != 0U)) {
+        AHardwareBuffer_release(ahb);
+        return false;
+    }
     if (ahb_pool[chosen].occupied) {
         destroy_ahb_slot(ahb_pool[chosen]);
     }
@@ -231,9 +240,11 @@ void VkRenderer::Impl::destroy_cache_entry(VkImageCacheEntry& entry,
     entry.uid = 0;
     entry.kind = CacheEntryKind::kNone;
     entry.pool_index = 0;
+    entry.image_layout_initialized = false;
 
     if (release_unreferenced_pool && prev_kind == CacheEntryKind::kPoolBuffer &&
         prev_pool_idx < export_pool.size() && !is_pool_slot_referenced(prev_pool_idx)) {
+        std::lock_guard<std::mutex> pool_lock(pool_mtx);
         destroy_export_slot(export_pool[prev_pool_idx]);
     }
 }
@@ -256,6 +267,7 @@ VkImageCacheEntry* VkRenderer::Impl::alloc_victim_entry() noexcept {
 VkImageCacheEntry* VkRenderer::Impl::get_or_import_entry(const DmabufDesc& buf) noexcept {
     for (auto& entry : cache) {
         if (entry.occupied && entry.uid == buf.uid) {
+            std::lock_guard<std::mutex> pool_lock(pool_mtx);
             entry.last_used = ++use_counter;
             if (entry.kind == CacheEntryKind::kPoolBuffer &&
                 entry.pool_index < export_pool.size()) {
@@ -279,45 +291,60 @@ VkImageCacheEntry* VkRenderer::Impl::get_or_import_entry(const DmabufDesc& buf) 
         static_cast<VkDeviceSize>(buf.width) * 4u;
 
     bool is_from_ahb_pool = false;
+    size_t matched_pool_idx = SIZE_MAX;
     struct stat st{};
     const bool have_stat = (::fstat(buf.planes[0].fd.get(), &st) == 0);
-#ifdef __ANDROID__
     if (have_stat) {
+        std::lock_guard<std::mutex> pool_lock(pool_mtx);
+#ifdef __ANDROID__
         size_t ahb_idx = 0;
         is_from_ahb_pool = find_ahb_slot_by_stat(st, ahb_idx);
-    }
 #endif
-
-    // Tier 1: Match zero-copy Adreno OPAQUE_FD buffer exported from our VkBuffer pool
-    if (have_stat && !is_from_ahb_pool) {
-        for (size_t i = 0; i < export_pool.size(); ++i) {
-            auto& slot = export_pool[i];
-            if (slot.occupied && slot.st_dev == st.st_dev && slot.st_ino == st.st_ino &&
-                required_span <= slot.size) {
-                VkImage tmp_img = VK_NULL_HANDLE;
-                VkDeviceMemory tmp_mem = VK_NULL_HANDLE;
-                if (!create_device_local_image(buf.width, buf.height, src_fmt, tmp_img, tmp_mem)) {
-                    return nullptr;
+        if (!is_from_ahb_pool) {
+            for (size_t i = 0; i < export_pool.size(); ++i) {
+                auto& slot = export_pool[i];
+                if (slot.occupied && slot.st_dev == st.st_dev && slot.st_ino == st.st_ino &&
+                    required_span <= slot.size) {
+                    matched_pool_idx = i;
+                    slot.last_used = ++use_counter;
+                    break;
                 }
-                VkImageCacheEntry* victim = alloc_victim_entry();
-                victim->uid = buf.uid;
-                victim->last_used = ++use_counter;
-                victim->kind = CacheEntryKind::kPoolBuffer;
-                victim->pool_index = i;
-                victim->image = tmp_img;
-                victim->memory = tmp_mem;
-                victim->format = src_fmt;
-                victim->width = buf.width;
-                victim->height = buf.height;
-                victim->occupied = true;
-                slot.last_used = victim->last_used;
-                return victim;
             }
         }
     }
 
-    // Tier 2A: Zero-CPU-copy DMA-BUF VkBuffer import
-    if (has_dmabuf_ext && (buf.planes[0].stride % 4u) == 0u) {
+    // Tier 1: Match zero-copy Adreno OPAQUE_FD buffer exported from our VkBuffer pool
+    if (matched_pool_idx != SIZE_MAX) {
+        VkImage tmp_img = VK_NULL_HANDLE;
+        VkDeviceMemory tmp_mem = VK_NULL_HANDLE;
+        if (!create_device_local_image(buf.width, buf.height, src_fmt, tmp_img, tmp_mem)) {
+            return nullptr;
+        }
+        VkImageCacheEntry* victim = alloc_victim_entry();
+        victim->uid = buf.uid;
+        {
+            std::lock_guard<std::mutex> pool_lock(pool_mtx);
+            victim->last_used = ++use_counter;
+            if (matched_pool_idx < export_pool.size()) {
+                export_pool[matched_pool_idx].last_used = victim->last_used;
+            }
+        }
+        victim->kind = CacheEntryKind::kPoolBuffer;
+        victim->pool_index = matched_pool_idx;
+        victim->image = tmp_img;
+        victim->memory = tmp_mem;
+        victim->format = src_fmt;
+        victim->width = buf.width;
+        victim->height = buf.height;
+        victim->image_layout_initialized = false;
+        victim->occupied = true;
+        return victim;
+    }
+
+    // Tier 2A: Zero-CPU-copy DMA-BUF VkBuffer import (explicit linear or Wayshim AHB pool only)
+    constexpr uint64_t kDrmFormatModLinear = 0ULL;
+    if (has_dmabuf_ext && (buf.modifier == kDrmFormatModLinear || is_from_ahb_pool) &&
+        (buf.planes[0].stride % 4u) == 0u) {
         UniqueFd dup_fd = buf.planes[0].fd.dup_cloexec();
         if (dup_fd.valid()) {
             const VkExternalMemoryHandleTypeFlagBits handle_type =
@@ -338,10 +365,24 @@ VkImageCacheEntry* VkRenderer::Impl::get_or_import_entry(const DmabufDesc& buf) 
             if (vkCreateBuffer(device, &buf_info, nullptr, &imp_buf) == VK_SUCCESS) {
                 VkMemoryRequirements mem_req{};
                 vkGetBufferMemoryRequirements(device, imp_buf, &mem_req);
-                uint32_t mem_type = find_memory_type(mem_props, mem_req.memoryTypeBits,
-                                                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-                if (mem_type == UINT32_MAX) {
-                    mem_type = find_memory_type(mem_props, mem_req.memoryTypeBits, 0);
+                uint32_t valid_mem_bits = mem_req.memoryTypeBits;
+                bool fd_props_ok = true;
+                if (get_memory_fd_props != nullptr) {
+                    VkMemoryFdPropertiesKHR fd_props{};
+                    fd_props.sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR;
+                    if (get_memory_fd_props(device, handle_type, dup_fd.get(), &fd_props) ==
+                        VK_SUCCESS) {
+                        valid_mem_bits &= fd_props.memoryTypeBits;
+                    } else {
+                        fd_props_ok = false;
+                    }
+                }
+                uint32_t mem_type = fd_props_ok
+                                        ? find_memory_type(mem_props, valid_mem_bits,
+                                                           VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+                                        : UINT32_MAX;
+                if (fd_props_ok && mem_type == UINT32_MAX) {
+                    mem_type = find_memory_type(mem_props, valid_mem_bits, 0);
                 }
                 if (mem_type != UINT32_MAX) {
                     int raw_fd = dup_fd.release();
@@ -366,13 +407,17 @@ VkImageCacheEntry* VkRenderer::Impl::get_or_import_entry(const DmabufDesc& buf) 
                         if (vkBindBufferMemory(device, imp_buf, buf_mem, 0) == VK_SUCCESS) {
                             VkImageCacheEntry* victim = alloc_victim_entry();
                             victim->uid = buf.uid;
-                            victim->last_used = ++use_counter;
+                            {
+                                std::lock_guard<std::mutex> pool_lock(pool_mtx);
+                                victim->last_used = ++use_counter;
+                            }
                             victim->kind = CacheEntryKind::kImportedBuffer;
                             victim->buffer = imp_buf;
                             victim->buffer_memory = buf_mem;
                             victim->format = src_fmt;
                             victim->width = buf.width;
                             victim->height = buf.height;
+                            victim->image_layout_initialized = false;
                             victim->occupied = true;
                             return victim;
                         }
@@ -387,7 +432,6 @@ VkImageCacheEntry* VkRenderer::Impl::get_or_import_entry(const DmabufDesc& buf) 
     }
 
     // Tier 2B: Direct Vulkan external memory image import
-    constexpr uint64_t kDrmFormatModLinear = 0ULL;
     if (!is_from_ahb_pool && has_dmabuf_ext &&
         buf.modifier == kDrmFormatModLinear &&
         buf.planes[0].offset == 0u && buf.planes[0].stride == buf.width * 4u) {
@@ -412,16 +456,36 @@ VkImageCacheEntry* VkRenderer::Impl::get_or_import_entry(const DmabufDesc& buf) 
             img_info.tiling = VK_IMAGE_TILING_LINEAR;
             img_info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
             img_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-            img_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            img_info.initialLayout = VK_IMAGE_LAYOUT_PREINITIALIZED;
 
             VkImage image = VK_NULL_HANDLE;
             if (vkCreateImage(device, &img_info, nullptr, &image) == VK_SUCCESS) {
+                VkImageSubresource subres{};
+                subres.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+                VkSubresourceLayout layout{};
+                vkGetImageSubresourceLayout(device, image, &subres, &layout);
+                const bool pitch_match =
+                    (layout.offset == 0u && layout.rowPitch == buf.planes[0].stride);
                 VkMemoryRequirements mem_req{};
                 vkGetImageMemoryRequirements(device, image, &mem_req);
-                uint32_t mem_type = find_memory_type(mem_props, mem_req.memoryTypeBits,
-                                                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-                if (mem_type == UINT32_MAX) {
-                    mem_type = find_memory_type(mem_props, mem_req.memoryTypeBits, 0);
+                uint32_t valid_mem_bits = mem_req.memoryTypeBits;
+                bool fd_props_ok = pitch_match;
+                if (fd_props_ok && get_memory_fd_props != nullptr) {
+                    VkMemoryFdPropertiesKHR fd_props{};
+                    fd_props.sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR;
+                    if (get_memory_fd_props(device, handle_type, dup_fd.get(), &fd_props) ==
+                        VK_SUCCESS) {
+                        valid_mem_bits &= fd_props.memoryTypeBits;
+                    } else {
+                        fd_props_ok = false;
+                    }
+                }
+                uint32_t mem_type = fd_props_ok
+                                        ? find_memory_type(mem_props, valid_mem_bits,
+                                                           VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+                                        : UINT32_MAX;
+                if (fd_props_ok && mem_type == UINT32_MAX) {
+                    mem_type = find_memory_type(mem_props, valid_mem_bits, 0);
                 }
                 if (mem_type != UINT32_MAX) {
                     int raw_fd = dup_fd.release();
@@ -446,13 +510,17 @@ VkImageCacheEntry* VkRenderer::Impl::get_or_import_entry(const DmabufDesc& buf) 
                         if (vkBindImageMemory(device, image, memory, 0) == VK_SUCCESS) {
                             VkImageCacheEntry* victim = alloc_victim_entry();
                             victim->uid = buf.uid;
-                            victim->last_used = ++use_counter;
+                            {
+                                std::lock_guard<std::mutex> pool_lock(pool_mtx);
+                                victim->last_used = ++use_counter;
+                            }
                             victim->kind = CacheEntryKind::kImportedImage;
                             victim->image = image;
                             victim->memory = memory;
                             victim->format = src_fmt;
                             victim->width = buf.width;
                             victim->height = buf.height;
+                            victim->image_layout_initialized = false;
                             victim->occupied = true;
                             return victim;
                         }
@@ -480,7 +548,10 @@ VkImageCacheEntry* VkRenderer::Impl::get_or_import_entry(const DmabufDesc& buf) 
     }
     VkImageCacheEntry* victim = alloc_victim_entry();
     victim->uid = buf.uid;
-    victim->last_used = ++use_counter;
+    {
+        std::lock_guard<std::mutex> pool_lock(pool_mtx);
+        victim->last_used = ++use_counter;
+    }
     victim->kind = CacheEntryKind::kMmapFallback;
     victim->image = tmp_img;
     victim->memory = tmp_mem;
@@ -489,6 +560,7 @@ VkImageCacheEntry* VkRenderer::Impl::get_or_import_entry(const DmabufDesc& buf) 
     victim->height = buf.height;
     victim->mmap_ptr = ptr;
     victim->mmap_size = map_len;
+    victim->image_layout_initialized = false;
     victim->occupied = true;
     return victim;
 }
@@ -538,25 +610,37 @@ bool VkRenderer::export_shared_dmabuf(uint64_t min_bytes,
     }
 
     size_t chosen_slot = SIZE_MAX;
+    bool slot_occupied = false;
     uint64_t oldest_tick = UINT64_MAX;
-    for (size_t i = 0; i < impl_->export_pool.size(); ++i) {
-        if (!impl_->export_pool[i].occupied) {
-            chosen_slot = i;
-            break;
-        }
-        if (!impl_->is_pool_slot_referenced(i) &&
-            impl_->export_pool[i].last_used < oldest_tick) {
-            oldest_tick = impl_->export_pool[i].last_used;
-            chosen_slot = i;
+    {
+        std::lock_guard<std::mutex> exec_lock(impl_->vk_exec_mtx);
+        std::lock_guard<std::mutex> pool_lock(impl_->pool_mtx);
+        for (size_t i = 0; i < impl_->export_pool.size(); ++i) {
+            if (!impl_->export_pool[i].occupied) {
+                chosen_slot = i;
+                slot_occupied = false;
+                break;
+            }
+            if (!impl_->is_pool_slot_referenced(i) &&
+                impl_->export_pool[i].last_used < oldest_tick) {
+                oldest_tick = impl_->export_pool[i].last_used;
+                chosen_slot = i;
+                slot_occupied = true;
+            }
         }
     }
     if (chosen_slot == SIZE_MAX) {
         return false;
     }
-    if (impl_->export_pool[chosen_slot].occupied) {
+    if (slot_occupied) {
         std::lock_guard<std::mutex> exec_lock(impl_->vk_exec_mtx);
         impl_->wait_in_flight_fences();
-        impl_->destroy_export_slot(impl_->export_pool[chosen_slot]);
+        std::lock_guard<std::mutex> pool_lock(impl_->pool_mtx);
+        if (!impl_->is_pool_slot_referenced(chosen_slot)) {
+            impl_->destroy_export_slot(impl_->export_pool[chosen_slot]);
+        } else {
+            return false;
+        }
     }
 
     const VkDeviceSize aligned_req =
@@ -645,14 +729,17 @@ bool VkRenderer::export_shared_dmabuf(uint64_t min_bytes,
         return false;
     }
 
-    auto& slot = impl_->export_pool[chosen_slot];
-    slot.occupied = true;
-    slot.st_dev = st.st_dev;
-    slot.st_ino = st.st_ino;
-    slot.last_used = ++impl_->use_counter;
-    slot.size = alloc_sz;
-    slot.buffer = shared_buf;
-    slot.memory = shared_mem;
+    {
+        std::lock_guard<std::mutex> pool_lock(impl_->pool_mtx);
+        auto& slot = impl_->export_pool[chosen_slot];
+        slot.occupied = true;
+        slot.st_dev = st.st_dev;
+        slot.st_ino = st.st_ino;
+        slot.last_used = ++impl_->use_counter;
+        slot.size = alloc_sz;
+        slot.buffer = shared_buf;
+        slot.memory = shared_mem;
+    }
 
     out_actual_bytes = static_cast<uint64_t>(alloc_sz);
     out_fd = std::move(owned_fd);
@@ -705,6 +792,7 @@ void VkRenderer::register_dmabuf_uid(uint64_t uid, int dmabuf_fd) noexcept {
     if (::fstat(dmabuf_fd, &st) != 0) {
         return;
     }
+    std::lock_guard<std::mutex> pool_lock(impl_->pool_mtx);
     size_t slot_idx = 0;
     if (!impl_->find_ahb_slot_by_stat(st, slot_idx)) {
         return;
@@ -731,24 +819,28 @@ void VkRenderer::purge_buffer_uid(uint64_t uid) noexcept {
         return;
     }
 #ifdef __ANDROID__
-    for (auto& binding : impl_->uid_bindings) {
-        if (binding.occupied && binding.uid == uid) {
-            const size_t slot_idx = binding.slot_index;
-            binding.occupied = false;
-            binding.uid = 0;
-            binding.slot_index = 0;
-            if (slot_idx < impl_->ahb_pool.size()) {
-                auto& slot = impl_->ahb_pool[slot_idx];
-                if (slot.wl_refs > 0U) {
-                    --slot.wl_refs;
-                }
-                if (slot.occupied && slot.wl_refs == 0U && slot.sf_refs == 0U) {
-                    impl_->destroy_ahb_slot(slot);
+    {
+        std::lock_guard<std::mutex> pool_lock(impl_->pool_mtx);
+        for (auto& binding : impl_->uid_bindings) {
+            if (binding.occupied && binding.uid == uid) {
+                const size_t slot_idx = binding.slot_index;
+                binding.occupied = false;
+                binding.uid = 0;
+                binding.slot_index = 0;
+                if (slot_idx < impl_->ahb_pool.size()) {
+                    auto& slot = impl_->ahb_pool[slot_idx];
+                    if (slot.wl_refs > 0U) {
+                        --slot.wl_refs;
+                    }
+                    if (slot.occupied && slot.wl_refs == 0U && slot.sf_refs == 0U) {
+                        impl_->destroy_ahb_slot(slot);
+                    }
                 }
             }
         }
     }
 #endif
+    std::lock_guard<std::mutex> exec_lock(impl_->vk_exec_mtx);
     bool found_vk_cache = false;
     for (const auto& entry : impl_->cache) {
         if (entry.occupied && entry.uid == uid) {
@@ -757,7 +849,6 @@ void VkRenderer::purge_buffer_uid(uint64_t uid) noexcept {
         }
     }
     if (found_vk_cache) {
-        std::lock_guard<std::mutex> exec_lock(impl_->vk_exec_mtx);
         impl_->wait_in_flight_fences();
         for (auto& entry : impl_->cache) {
             if (entry.occupied && entry.uid == uid) {
@@ -779,6 +870,7 @@ void VkRenderer::purge_all_images() noexcept {
             impl_->destroy_cache_entry(entry, false);
         }
     }
+    std::lock_guard<std::mutex> pool_lock(impl_->pool_mtx);
     for (auto& slot : impl_->export_pool) {
         if (slot.occupied) {
             impl_->destroy_export_slot(slot);

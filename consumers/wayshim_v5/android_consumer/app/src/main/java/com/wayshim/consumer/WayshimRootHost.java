@@ -17,6 +17,8 @@ import android.view.SurfaceControl;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -47,6 +49,11 @@ public final class WayshimRootHost {
     private volatile IBinder clientBinder;
     private final int expectedClientUid;
     private final AtomicLong nextTransferId = new AtomicLong(1L);
+    private final ExecutorService clipCallbackExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "WayshimHostClipCb");
+        t.setDaemon(true);
+        return t;
+    });
 
     private WayshimRootHost(int expectedClientUid) {
         this.expectedClientUid = expectedClientUid;
@@ -173,21 +180,26 @@ public final class WayshimRootHost {
         if (entry == null) {
             return;
         }
+        boolean interrupted = false;
         synchronized (entry) {
             entry.closing = true;
             while (entry.inFlight > 0) {
                 try {
                     entry.wait();
                 } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
+                    interrupted = true;
                 }
             }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
         }
         entry.clipAssembler.clear();
         entry.nativeInstance.destroy();
     }
 
     private void shutdownAll() {
+        clipCallbackExecutor.shutdownNow();
         ArrayList<SessionEntry> snapshot = new ArrayList<>();
         synchronized (this) {
             for (int i = 0; i < sessions.size(); i++) {
@@ -286,24 +298,33 @@ public final class WayshimRootHost {
             Log.w(TAG, "Clipboard callback exceeds max size: " + bytes.length);
             return;
         }
-        long transferId = nextTransferId.getAndIncrement();
-        int totalLen = bytes.length;
-        for (int offset = 0; offset < totalLen; offset += WayshimHostBridge.CLIP_CHUNK_THRESHOLD) {
-            int len = Math.min(WayshimHostBridge.CLIP_CHUNK_THRESHOLD, totalLen - offset);
-            Parcel data = Parcel.obtain();
-            try {
-                data.writeInterfaceToken(WayshimHostBridge.CLIENT_DESCRIPTOR);
-                data.writeLong(sessionId);
-                data.writeLong(transferId);
-                data.writeInt(totalLen);
-                data.writeInt(offset);
-                data.writeByteArray(bytes, offset, len);
-                cb.transact(WayshimHostBridge.CB_CLIP_UTF8_CHUNK, data, null, 0);
-            } catch (RemoteException ignored) {
-                break;
-            } finally {
-                data.recycle();
-            }
+        final long transferId = nextTransferId.getAndIncrement();
+        final int totalLen = bytes.length;
+        try {
+            clipCallbackExecutor.execute(() -> {
+                IBinder activeCb = clientBinder;
+                if (activeCb == null || !activeCb.isBinderAlive()) {
+                    return;
+                }
+                for (int offset = 0; offset < totalLen; offset += WayshimHostBridge.CLIP_CHUNK_THRESHOLD) {
+                    int len = Math.min(WayshimHostBridge.CLIP_CHUNK_THRESHOLD, totalLen - offset);
+                    Parcel data = Parcel.obtain();
+                    try {
+                        data.writeInterfaceToken(WayshimHostBridge.CLIENT_DESCRIPTOR);
+                        data.writeLong(sessionId);
+                        data.writeLong(transferId);
+                        data.writeInt(totalLen);
+                        data.writeInt(offset);
+                        data.writeByteArray(bytes, offset, len);
+                        activeCb.transact(WayshimHostBridge.CB_CLIP_UTF8_CHUNK, data, null, 0);
+                    } catch (RemoteException ignored) {
+                        break;
+                    } finally {
+                        data.recycle();
+                    }
+                }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException ignored) {
         }
     }
 

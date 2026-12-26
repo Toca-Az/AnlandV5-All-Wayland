@@ -77,11 +77,13 @@ public final class DisplaySessionService extends Service {
     private final java.util.concurrent.atomic.AtomicLong nextConnectSeq =
             new java.util.concurrent.atomic.AtomicLong(0);
     private boolean foregroundStarted = false;
+    private final WayshimHostClient.HostDeathListener hostDeathListener =
+            () -> mainHandler.post(this::recoverFromHostDeath);
 
     @Override
     public void onCreate() {
         super.onCreate();
-        WayshimHostClient.setHostDeathListener(() -> mainHandler.post(this::recoverFromHostDeath));
+        WayshimHostClient.setHostDeathListener(hostDeathListener);
         Native.initHostContext(getApplicationContext(), new AppSettingsStore(this).isUseRoot());
         startContainersObserver();
     }
@@ -97,6 +99,7 @@ public final class DisplaySessionService extends Service {
         }
         Log.w(TAG, "Root host died; tearing down " + snapshot.size() + " stale session(s)");
         for (SessionEntry entry : snapshot) {
+            entry.clipboard.nativeClipListening(false);
             try {
                 entry.nativeHandle.destroy();
             } catch (Throwable ignored) {
@@ -138,6 +141,7 @@ public final class DisplaySessionService extends Service {
 
     @Override
     public void onDestroy() {
+        WayshimHostClient.clearHostDeathListener(hostDeathListener);
         stopContainersObserver();
         List<SessionEntry> snapshot;
         synchronized (sessions) {
@@ -145,6 +149,7 @@ public final class DisplaySessionService extends Service {
             sessions.clear();
         }
         for (SessionEntry entry : snapshot) {
+            entry.clipboard.nativeClipListening(false);
             entry.nativeHandle.stop();
             entry.nativeHandle.destroy();
         }
@@ -367,6 +372,11 @@ public final class DisplaySessionService extends Service {
         }
     }
 
+    public boolean isSessionCurrent(String socketPath, Native handle) {
+        SessionEntry existing = getSession(socketPath);
+        return existing != null && existing.nativeHandle == handle;
+    }
+
     public SessionEntry acquireSession(String socketPath) {
         if (socketPath == null || socketPath.trim().isEmpty()) {
             socketPath = new java.io.File(getCacheDir(), "wayland-0").getAbsolutePath();
@@ -424,6 +434,7 @@ public final class DisplaySessionService extends Service {
             removed = sessions.remove(socketPath);
         }
         if (removed != null) {
+            removed.clipboard.nativeClipListening(false);
             removed.nativeHandle.stop();
             removed.nativeHandle.destroy();
         }
@@ -445,6 +456,7 @@ public final class DisplaySessionService extends Service {
             sessions.clear();
         }
         for (SessionEntry entry : snapshot) {
+            entry.clipboard.nativeClipListening(false);
             entry.nativeHandle.stop();
             entry.nativeHandle.destroy();
         }

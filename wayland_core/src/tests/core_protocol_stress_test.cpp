@@ -331,5 +331,76 @@ int main() {
     }
 
     wc_destroy(core);
+
+    /* Regression test for BUG-04: destroy wl_surface before
+     * zwp_linux_surface_synchronization_v1 and issue get_release on the
+     * orphaned synchronization object. Server must post NO_SURFACE cleanly
+     * without use-after-free. */
+    {
+        ServerState srv2{};
+        wc_config_t cfg2{};
+        cfg2.initial_listen_fd = -1;
+        cfg2.width_px = 640U;
+        cfg2.height_px = 480U;
+        cfg2.refresh_mhz = 60000U;
+        cfg2.callbacks.on_client_disconnected = on_disconnected;
+        cfg2.userdata = &srv2;
+
+        wc_core_t* core2 = wc_create(&cfg2);
+        if (core2 == nullptr || wc_start(core2) != WC_OK) {
+            wc_destroy(core2);
+            return 1;
+        }
+        int sv2[2]{-1, -1};
+        if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv2) != 0) {
+            wc_destroy(core2);
+            return 1;
+        }
+        if (wc_adopt_client_fd(core2, sv2[0]) != WC_OK) {
+            ::close(sv2[0]);
+            ::close(sv2[1]);
+            wc_destroy(core2);
+            return 1;
+        }
+        wl_display* dpy2 = wl_display_connect_to_fd(sv2[1]);
+        if (dpy2 == nullptr) {
+            ::close(sv2[1]);
+            wc_destroy(core2);
+            return 1;
+        }
+        ClientGlobals g2{};
+        wl_registry* reg2 = wl_display_get_registry(dpy2);
+        wl_registry_add_listener(reg2, &kRegistryListener, &g2);
+        wl_display_roundtrip(dpy2);
+        if (g2.compositor != nullptr && g2.explicit_sync != nullptr) {
+            wl_surface* surf2 = wl_compositor_create_surface(g2.compositor);
+            zwp_linux_surface_synchronization_v1* sync2 =
+                zwp_linux_explicit_synchronization_v1_get_synchronization(
+                    g2.explicit_sync, surf2);
+            wl_display_roundtrip(dpy2);
+            wl_surface_destroy(surf2);
+            wl_display_roundtrip(dpy2);
+            zwp_linux_buffer_release_v1* rel2 =
+                zwp_linux_surface_synchronization_v1_get_release(sync2);
+            (void)wl_display_roundtrip(dpy2);
+            if (rel2 != nullptr) {
+                zwp_linux_buffer_release_v1_destroy(rel2);
+            }
+            zwp_linux_surface_synchronization_v1_destroy(sync2);
+        }
+        if (g2.wm_base != nullptr) xdg_wm_base_destroy(g2.wm_base);
+        if (g2.explicit_sync != nullptr) zwp_linux_explicit_synchronization_v1_destroy(g2.explicit_sync);
+        if (g2.shm != nullptr) wl_shm_destroy(g2.shm);
+        if (g2.seat != nullptr) wl_seat_destroy(g2.seat);
+        if (g2.compositor != nullptr) wl_compositor_destroy(g2.compositor);
+        wl_registry_destroy(reg2);
+        wl_display_disconnect(dpy2);
+
+        std::unique_lock<std::mutex> lock(srv2.mtx);
+        (void)srv2.cv.wait_for(lock, std::chrono::seconds(2),
+                               [&srv2]() noexcept { return srv2.disconnected; });
+        lock.unlock();
+        wc_destroy(core2);
+    }
     return 0;
 }

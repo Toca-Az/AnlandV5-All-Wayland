@@ -28,6 +28,7 @@ struct ExplicitSyncManager::Impl {
     struct SurfaceSyncState {
         Impl* impl{nullptr};
         wl_resource* surface_res{nullptr};
+        wl_resource* sync_res{nullptr};
         TrackedWlResource surface_guard{};
         UniqueFd pending_acquire_fence{};
         TrackedWlResource pending_release_guard{};
@@ -63,8 +64,23 @@ struct ExplicitSyncManager::Impl {
         if (st == nullptr) {
             return;
         }
-        Impl* owner = st->impl;
+        /* Keep SurfaceSyncState alive until sync_res itself is destroyed so
+         * requests sent on an orphaned zwp_linux_surface_synchronization_v1
+         * report NO_SURFACE instead of triggering use-after-free. */
         st->surface_res = nullptr;
+        st->pending_release_guard.reset();
+        st->pending_acquire_fence.reset();
+    }
+
+    static void on_sync_resource_destroy(wl_resource* resource) noexcept {
+        auto* st = static_cast<SurfaceSyncState*>(wl_resource_get_user_data(resource));
+        if (st == nullptr) {
+            return;
+        }
+        Impl* owner = st->impl;
+        st->sync_res = nullptr;
+        st->surface_res = nullptr;
+        st->surface_guard.reset();
         st->pending_release_guard.reset();
         st->pending_acquire_fence.reset();
         if (owner != nullptr) {
@@ -190,15 +206,25 @@ struct ExplicitSyncManager::Impl {
                                                int32_t fd) noexcept {
         UniqueFd owned_fd(fd);
         auto* st = static_cast<SurfaceSyncState*>(wl_resource_get_user_data(resource));
-        if (st != nullptr) {
-            st->pending_acquire_fence = std::move(owned_fd);
+        if (st == nullptr || st->surface_res == nullptr) {
+            wl_resource_post_error(
+                resource, ZWP_LINUX_SURFACE_SYNCHRONIZATION_V1_ERROR_NO_SURFACE,
+                "wl_surface was already destroyed");
+            return;
         }
+        st->pending_acquire_fence = std::move(owned_fd);
     }
 
     static void surface_sync_get_release(wl_client* client,
                                          wl_resource* resource,
                                          uint32_t id) noexcept {
         auto* st = static_cast<SurfaceSyncState*>(wl_resource_get_user_data(resource));
+        if (st == nullptr || st->surface_res == nullptr) {
+            wl_resource_post_error(
+                resource, ZWP_LINUX_SURFACE_SYNCHRONIZATION_V1_ERROR_NO_SURFACE,
+                "wl_surface was already destroyed");
+            return;
+        }
         uint32_t ver = wl_resource_get_version(resource);
         wl_resource* rel = wl_resource_create(
             client, &zwp_linux_buffer_release_v1_interface, static_cast<int>(ver), id);
@@ -207,9 +233,7 @@ struct ExplicitSyncManager::Impl {
             return;
         }
         wl_resource_set_implementation(rel, nullptr, nullptr, nullptr);
-        if (st != nullptr) {
-            st->pending_release_guard.set(rel);
-        }
+        st->pending_release_guard.set(rel);
     }
 
     static void explicit_sync_get_synchronization(wl_client* client,
@@ -267,6 +291,14 @@ void ExplicitSyncManager::Impl::explicit_sync_get_synchronization(
     uint32_t id,
     wl_resource* surface) noexcept {
     auto* impl = static_cast<Impl*>(wl_resource_get_user_data(resource));
+    if (impl != nullptr && surface != nullptr &&
+        impl->find_surface_state(surface) != nullptr) {
+        wl_resource_post_error(
+            resource,
+            ZWP_LINUX_EXPLICIT_SYNCHRONIZATION_V1_ERROR_SYNCHRONIZATION_EXISTS,
+            "wl_surface already has a synchronization object");
+        return;
+    }
     uint32_t ver = wl_resource_get_version(resource);
     wl_resource* sync_res = wl_resource_create(
         client, &zwp_linux_surface_synchronization_v1_interface,
@@ -277,25 +309,27 @@ void ExplicitSyncManager::Impl::explicit_sync_get_synchronization(
     }
     SurfaceSyncState* st = nullptr;
     if (impl != nullptr && surface != nullptr) {
-        st = impl->find_surface_state(surface);
-        if (st == nullptr) {
-            constexpr size_t kMaxSyncSurfaces = 256U;
-            if (impl->surface_states.size() >= kMaxSyncSurfaces) {
-                wl_resource_destroy(sync_res);
-                wl_client_post_no_memory(client);
-                return;
-            }
-            st = new (std::nothrow) SurfaceSyncState();
-            if (st != nullptr) {
-                st->impl = impl;
-                st->surface_res = surface;
-                st->surface_guard.set(
-                    surface, Impl::on_tracked_surface_destroy, st);
-                impl->surface_states.push_back(st);
-            }
+        constexpr size_t kMaxSyncSurfaces = 256U;
+        if (impl->surface_states.size() >= kMaxSyncSurfaces) {
+            wl_resource_destroy(sync_res);
+            wl_client_post_no_memory(client);
+            return;
         }
+        st = new (std::nothrow) SurfaceSyncState();
+        if (st == nullptr) {
+            wl_resource_destroy(sync_res);
+            wl_client_post_no_memory(client);
+            return;
+        }
+        st->impl = impl;
+        st->surface_res = surface;
+        st->sync_res = sync_res;
+        st->surface_guard.set(
+            surface, Impl::on_tracked_surface_destroy, st);
+        impl->surface_states.push_back(st);
     }
-    wl_resource_set_implementation(sync_res, &kSurfaceSyncInterface, st, nullptr);
+    wl_resource_set_implementation(
+        sync_res, &kSurfaceSyncInterface, st, Impl::on_sync_resource_destroy);
 }
 
 void ExplicitSyncManager::Impl::add_release_watch(
@@ -478,6 +512,10 @@ void ExplicitSyncManager::on_client_disconnected() noexcept {
     }
     for (Impl::SurfaceSyncState* st : impl_->surface_states) {
         if (st != nullptr) {
+            if (st->sync_res != nullptr) {
+                wl_resource_set_user_data(st->sync_res, nullptr);
+                st->sync_res = nullptr;
+            }
             st->surface_guard.reset();
             st->pending_release_guard.reset();
             st->pending_acquire_fence.reset();

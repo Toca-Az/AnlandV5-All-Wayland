@@ -1,5 +1,6 @@
 #include "wayland_core.h"
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -303,6 +304,121 @@ bool test_self_thread_stop_in_callback() noexcept {
     return true;
 }
 
+bool test_concurrent_stop_and_unwatch() noexcept {
+    struct WatchState {
+        std::atomic<bool> freed{false};
+        std::atomic<bool> uaf_detected{false};
+    };
+
+    auto watch_cb = [](int fd, uint32_t /*mask*/, void* userdata) noexcept {
+        auto* ws = static_cast<WatchState*>(userdata);
+        char buf[16];
+        (void)::read(fd, buf, sizeof(buf));
+        if (ws->freed.load(std::memory_order_acquire)) {
+            ws->uaf_detected.store(true, std::memory_order_release);
+        }
+    };
+
+    wc_config_t cfg{};
+    cfg.initial_listen_fd = -1;
+    cfg.width_px = 640U;
+    cfg.height_px = 480U;
+    cfg.refresh_mhz = 60000U;
+
+    for (int iter = 0; iter < 50; ++iter) {
+        wc_core_t* core = wc_create(&cfg);
+        if (core == nullptr || wc_start(core) != WC_OK) {
+            wc_destroy(core);
+            return false;
+        }
+        int pipes[2]{-1, -1};
+        if (::pipe(pipes) != 0) {
+            wc_destroy(core);
+            return false;
+        }
+        WatchState ws{};
+        wc_fd_watch_t* watch = wc_watch_fd(core, pipes[0], WC_EVENT_READABLE, watch_cb, &ws);
+        if (watch == nullptr) {
+            ::close(pipes[0]);
+            ::close(pipes[1]);
+            wc_destroy(core);
+            return false;
+        }
+        const char byte = 'x';
+        (void)::write(pipes[1], &byte, 1);
+
+        std::thread stopper([core]() noexcept { wc_stop(core); });
+        std::thread unwatcher([core, watch, &ws]() noexcept {
+            wc_unwatch_fd(core, watch);
+            ws.freed.store(true, std::memory_order_release);
+        });
+        stopper.join();
+        unwatcher.join();
+
+        ::close(pipes[0]);
+        ::close(pipes[1]);
+        wc_destroy(core);
+        if (ws.uaf_detected.load(std::memory_order_acquire)) {
+            std::fprintf(stderr, "watch callback ran after wc_unwatch_fd returned\n");
+            return false;
+        }
+    }
+    return true;
+}
+
+bool test_post_rejected_when_stopped() noexcept {
+    wc_config_t cfg{};
+    cfg.initial_listen_fd = -1;
+    cfg.width_px = 640U;
+    cfg.height_px = 480U;
+    cfg.refresh_mhz = 60000U;
+    wc_core_t* core = wc_create(&cfg);
+    if (core == nullptr) {
+        return false;
+    }
+
+    wc_input_event_t ev{};
+    ev.type = WC_INPUT_KEY;
+    ev.u.key.code = 30;
+    ev.u.key.value = 1;
+
+    if (wc_post_input(core, &ev) != WC_ERR_STATE ||
+        wc_post_text_utf8(core, "hi", 2U) != WC_ERR_STATE ||
+        wc_post_text_utf8(core, "", 0U) != WC_ERR_STATE ||
+        wc_post_clipboard_utf8(core, "clip", 4U) != WC_ERR_STATE) {
+        std::fprintf(stderr, "post calls must fail with WC_ERR_STATE before wc_start\n");
+        wc_destroy(core);
+        return false;
+    }
+
+    if (wc_start(core) != WC_OK) {
+        wc_destroy(core);
+        return false;
+    }
+    std::atomic<bool> stop_flag{false};
+    std::thread poster([core, &ev, &stop_flag]() noexcept {
+        while (!stop_flag.load(std::memory_order_acquire)) {
+            (void)wc_post_input(core, &ev);
+            (void)wc_post_text_utf8(core, "abc", 3U);
+            (void)wc_post_clipboard_utf8(core, "xyz", 3U);
+        }
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    wc_stop(core);
+    stop_flag.store(true, std::memory_order_release);
+    poster.join();
+
+    if (wc_post_input(core, &ev) != WC_ERR_STATE ||
+        wc_post_text_utf8(core, "hi", 2U) != WC_ERR_STATE ||
+        wc_post_clipboard_utf8(core, "clip", 4U) != WC_ERR_STATE) {
+        std::fprintf(stderr, "post calls must fail with WC_ERR_STATE after wc_stop\n");
+        wc_destroy(core);
+        return false;
+    }
+    wc_destroy(core);
+    return true;
+}
+
 }  // namespace
 
 int main() {
@@ -316,6 +432,12 @@ int main() {
         return 1;
     }
     if (!test_self_thread_stop_in_callback()) {
+        return 1;
+    }
+    if (!test_concurrent_stop_and_unwatch()) {
+        return 1;
+    }
+    if (!test_post_rejected_when_stopped()) {
         return 1;
     }
     return 0;

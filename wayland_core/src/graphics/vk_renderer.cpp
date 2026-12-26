@@ -348,6 +348,20 @@ void VkRenderer::Impl::wait_in_flight_fences() noexcept {
     }
 }
 
+void VkRenderer::Impl::recover_unsignaled_fence(size_t cur) noexcept {
+    if (device == VK_NULL_HANDLE || cur >= fences.size()) {
+        return;
+    }
+    if (fences[cur] != VK_NULL_HANDLE) {
+        vkDestroyFence(device, fences[cur], nullptr);
+        fences[cur] = VK_NULL_HANDLE;
+    }
+    VkFenceCreateInfo fence_info{};
+    fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    fence_info.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+    (void)vkCreateFence(device, &fence_info, nullptr, &fences[cur]);
+}
+
 void VkRenderer::Impl::export_release_fence_if_supported(size_t idx, UniqueFd& out_release_fence) noexcept {
     if (!sem_exportable || get_semaphore_fd == nullptr ||
         idx >= export_sems.size() || export_sems[idx] == VK_NULL_HANDLE) {
@@ -581,10 +595,8 @@ bool VkRenderer::init_display() noexcept {
     VkResult res_inst = vkCreateInstance(&inst_info, nullptr, &impl->instance);
     if (res_inst != VK_SUCCESS) {
         vk_log("vkCreateInstance failed: %d", static_cast<int>(res_inst));
-#ifdef __ANDROID__
         impl->sc_bridge->release();
         impl->sc_bridge = nullptr;
-#endif
         delete impl;
         return false;
     }
@@ -593,10 +605,8 @@ bool VkRenderer::init_display() noexcept {
     vkEnumeratePhysicalDevices(impl->instance, &gpu_count, nullptr);
     if (gpu_count == 0u) {
         vkDestroyInstance(impl->instance, nullptr);
-#ifdef __ANDROID__
         impl->sc_bridge->release();
         impl->sc_bridge = nullptr;
-#endif
         delete impl;
         return false;
     }
@@ -677,10 +687,8 @@ bool VkRenderer::init_display() noexcept {
     if (res_dev != VK_SUCCESS) {
         vk_log("vkCreateDevice failed: %d", static_cast<int>(res_dev));
         vkDestroyInstance(impl->instance, nullptr);
-#ifdef __ANDROID__
         impl->sc_bridge->release();
         impl->sc_bridge = nullptr;
-#endif
         delete impl;
         return false;
     }
@@ -689,6 +697,8 @@ bool VkRenderer::init_display() noexcept {
     if (impl->has_ext_mem_fd) {
         impl->get_memory_fd = reinterpret_cast<PFN_vkGetMemoryFdKHR>(
             vkGetDeviceProcAddr(impl->device, "vkGetMemoryFdKHR"));
+        impl->get_memory_fd_props = reinterpret_cast<PFN_vkGetMemoryFdPropertiesKHR>(
+            vkGetDeviceProcAddr(impl->device, "vkGetMemoryFdPropertiesKHR"));
     }
     if (impl->has_ext_sem_fd) {
         impl->get_semaphore_fd = reinterpret_cast<PFN_vkGetSemaphoreFdKHR>(
@@ -719,7 +729,13 @@ bool VkRenderer::init_display() noexcept {
     pool_info.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     pool_info.queueFamilyIndex = impl->queue_family;
     if (vkCreateCommandPool(impl->device, &pool_info, nullptr, &impl->cmd_pool) != VK_SUCCESS) {
-        impl_ = impl;
+        vkDestroyDevice(impl->device, nullptr);
+        impl->device = VK_NULL_HANDLE;
+        vkDestroyInstance(impl->instance, nullptr);
+        impl->instance = VK_NULL_HANDLE;
+        impl->sc_bridge->release();
+        impl->sc_bridge = nullptr;
+        delete impl;
         return false;
     }
 
@@ -830,6 +846,15 @@ bool VkRenderer::submit_vk_frame(PendingCommit& commit) noexcept {
         return false;
     }
 
+#ifdef __ANDROID__
+    /* Retire any active SurfaceControl scanout layer on the Wayland event loop
+     * thread so retiring_nodes, next_ticket_id, and wl_listener stay single-threaded. */
+    if (impl_->sc_layer != nullptr) {
+        std::lock_guard<std::mutex> exec_lock(impl_->vk_exec_mtx);
+        impl_->retire_scanout_layer();
+    }
+#endif
+
     const uint64_t tid = ++impl_->next_ticket_id;
     node->ticket_id = tid;
     node->buffer_uid = commit.buffer_uid;
@@ -882,11 +907,6 @@ bool VkRenderer::Impl::render_frame_dmabuf(const DmabufDesc& buf,
         return false;
     }
 
-#ifdef __ANDROID__
-    if (sc_layer != nullptr) {
-        retire_scanout_layer();
-    }
-#endif
     if (!ensure_swapchain_ready()) {
         return false;
     }
@@ -974,6 +994,7 @@ bool VkRenderer::Impl::render_frame_dmabuf(const DmabufDesc& buf,
         src->kind == CacheEntryKind::kMmapFallback) {
         VkBuffer src_vk_buf = VK_NULL_HANDLE;
         if (src->kind == CacheEntryKind::kPoolBuffer) {
+            std::lock_guard<std::mutex> pool_lock(pool_mtx);
             src_vk_buf = export_pool[src->pool_index].buffer;
         } else if (src->kind == CacheEntryKind::kImportedBuffer) {
             src_vk_buf = src->buffer;
@@ -1028,14 +1049,18 @@ bool VkRenderer::Impl::render_frame_dmabuf(const DmabufDesc& buf,
                            dst, swapchain_width, swapchain_height, buf.y_invert);
         }
     } else {
+        const VkImageLayout src_old_layout =
+            src->image_layout_initialized ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+                                          : VK_IMAGE_LAYOUT_PREINITIALIZED;
         const VkImageMemoryBarrier barriers[2] = {
             make_image_barrier(src->image, 0, VK_ACCESS_TRANSFER_READ_BIT,
-                               VK_IMAGE_LAYOUT_UNDEFINED,
+                               src_old_layout,
                                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL),
             make_image_barrier(dst, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
                                VK_IMAGE_LAYOUT_UNDEFINED,
                                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL),
         };
+        src->image_layout_initialized = true;
         vkCmdPipelineBarrier(cmd,
                              VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                              VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -1107,6 +1132,7 @@ bool VkRenderer::Impl::render_frame_dmabuf(const DmabufDesc& buf,
     submit_info.pSignalSemaphores = sig_sems.data();
 
     if (vkQueueSubmit(queue, 1, &submit_info, fences[cur]) != VK_SUCCESS) {
+        recover_unsignaled_fence(cur);
         return false;
     }
 
@@ -1165,9 +1191,25 @@ bool VkRenderer::render_shm_frame(const uint8_t* data,
     vkWaitForFences(impl_->device, 1, &impl_->fences[cur], VK_TRUE, UINT64_MAX);
     vkWaitForFences(impl_->device, 1, &impl_->fences[other], VK_TRUE, UINT64_MAX);
 
-    uint32_t copy_w = std::min(width, impl_->swapchain_width);
-    uint32_t copy_h = std::min(height, impl_->swapchain_height);
-    VkDeviceSize needed = static_cast<VkDeviceSize>(copy_w) * copy_h * 4u;
+    uint32_t img_idx = 0;
+    VkResult res = vkAcquireNextImageKHR(impl_->device, impl_->swapchain, UINT64_MAX,
+                                         impl_->img_avail_sems[cur], VK_NULL_HANDLE, &img_idx);
+    if (res == VK_ERROR_OUT_OF_DATE_KHR) {
+        if (!impl_->build_swapchain(impl_->desired_width, impl_->desired_height)) {
+            return false;
+        }
+        res = vkAcquireNextImageKHR(impl_->device, impl_->swapchain, UINT64_MAX,
+                                    impl_->img_avail_sems[cur], VK_NULL_HANDLE, &img_idx);
+    }
+    if ((res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR) ||
+        img_idx >= impl_->swapchain_images.size() ||
+        img_idx >= impl_->render_done_sems.size()) {
+        return false;
+    }
+
+    const uint32_t copy_w = std::min(width, impl_->swapchain_width);
+    const uint32_t copy_h = std::min(height, impl_->swapchain_height);
+    const VkDeviceSize needed = static_cast<VkDeviceSize>(copy_w) * copy_h * 4u;
 
     if (!impl_->ensure_staging_buffer(needed)) {
         return false;
@@ -1198,24 +1240,6 @@ bool VkRenderer::render_shm_frame(const uint8_t* data,
         }
     }
     vkUnmapMemory(impl_->device, impl_->staging_mem);
-
-    uint32_t img_idx = 0;
-    VkResult res = vkAcquireNextImageKHR(impl_->device, impl_->swapchain, UINT64_MAX,
-                                         impl_->img_avail_sems[cur], VK_NULL_HANDLE, &img_idx);
-    if (res == VK_ERROR_OUT_OF_DATE_KHR) {
-        if (!impl_->build_swapchain(impl_->desired_width, impl_->desired_height)) {
-            return false;
-        }
-        copy_w = std::min(width, impl_->swapchain_width);
-        copy_h = std::min(height, impl_->swapchain_height);
-        res = vkAcquireNextImageKHR(impl_->device, impl_->swapchain, UINT64_MAX,
-                                    impl_->img_avail_sems[cur], VK_NULL_HANDLE, &img_idx);
-    }
-    if ((res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR) ||
-        img_idx >= impl_->swapchain_images.size() ||
-        img_idx >= impl_->render_done_sems.size()) {
-        return false;
-    }
 
     vkResetFences(impl_->device, 1, &impl_->fences[cur]);
 
@@ -1260,6 +1284,7 @@ bool VkRenderer::render_shm_frame(const uint8_t* data,
     submit_info.signalSemaphoreCount = 1;
     submit_info.pSignalSemaphores = &impl_->render_done_sems[img_idx];
     if (vkQueueSubmit(impl_->queue, 1, &submit_info, impl_->fences[cur]) != VK_SUCCESS) {
+        impl_->recover_unsignaled_fence(cur);
         return false;
     }
 

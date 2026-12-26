@@ -6,6 +6,7 @@
 #include <aaudio/AAudio.h>
 #include <android/log.h>
 #include <errno.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -45,9 +46,9 @@
 #define PLAY_IDLE_STOP_MS  1500
 
 struct audio_bridge {
-    volatile bool running;
-    volatile bool mic_enabled;
-    volatile bool mic_active;
+    atomic_bool running;
+    atomic_bool mic_enabled;
+    atomic_bool mic_active;
     bool mic_started;
 
     wc_core_t *core;
@@ -64,15 +65,15 @@ struct audio_bridge {
     int cap_rate, cap_channels;
 
     /* Latency presets in ms (0 = engine default), set from the settings UI. */
-    volatile int play_latency_ms;
-    volatile int cap_latency_ms;
-    volatile bool resend_formats;   /* a preset/device change -> re-announce */
+    atomic_int play_latency_ms;
+    atomic_int cap_latency_ms;
+    atomic_bool resend_formats;   /* a preset/device change -> re-announce */
 
     /* User "audio keep-alive" toggle. On: keep the output stream running (fed
      * near-silent keepalive) for maximum burst reliability, at a little standby
      * power. Off (default): the play thread idle-stops the stream after silence
      * so the audio path can sleep. */
-    volatile bool keepalive_enabled;
+    atomic_bool keepalive_enabled;
 
     /*
      * Playback is pull-driven by an AAudio data callback. The socket thread only
@@ -86,7 +87,7 @@ struct audio_bridge {
     atomic_size_t play_ring_head;
     atomic_size_t play_ring_tail;
     atomic_bool play_prefilling;
-    volatile bool play_error;
+    atomic_bool play_error;
     bool play_idle;
     int play_underrun_frames;
     int play_keepalive_phase;
@@ -96,6 +97,7 @@ struct audio_bridge {
     int listen_fd;
     int client_fd;
     atomic_int active_fd;
+    pthread_mutex_t wake_lock;
     int wake_efd;
     int idle_tfd;
 
@@ -106,11 +108,13 @@ static void audio_wake(struct audio_bridge *b)
 {
     if (!b)
         return;
+    pthread_mutex_lock(&b->wake_lock);
     if (b->wake_efd >= 0) {
         uint64_t one = 1;
         ssize_t r = write(b->wake_efd, &one, sizeof(one));
         (void)r;
     }
+    pthread_mutex_unlock(&b->wake_lock);
 }
 
 static void audio_arm_idle_timer(struct audio_bridge *b, int delay_ms)
@@ -607,14 +611,17 @@ static void sync_mic_state(struct audio_bridge *b)
 {
     if (!b || !b->rec)
         return;
-    bool want = b->running && b->mic_enabled && b->mic_active && (b->client_fd >= 0);
+    bool want = atomic_load_explicit(&b->running, memory_order_acquire)
+        && atomic_load_explicit(&b->mic_enabled, memory_order_acquire)
+        && atomic_load_explicit(&b->mic_active, memory_order_acquire)
+        && (b->client_fd >= 0);
     if (want && !b->mic_started) {
         if (AAudioStream_requestStart(b->rec) == AAUDIO_OK) {
             b->mic_started = true;
             LOGI("mic capture active (AAudioStream_requestStart, yellow dot on)");
         } else {
             LOGE("AAudioStream_requestStart failed");
-            b->mic_active = false;
+            atomic_store_explicit(&b->mic_active, false, memory_order_release);
         }
     } else if (!want && b->mic_started) {
         AAudioStream_requestStop(b->rec);
@@ -646,12 +653,23 @@ static void audio_disconnect_client(struct audio_bridge *b)
         wc_unwatch_fd(b->core, b->client_watch);
         b->client_watch = NULL;
     }
+    atomic_store_explicit(&b->mic_active, false, memory_order_release);
+    bool was_mic_started = b->mic_started;
+    sync_mic_state(b);
+    if (was_mic_started && b->rec) {
+        aaudio_stream_state_t cur_state = AAudioStream_getState(b->rec);
+        aaudio_stream_state_t next_state = cur_state;
+        if (cur_state != AAUDIO_STREAM_STATE_STOPPED &&
+            cur_state != AAUDIO_STREAM_STATE_CLOSED &&
+            cur_state != AAUDIO_STREAM_STATE_DISCONNECTED) {
+            (void)AAudioStream_waitForStateChange(
+                b->rec, cur_state, &next_state, 50000000LL);
+        }
+    }
     if (b->client_fd >= 0) {
         close(b->client_fd);
         b->client_fd = -1;
     }
-    b->mic_active = false;
-    sync_mic_state(b);
     atomic_store_explicit(&b->play_prefilling, true, memory_order_release);
 }
 
@@ -819,8 +837,17 @@ audio_bridge *audio_create(void)
     b->listen_fd = -1;
     b->client_fd = -1;
     atomic_init(&b->active_fd, -1);
+    pthread_mutex_init(&b->wake_lock, NULL);
     b->wake_efd = -1;
     b->idle_tfd = -1;
+    atomic_init(&b->running, false);
+    atomic_init(&b->mic_enabled, false);
+    atomic_init(&b->mic_active, false);
+    atomic_init(&b->play_latency_ms, 0);
+    atomic_init(&b->cap_latency_ms, 0);
+    atomic_init(&b->resend_formats, false);
+    atomic_init(&b->keepalive_enabled, false);
+    atomic_init(&b->play_error, false);
     atomic_init(&b->play_ring_head, 0);
     atomic_init(&b->play_ring_tail, 0);
     atomic_init(&b->play_prefilling, true);
@@ -833,6 +860,7 @@ void audio_destroy(audio_bridge *b)
         return;
     audio_stop(b);
     free(b->play_ring);
+    pthread_mutex_destroy(&b->wake_lock);
     free(b);
 }
 
@@ -871,11 +899,10 @@ void audio_start(audio_bridge *b, wc_core_t *core)
 
 void audio_stop(audio_bridge *b)
 {
-    if (!b || !b->running)
+    if (!b || !atomic_exchange_explicit(&b->running, false, memory_order_acq_rel))
         return;
-    b->running = false;
-    audio_disconnect_client(b);
 
+    /* 1. Unwatch all epoll sources first so loop callbacks stop completely. */
     if (b->core) {
         if (b->listen_watch) {
             wc_unwatch_fd(b->core, b->listen_watch);
@@ -889,9 +916,24 @@ void audio_stop(audio_bridge *b)
             wc_unwatch_fd(b->core, b->wake_watch);
             b->wake_watch = NULL;
         }
+        if (b->client_watch) {
+            wc_unwatch_fd(b->core, b->client_watch);
+            b->client_watch = NULL;
+        }
         b->core = NULL;
     }
 
+    /* 2. Close AAudio streams before closing client_fd or freeing play_ring
+     *    so real-time play_data_cb / cap_data_cb callbacks have fully stopped. */
+    atomic_store_explicit(&b->active_fd, -1, memory_order_release);
+    atomic_store_explicit(&b->mic_active, false, memory_order_release);
+    audio_close_streams(b);
+
+    /* 3. Close FDs and release playback ring buffer. */
+    if (b->client_fd >= 0) {
+        close(b->client_fd);
+        b->client_fd = -1;
+    }
     if (b->listen_fd >= 0) {
         close(b->listen_fd);
         b->listen_fd = -1;
@@ -902,12 +944,13 @@ void audio_stop(audio_bridge *b)
         close(b->idle_tfd);
         b->idle_tfd = -1;
     }
+    pthread_mutex_lock(&b->wake_lock);
     if (b->wake_efd >= 0) {
         close(b->wake_efd);
         b->wake_efd = -1;
     }
+    pthread_mutex_unlock(&b->wake_lock);
 
-    audio_close_streams(b);
     free(b->play_ring);
     b->play_ring = NULL;
     b->play_ring_size = 0;

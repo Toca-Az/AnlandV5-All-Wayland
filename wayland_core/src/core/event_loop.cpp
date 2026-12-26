@@ -1035,11 +1035,19 @@ WC_EXPORT wc_status_t wc_start(wc_core_t* core) {
                                 std::memory_order_release);
 
     if (core->loop_thread.joinable()) {
+        core->stop_in_progress = true;
         std::thread stale_thread = std::move(core->loop_thread);
         life_lock.unlock();
         stale_thread.join();
         life_lock.lock();
         core->loop_thread_id.store(std::thread::id{}, std::memory_order_release);
+        core->stop_in_progress = false;
+        core->lifecycle_cv.notify_all();
+        const wc::CoreLifecycleState cur_after_join =
+            core->lifecycle_state.load(std::memory_order_acquire);
+        if (cur_after_join != wc::CoreLifecycleState::kStarting) {
+            return WC_ERR_STATE;
+        }
     }
 
     if (core->wakeup_source == nullptr) {
@@ -1056,6 +1064,15 @@ WC_EXPORT wc_status_t wc_start(wc_core_t* core) {
         core->alloc_listen_source = wl_event_loop_add_fd(
             core->loop, core->alloc_listen_fd.get(), WL_EVENT_READABLE,
             on_alloc_listen_event, core);
+    }
+
+    {
+        std::lock_guard<std::mutex> in_lock(core->input_push_mtx);
+        core->input_ring.clear();
+    }
+    {
+        std::lock_guard<std::mutex> txt_lock(core->text_queue_mtx);
+        core->text_queue.clear();
     }
 
     {
@@ -1120,6 +1137,14 @@ WC_EXPORT void wc_stop(wc_core_t* core) {
         }
         core->wakeup.notify();
     }
+    {
+        std::lock_guard<std::mutex> in_lock(core->input_push_mtx);
+        (void)in_lock;
+    }
+    {
+        std::lock_guard<std::mutex> txt_lock(core->text_queue_mtx);
+        (void)txt_lock;
+    }
 
     std::thread thread_to_join = std::move(core->loop_thread);
     life_lock.unlock();
@@ -1129,6 +1154,14 @@ WC_EXPORT void wc_stop(wc_core_t* core) {
     life_lock.lock();
     core->loop_thread_id.store(std::thread::id{}, std::memory_order_release);
     core->running.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> in_lock(core->input_push_mtx);
+        core->input_ring.clear();
+    }
+    {
+        std::lock_guard<std::mutex> txt_lock(core->text_queue_mtx);
+        core->text_queue.clear();
+    }
     core->lifecycle_state.store(wc::CoreLifecycleState::kStopped,
                                 std::memory_order_release);
     core->stop_in_progress = false;
@@ -1146,7 +1179,10 @@ WC_EXPORT wc_status_t wc_set_native_window(wc_core_t* core,
     if (std::this_thread::get_id() == core->loop_thread_id.load(std::memory_order_acquire)) {
         return core->renderer.set_window(window, width, height);
     }
-    std::lock_guard<std::mutex> life_lock(core->lifecycle_mtx);
+    std::unique_lock<std::mutex> life_lock(core->lifecycle_mtx);
+    core->lifecycle_cv.wait(life_lock, [core]() noexcept {
+        return !core->stop_in_progress;
+    });
     const wc::CoreLifecycleState state =
         core->lifecycle_state.load(std::memory_order_acquire);
     if (state == wc::CoreLifecycleState::kCreated ||
@@ -1182,7 +1218,10 @@ WC_EXPORT wc_status_t wc_set_surface_control(wc_core_t* core,
             surface_control, window, width, height,
             dst_width, dst_height, refresh_mhz, hdr_enabled);
     }
-    std::lock_guard<std::mutex> life_lock(core->lifecycle_mtx);
+    std::unique_lock<std::mutex> life_lock(core->lifecycle_mtx);
+    core->lifecycle_cv.wait(life_lock, [core]() noexcept {
+        return !core->stop_in_progress;
+    });
     const wc::CoreLifecycleState state =
         core->lifecycle_state.load(std::memory_order_acquire);
     if (state == wc::CoreLifecycleState::kCreated ||
@@ -1264,12 +1303,12 @@ WC_EXPORT wc_status_t wc_post_input(wc_core_t* core, const wc_input_event_t* ev)
     if (core == nullptr || ev == nullptr) {
         return WC_ERR_INVALID_ARG;
     }
-    if (core->lifecycle_state.load(std::memory_order_acquire) !=
-        wc::CoreLifecycleState::kRunning) {
-        return WC_ERR_STATE;
-    }
     {
         std::lock_guard<std::mutex> lock(core->input_push_mtx);
+        if (core->lifecycle_state.load(std::memory_order_acquire) !=
+            wc::CoreLifecycleState::kRunning) {
+            return WC_ERR_STATE;
+        }
         if (!core->input_ring.push(*ev)) {
             return WC_ERR_QUEUE_FULL;
         }
@@ -1282,15 +1321,20 @@ WC_EXPORT wc_status_t wc_post_text_utf8(wc_core_t* core, const char* utf8, size_
     if (core == nullptr || (utf8 == nullptr && len > 0)) {
         return WC_ERR_INVALID_ARG;
     }
-    if (core->lifecycle_state.load(std::memory_order_acquire) !=
-        wc::CoreLifecycleState::kRunning) {
-        return WC_ERR_STATE;
-    }
     if (len == 0U) {
+        std::lock_guard<std::mutex> lock(core->text_queue_mtx);
+        if (core->lifecycle_state.load(std::memory_order_acquire) !=
+            wc::CoreLifecycleState::kRunning) {
+            return WC_ERR_STATE;
+        }
         return WC_OK;
     }
     {
         std::lock_guard<std::mutex> lock(core->text_queue_mtx);
+        if (core->lifecycle_state.load(std::memory_order_acquire) !=
+            wc::CoreLifecycleState::kRunning) {
+            return WC_ERR_STATE;
+        }
         if (core->text_queue.size() >= 64U) {
             return WC_ERR_QUEUE_FULL;
         }
@@ -1309,12 +1353,12 @@ WC_EXPORT wc_status_t wc_post_clipboard_utf8(wc_core_t* core,
     if (core == nullptr || (utf8 == nullptr && len > 0)) {
         return WC_ERR_INVALID_ARG;
     }
-    if (core->lifecycle_state.load(std::memory_order_acquire) !=
-        wc::CoreLifecycleState::kRunning) {
-        return WC_ERR_STATE;
-    }
     {
         std::lock_guard<std::mutex> lock(core->text_queue_mtx);
+        if (core->lifecycle_state.load(std::memory_order_acquire) !=
+            wc::CoreLifecycleState::kRunning) {
+            return WC_ERR_STATE;
+        }
         if (core->text_queue.size() >= 64U) {
             return WC_ERR_QUEUE_FULL;
         }
@@ -1380,7 +1424,10 @@ WC_EXPORT wc_fd_watch_t* wc_watch_fd(wc_core_t* core,
         return watch;
     }
 
-    std::lock_guard<std::mutex> life_lock(core->lifecycle_mtx);
+    std::unique_lock<std::mutex> life_lock(core->lifecycle_mtx);
+    core->lifecycle_cv.wait(life_lock, [core]() noexcept {
+        return !core->stop_in_progress;
+    });
     const wc::CoreLifecycleState state =
         core->lifecycle_state.load(std::memory_order_acquire);
     if (state == wc::CoreLifecycleState::kCreated ||
@@ -1415,7 +1462,10 @@ WC_EXPORT wc_status_t wc_update_watch_fd(wc_core_t* core,
     if (std::this_thread::get_id() == core->loop_thread_id.load(std::memory_order_acquire)) {
         return update_fd_watch(watch, mask);
     }
-    std::lock_guard<std::mutex> life_lock(core->lifecycle_mtx);
+    std::unique_lock<std::mutex> life_lock(core->lifecycle_mtx);
+    core->lifecycle_cv.wait(life_lock, [core]() noexcept {
+        return !core->stop_in_progress;
+    });
     const wc::CoreLifecycleState state =
         core->lifecycle_state.load(std::memory_order_acquire);
     if (state == wc::CoreLifecycleState::kCreated ||
@@ -1440,7 +1490,10 @@ WC_EXPORT void wc_unwatch_fd(wc_core_t* core, wc_fd_watch_t* watch) {
         detach_fd_watch(core, watch);
         return;
     }
-    std::lock_guard<std::mutex> life_lock(core->lifecycle_mtx);
+    std::unique_lock<std::mutex> life_lock(core->lifecycle_mtx);
+    core->lifecycle_cv.wait(life_lock, [core]() noexcept {
+        return !core->stop_in_progress;
+    });
     const wc::CoreLifecycleState state =
         core->lifecycle_state.load(std::memory_order_acquire);
     if (state == wc::CoreLifecycleState::kCreated ||
