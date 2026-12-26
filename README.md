@@ -98,10 +98,11 @@ flowchart TD
 
 ## Recommendations
 
-* **Grant `su` Permanently**: If a manual root prompt takes longer than 3 seconds on first launch, the initial handshake will time out and fall back to in-process JNI (with a 5-second retry cooldown). Granting `su` permanently allows `prewarmAsync` to connect in ~70 ms.
-* **Keep Container Runtime in Sync**: Ensure `wayshim-wayland-proxy`, `wayshim-clipboard-bridge`, and `libinputgrab.so` in your container match the Wayshim consumer version.
-* **Large Clipboard Payloads**: Clipboards larger than `256 KiB` are automatically split into chunked Binder transactions (up to `8 MiB`) to avoid Android's `~1 MiB` shared Binder transaction buffer limit without passing FDs back to `untrusted_app`.
-* **No Extra SELinux Modules Needed**: When using `WayshimRootHost` (`su`), you do **not** need `setenforce 0` or external Magisk SELinux policy modules.
+* **Grant `su` Permanently & Disable Battery Optimization**: Grant permanent Root permission for smooth session startup, and allow Wayshim to ignore battery optimizations so Android does not kill the foreground display service or background desktop apps while multitasking.
+* **Tune Resolution, Scaling & Refresh Rate**: Adjust custom resolution and display scaling (`120` = 1.0x) in Settings to fit your screen or external monitor cleanly, and match the compositor's refresh rate to your panel capabilities.
+* **Choose the Right Input Mode**: Use Touchpad mode for fine cursor control on tablets, Direct Touch / Stylus for touch-friendly or drawing workloads, and Immersive `InputGrab` mode when using a physical mouse, keyboard, or gamepad so shortcuts (`Alt+Tab`, `Super`, etc.) pass straight through to the desktop.
+* **Balance Audio Latency & Keepalive**: Configure speaker/microphone latency presets in Settings according to your workload (low-latency for interactive apps/gaming vs. default for battery efficiency).
+* **Keep Container Runtime Components in Sync**: Ensure the container-side runtime (`wayshim-wayland-proxy`, `wayshim-clipboard-bridge`, `libinputgrab.so`, etc.) stays aligned with the Wayshim app version for full protocol and peripheral compatibility.
 
 ---
 
